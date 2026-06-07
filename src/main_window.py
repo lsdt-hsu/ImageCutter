@@ -11,7 +11,7 @@ from PyQt6.QtCore import Qt, QSize, QPoint, QTimer, QDateTime
 from src.constants import VALID_IMAGE_EXTS, THUMBNAIL_SIZE, MAX_MASKS
 from src.utils import natural_sort_key_fn, get_line_abc
 from src.settings_manager import SettingsManager
-from src.dialogs import CropConfirmDialog, RectMaskConfirmDialog
+from src.dialogs import CropConfirmDialog, RectMaskConfirmDialog, ClearAllCropsConfirmDialog
 from src.widgets import ImageDisplayLabel, ImageScrollArea, ThumbnailCard, ThumbnailLoader
 
 
@@ -942,14 +942,10 @@ class MainWindow(QMainWindow):
                     self.last_esc_time = current_time
 
     def confirm_clear_all_masks(self):
-        reply = QMessageBox.question(
-            self,
-            "放棄所有剪裁？",
-            "確定要放棄所有剪裁區域？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+        # 替換系統預設的 QMessageBox，使用自訂的深色樣式確認對話框，以支援自訂鍵盤行為
+        dialog = ClearAllCropsConfirmDialog(self)
+        dialog.exec()
+        if dialog.result_code == 'yes':
             self.applied_masks = []
             self.image_display.update()
 
