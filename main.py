@@ -5,7 +5,7 @@ import json
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QScrollArea, QFileDialog, QSplitter,
-    QFrame, QMessageBox, QSizePolicy
+    QFrame, QMessageBox, QSizePolicy, QButtonGroup
 )
 from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread
@@ -374,6 +374,38 @@ class MainWindow(QMainWindow):
         self.lbl_folder_path = QLabel("0/0")
         self.lbl_folder_path.setObjectName("FolderPathLabel")
         left_toolbar_layout.addWidget(self.lbl_folder_path)
+
+        # Mode Selection Buttons (手掌, 左上角, 右下角)
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+
+        self.btn_mode_hand = QPushButton("✋")
+        self.btn_mode_hand.setObjectName("btn_mode_hand")
+        self.btn_mode_hand.setCheckable(True)
+        self.btn_mode_hand.setChecked(True)
+        self.btn_mode_hand.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mode_hand.setToolTip("拖曳平移模式")
+
+        self.btn_mode_topleft = QPushButton("↖️")
+        self.btn_mode_topleft.setObjectName("btn_mode_topleft")
+        self.btn_mode_topleft.setCheckable(True)
+        self.btn_mode_topleft.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mode_topleft.setToolTip("選取左上角")
+
+        self.btn_mode_bottomright = QPushButton("↘️")
+        self.btn_mode_bottomright.setObjectName("btn_mode_bottomright")
+        self.btn_mode_bottomright.setCheckable(True)
+        self.btn_mode_bottomright.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mode_bottomright.setToolTip("選取右下角")
+
+        self.mode_group.addButton(self.btn_mode_hand)
+        self.mode_group.addButton(self.btn_mode_topleft)
+        self.mode_group.addButton(self.btn_mode_bottomright)
+
+        left_toolbar_layout.addWidget(self.btn_mode_hand)
+        left_toolbar_layout.addWidget(self.btn_mode_topleft)
+        left_toolbar_layout.addWidget(self.btn_mode_bottomright)
+
         left_toolbar_layout.addStretch()
 
         left_layout.addWidget(left_toolbar, 0)
@@ -520,6 +552,26 @@ class MainWindow(QMainWindow):
             QPushButton:pressed {
                 background-color: #3730a3;
                 border-color: #4f46e5;
+            }
+
+            /* Mode Toggle Buttons in Left Toolbar */
+            QPushButton#btn_mode_hand, QPushButton#btn_mode_topleft, QPushButton#btn_mode_bottomright {
+                background-color: #0f172a;
+                color: #94a3b8;
+                border: 1px solid #334155;
+                padding: 6px 0px;
+                min-width: 36px;
+                max-width: 36px;
+            }
+            QPushButton#btn_mode_hand:hover, QPushButton#btn_mode_topleft:hover, QPushButton#btn_mode_bottomright:hover {
+                background-color: #1e293b;
+                color: #e2e8f0;
+                border-color: #475569;
+            }
+            QPushButton#btn_mode_hand:checked, QPushButton#btn_mode_topleft:checked, QPushButton#btn_mode_bottomright:checked {
+                background-color: #4f46e5;
+                color: #ffffff;
+                border-color: #6366f1;
             }
 
             /* Scrollbars styling */
