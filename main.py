@@ -1,0 +1,626 @@
+import sys
+import os
+import shutil
+import json
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QPushButton, QLabel, QScrollArea, QFileDialog, QSplitter,
+    QFrame, QMessageBox, QSizePolicy
+)
+from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread
+
+class SettingsManager:
+    SETTINGS_FILE = "settings.json"
+
+    @staticmethod
+    def load_settings():
+        defaults = {
+            "width": 1100,
+            "height": 750,
+            "x": 100,
+            "y": 100,
+            "is_maximized": False,
+            "splitter_sizes": [770, 330],
+            "source_folder": "",
+            "export_folder": ""
+        }
+        if os.path.exists(SettingsManager.SETTINGS_FILE):
+            try:
+                with open(SettingsManager.SETTINGS_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    defaults.update(data)
+            except Exception as e:
+                print(f"Error loading settings: {e}")
+        return defaults
+
+    @staticmethod
+    def save_settings(settings):
+        try:
+            with open(SettingsManager.SETTINGS_FILE, "w", encoding="utf-8") as f:
+                json.dump(settings, f, ensure_ascii=False, indent=4)
+        except Exception as e:
+            print(f"Error saving settings: {e}")
+
+# Custom widget to hold and resize the main image dynamically
+class ImageDisplayLabel(QLabel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(100, 100)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.original_pixmap = None
+        self.setText("請點擊「來源...」以載入影像")
+        self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
+
+    def set_pixmap(self, pixmap):
+        self.original_pixmap = pixmap
+        if pixmap is None or pixmap.isNull():
+            self.setText("請點擊「來源...」以載入影像")
+            self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
+            super().setPixmap(QPixmap())
+        else:
+            self.update_image()
+
+    def update_image(self):
+        if self.original_pixmap and not self.original_pixmap.isNull():
+            # Scale the image to fit the current label size while keeping the aspect ratio
+            scaled = self.original_pixmap.scaled(
+                self.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation
+            )
+            super().setPixmap(scaled)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.original_pixmap and not self.original_pixmap.isNull():
+            self.update_image()
+
+
+# Custom widget to hold and resize the thumbnail image dynamically inside the card
+class ThumbnailLabel(QLabel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.original_pixmap = None
+
+    def set_pixmap(self, pixmap):
+        self.original_pixmap = pixmap
+        self.update_image()
+
+    def update_image(self):
+        if self.original_pixmap and not self.original_pixmap.isNull():
+            scaled = self.original_pixmap.scaled(
+                self.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation
+            )
+            super().setPixmap(scaled)
+        else:
+            super().setPixmap(QPixmap())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_image()
+
+
+# Custom widget representing each card/thumbnail in the list
+class ThumbnailCard(QFrame):
+    clicked = pyqtSignal(str)  # Emits file path on click
+
+    def __init__(self, file_path, thumbnail_pixmap, parent=None):
+        super().__init__(parent)
+        self.file_path = file_path
+        self.setProperty("selected", "false")
+        self.setObjectName("ThumbnailCard")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        # Vertical layout for square container
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(0)
+
+        # Image thumbnail preview (dynamic resizing)
+        self.img_label = ThumbnailLabel()
+        self.img_label.setStyleSheet("border-radius: 4px; background-color: #0b0f19;")
+        self.img_label.set_pixmap(thumbnail_pixmap)
+        layout.addWidget(self.img_label)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.file_path)
+
+    def set_selected(self, selected):
+        self.setProperty("selected", "true" if selected else "false")
+        self.style().polish(self)
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        w = self.width()
+        if w > 0 and self.height() != w:
+            self.setFixedHeight(w)
+
+
+# Background thread worker for loading folder images and generating thumbnails
+class ThumbnailLoader(QThread):
+    thumbnail_loaded = pyqtSignal(str, QPixmap)
+    finished_loading = pyqtSignal()
+
+    def __init__(self, folder_path):
+        super().__init__()
+        self.folder_path = folder_path
+        self.is_running = True
+
+    def run(self):
+        valid_exts = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif')
+        try:
+            if not os.path.exists(self.folder_path):
+                return
+
+            # Scan and filter images
+            files = [
+                os.path.join(self.folder_path, f)
+                for f in os.listdir(self.folder_path)
+                if f.lower().endswith(valid_exts)
+            ]
+            # Sort alphabetically
+            files.sort(key=lambda x: os.path.basename(x).lower())
+
+            for file_path in files:
+                if not self.is_running:
+                    break
+
+                if os.path.getsize(file_path) == 0:
+                    continue
+
+                # Read image dynamically with scaling
+                reader = QImageReader(file_path)
+                reader.setAutoTransform(True)
+                orig_size = reader.size()
+                if orig_size.isValid():
+                    # Generate larger thumbnail size to ensure crisp display on up to 360px sidebar
+                    thumb_size = orig_size.scaled(320, 320, Qt.AspectRatioMode.KeepAspectRatio)
+                    reader.setScaledSize(thumb_size)
+                    qimg = reader.read()
+                    if not qimg.isNull():
+                        pixmap = QPixmap.fromImage(qimg)
+                        self.thumbnail_loaded.emit(file_path, pixmap)
+
+                # Small sleep to keep UI highly responsive
+                self.msleep(15)
+        except Exception as e:
+            print(f"Error loading images: {e}")
+        self.finished_loading.emit()
+
+    def stop(self):
+        self.is_running = False
+
+
+# Main Window application
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Image Cutter - 影像檢視器")
+        self.setMinimumSize(640, 480)
+
+        # Load settings
+        self.settings = SettingsManager.load_settings()
+        self.resize(self.settings["width"], self.settings["height"])
+        self.move(self.settings["x"], self.settings["y"])
+
+        # Track last normal window sizes/position for restoring after maximize
+        self.last_width = self.settings["width"]
+        self.last_height = self.settings["height"]
+        self.last_x = self.settings["x"]
+        self.last_y = self.settings["y"]
+
+        # Application state
+        self.source_folder = self.settings["source_folder"]
+        self.source_images = []
+        self.current_source_index = -1
+        self.export_folder = self.settings["export_folder"]
+        self.selected_file_path = None     # Currently active displayed source image path
+        self.selected_sidebar_path = None  # Currently active selected sidebar image path
+        self.thumbnail_cards = {}          # Cards in the sidebar (export images)
+        self.loader_thread = None
+
+        self.setup_ui()
+        self.setup_stylesheet()
+        self.setup_shortcuts()
+
+        # Apply maximized status
+        if self.settings["is_maximized"]:
+            self.showMaximized()
+
+    def setup_ui(self):
+        # Base container using a horizontal splitter
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.setCentralWidget(self.main_splitter)
+
+        # ------------------ LEFT IMAGE AREA ------------------
+        left_widget = QWidget()
+        left_widget.setObjectName("leftArea")
+        left_widget.setMinimumWidth(360)  # Requirement: Min width 360
+        left_layout = QVBoxLayout(left_widget)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(0)
+
+        # Left Toolbar
+        left_toolbar = QFrame()
+        left_toolbar.setObjectName("ToolbarFrame")
+        left_toolbar_layout = QHBoxLayout(left_toolbar)
+        left_toolbar_layout.setContentsMargins(16, 8, 16, 8)
+        left_toolbar_layout.setSpacing(12)
+
+        self.btn_load_folder = QPushButton("📁 來源...")
+        self.btn_load_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_load_folder.clicked.connect(self.on_load_folder_clicked)
+        left_toolbar_layout.addWidget(self.btn_load_folder)
+
+        self.lbl_folder_path = QLabel("尚未載入任何資料夾")
+        self.lbl_folder_path.setObjectName("FolderPathLabel")
+        left_toolbar_layout.addWidget(self.lbl_folder_path)
+        left_toolbar_layout.addStretch()
+
+        left_layout.addWidget(left_toolbar, 0)
+
+        # Left Image Display Panel
+        self.image_display = ImageDisplayLabel()
+        self.image_display.setObjectName("ImageDisplay")
+        
+        # Wrapped in a container for nicer layout padding
+        image_container = QWidget()
+        image_container.setObjectName("ImageContainer")
+        image_container_layout = QVBoxLayout(image_container)
+        image_container_layout.setContentsMargins(24, 24, 24, 24)
+        image_container_layout.addWidget(self.image_display)
+        
+        left_layout.addWidget(image_container, 1)
+
+        # ------------------ RIGHT SIDEBAR AREA ------------------
+        right_widget = QWidget()
+        right_widget.setObjectName("sidebarArea")
+        right_widget.setMinimumWidth(240)  # Requirement: Min width 240
+        right_widget.setMaximumWidth(360)  # Requirement: Max width 360
+        right_layout = QVBoxLayout(right_widget)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        # Right Toolbar
+        right_toolbar = QFrame()
+        right_toolbar.setObjectName("ToolbarFrame")
+        right_toolbar_layout = QHBoxLayout(right_toolbar)
+        right_toolbar_layout.setContentsMargins(16, 8, 16, 8)
+        right_toolbar_layout.setSpacing(12)
+
+        self.btn_export = QPushButton("📤 輸出...")
+        self.btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_export.clicked.connect(self.on_export_clicked)
+        right_toolbar_layout.addWidget(self.btn_export)
+
+        self.lbl_image_count = QLabel("共 0 張影像")
+        self.lbl_image_count.setObjectName("ImageCountLabel")
+        right_toolbar_layout.addWidget(self.lbl_image_count)
+        right_toolbar_layout.addStretch()
+
+        right_layout.addWidget(right_toolbar, 0)
+
+        # Right Scrollable list for thumbnails
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        self.scroll_widget = QWidget()
+        self.scroll_widget.setObjectName("ScrollContent")
+        self.scroll_layout = QVBoxLayout(self.scroll_widget)
+        self.scroll_layout.setContentsMargins(8, 8, 8, 8)
+        self.scroll_layout.setSpacing(6)
+        self.scroll_layout.addStretch(1)  # Keeps all thumbnails packed at the top
+
+        self.scroll_area.setWidget(self.scroll_widget)
+        right_layout.addWidget(self.scroll_area, 1)
+
+        # Add left and right components to splitter
+        self.main_splitter.addWidget(left_widget)
+        self.main_splitter.addWidget(right_widget)
+        self.main_splitter.setCollapsible(0, False)  # Left panel cannot be collapsed to 0
+        self.main_splitter.setCollapsible(1, False)  # Right panel cannot be collapsed to 0
+
+        # Set splitter sizes from settings
+        self.main_splitter.setSizes(self.settings["splitter_sizes"])
+
+    def setup_stylesheet(self):
+        self.setStyleSheet("""
+            /* Universal Style Settings */
+            * {
+                font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", sans-serif;
+                color: #e2e8f0;
+            }
+
+            QMainWindow {
+                background-color: #0b0f19;
+            }
+
+            /* Splitter Style */
+            QSplitter::handle {
+                background-color: #1e293b;
+                width: 3px;
+            }
+            QSplitter::handle:hover {
+                background-color: #6366f1;
+            }
+
+            /* Base Areas */
+            #leftArea {
+                background-color: #0b0f19;
+            }
+            #sidebarArea {
+                background-color: #0f172a;
+                border-left: 1px solid #1e293b;
+            }
+            #ImageContainer {
+                background-color: #05070c;
+            }
+
+            /* Toolbars styling */
+            #ToolbarFrame {
+                background-color: #1e293b;
+                border-bottom: 1px solid #334155;
+                min-height: 46px;
+                max-height: 46px;
+            }
+            #FolderPathLabel {
+                font-size: 12px;
+                color: #94a3b8;
+                font-style: italic;
+            }
+            #ImageCountLabel {
+                font-size: 12px;
+                color: #94a3b8;
+                font-weight: bold;
+            }
+
+            /* Standard Buttons */
+            QPushButton {
+                background-color: #4f46e5;
+                color: #ffffff;
+                border: 1px solid #6366f1;
+                border-radius: 6px;
+                padding: 6px 14px;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #6366f1;
+                border-color: #818cf8;
+            }
+            QPushButton:pressed {
+                background-color: #3730a3;
+                border-color: #4f46e5;
+            }
+
+            /* Scrollbars styling */
+            QScrollArea {
+                border: none;
+                background-color: transparent;
+            }
+            #ScrollContent {
+                background-color: transparent;
+            }
+            QScrollBar:vertical {
+                border: none;
+                background: #0f172a;
+                width: 8px;
+                margin: 0px 0px 0px 0px;
+            }
+            QScrollBar::handle:vertical {
+                background: #334155;
+                min-height: 25px;
+                border-radius: 4px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #4f46e5;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+                background: none;
+            }
+
+            /* Thumbnail Cards */
+            #ThumbnailCard {
+                background-color: #1e293b;
+                border: 1px solid #334155;
+                border-radius: 8px;
+            }
+            #ThumbnailCard:hover {
+                background-color: #334155;
+                border-color: #475569;
+            }
+            #ThumbnailCard[selected="true"] {
+                background-color: #1e1b4b;
+                border-color: #6366f1;
+            }
+
+            #FilenameLabel {
+                font-size: 12px;
+                font-weight: 600;
+                color: #f1f5f9;
+            }
+            #FilesizeLabel {
+                font-size: 10px;
+                color: #94a3b8;
+            }
+        """)
+
+    def on_load_folder_clicked(self):
+        # Open directory dialog
+        folder = QFileDialog.getExistingDirectory(self, "選擇要載入的來源資料夾", self.source_folder)
+        if folder:
+            self.load_folder(folder)
+
+    def load_folder(self, folder_path):
+        self.source_folder = folder_path
+        self.lbl_folder_path.setText(os.path.basename(folder_path))
+        self.lbl_folder_path.setToolTip(folder_path)
+
+        # Scan for images in the source folder
+        valid_exts = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif')
+        try:
+            files = [
+                os.path.join(folder_path, f)
+                for f in os.listdir(folder_path)
+                if f.lower().endswith(valid_exts)
+            ]
+            # Sort alphabetically
+            files.sort(key=lambda x: os.path.basename(x).lower())
+            self.source_images = files
+        except Exception as e:
+            QMessageBox.critical(self, "錯誤", f"讀取資料夾發生錯誤：\n{str(e)}")
+            self.source_images = []
+
+        if self.source_images:
+            self.select_source_image(0)
+        else:
+            self.current_source_index = -1
+            self.selected_file_path = None
+            self.image_display.set_pixmap(None)
+            self.lbl_folder_path.setText("尚未載入任何資料夾")
+            QMessageBox.information(self, "提示", "所選資料夾中未找到支援的影像檔案。")
+
+    def select_source_image(self, index):
+        if 0 <= index < len(self.source_images):
+            self.current_source_index = index
+            self.selected_file_path = self.source_images[index]
+
+            # Load full image
+            pixmap = QPixmap(self.selected_file_path)
+            self.image_display.set_pixmap(pixmap)
+
+            # Update left toolbar folder path indicator to show (X/Y)
+            folder_name = os.path.basename(self.source_folder)
+            self.lbl_folder_path.setText(f"{folder_name} ({index + 1}/{len(self.source_images)})")
+
+    def load_export_folder(self, folder_path):
+        # Stop background thread if it is running
+        if self.loader_thread and self.loader_thread.isRunning():
+            self.loader_thread.stop()
+            self.loader_thread.wait()
+
+        self.lbl_image_count.setText("載入中...")
+        self.clear_sidebar()
+
+        # Start loading thumbnails from the export folder
+        self.loader_thread = ThumbnailLoader(folder_path)
+        self.loader_thread.thumbnail_loaded.connect(self.on_thumbnail_loaded)
+        self.loader_thread.finished_loading.connect(self.on_finished_loading)
+        self.loader_thread.start()
+
+    def clear_sidebar(self):
+        # Remove cards from layout and delete widgets
+        for card in list(self.thumbnail_cards.values()):
+            self.scroll_layout.removeWidget(card)
+            card.deleteLater()
+        self.thumbnail_cards.clear()
+
+    def on_thumbnail_loaded(self, file_path, pixmap):
+        # Create thumbnail card UI
+        card = ThumbnailCard(file_path, pixmap)
+        card.clicked.connect(self.select_sidebar_image)
+        self.thumbnail_cards[file_path] = card
+
+        # Insert item right before the vertical spacer/stretch
+        self.scroll_layout.insertWidget(self.scroll_layout.count() - 1, card)
+
+        # Update counter dynamically as images stream in
+        self.lbl_image_count.setText(f"共 {len(self.thumbnail_cards)} 張影像")
+
+        # Keep the card highlighted if it matches the current sidebar selection
+        if self.selected_sidebar_path == file_path:
+            card.set_selected(True)
+
+    def on_finished_loading(self):
+        count = len(self.thumbnail_cards)
+        self.lbl_image_count.setText(f"共 {count} 張影像")
+
+    def select_sidebar_image(self, file_path):
+        # Deselect old card
+        if self.selected_sidebar_path in self.thumbnail_cards:
+            self.thumbnail_cards[self.selected_sidebar_path].set_selected(False)
+
+        # Select new card
+        self.selected_sidebar_path = file_path
+        if file_path in self.thumbnail_cards:
+            self.thumbnail_cards[file_path].set_selected(True)
+
+    def on_export_clicked(self):
+        # Open directory selection dialog to choose the export/output folder
+        default_dir = self.export_folder if self.export_folder else os.path.join(os.path.expanduser("~"), "Desktop")
+        folder = QFileDialog.getExistingDirectory(self, "選擇輸出資料夾", default_dir)
+        if folder:
+            self.export_folder = folder
+            # Reload export folder thumbnails to sidebar
+            self.load_export_folder(self.export_folder)
+
+    def navigate_image(self, direction):
+        if not self.source_images:
+            return
+        new_index = self.current_source_index + direction
+        if 0 <= new_index < len(self.source_images):
+            self.select_source_image(new_index)
+
+    def setup_shortcuts(self):
+        # Application-wide global shortcuts using QShortcut for window scope
+        self.shortcut_left = QShortcut(QKeySequence("Ctrl+Left"), self)
+        self.shortcut_left.activated.connect(lambda: self.navigate_image(-1))
+
+        self.shortcut_right = QShortcut(QKeySequence("Ctrl+Right"), self)
+        self.shortcut_right.activated.connect(lambda: self.navigate_image(1))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self.isMaximized():
+            self.last_width = self.width()
+            self.last_height = self.height()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if not self.isMaximized():
+            self.last_x = self.x()
+            self.last_y = self.y()
+
+    def closeEvent(self, event):
+        # Stop background thread on window close
+        if self.loader_thread and self.loader_thread.isRunning():
+            self.loader_thread.stop()
+            self.loader_thread.wait()
+
+        # Save settings
+        is_maximized = self.isMaximized()
+        width = self.last_width if is_maximized else self.width()
+        height = self.last_height if is_maximized else self.height()
+        x = self.last_x if is_maximized else self.x()
+        y = self.last_y if is_maximized else self.y()
+
+        settings = {
+            "width": width,
+            "height": height,
+            "x": x,
+            "y": y,
+            "is_maximized": is_maximized,
+            "splitter_sizes": self.main_splitter.sizes(),
+            "source_folder": self.source_folder,
+            "export_folder": self.export_folder
+        }
+        SettingsManager.save_settings(settings)
+
+        event.accept()
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec())
