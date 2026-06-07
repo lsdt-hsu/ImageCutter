@@ -8,10 +8,10 @@ from functools import cmp_to_key
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QScrollArea, QFileDialog, QSplitter,
-    QFrame, QMessageBox, QSizePolicy, QButtonGroup
+    QFrame, QMessageBox, QSizePolicy, QButtonGroup, QDialog
 )
-from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut, QPen, QColor, QPainter, QCursor, QImage, QIcon
-from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread, QPoint, QRectF, QTimer
+from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut, QPen, QColor, QPainter, QCursor, QImage, QIcon, QPolygonF
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread, QPoint, QRectF, QTimer, QDateTime, QPointF
 
 # --- 自然排序輔助函式 (與 Windows 檔案總管行為相同) ---
 _win_sort_available = False
@@ -43,6 +43,115 @@ if not _win_sort_available:
         return parts, basename.lower()
 
     natural_sort_key_fn = natural_sort_key_fallback
+
+import math
+
+def get_line_abc(p1, p2):
+    x1, y1 = p1.x(), p1.y()
+    x2, y2 = p2.x(), p2.y()
+    if x1 == x2 and y1 == y2:
+        y2 = y1 + 1
+    A = y2 - y1
+    B = x1 - x2
+    C = x2 * y1 - x1 * y2
+    return A, B, C
+
+def get_line_intersections(A, B, C, W, H):
+    points = []
+    # 1. Top edge: y = 0 -> A x + C = 0 -> x = -C / A
+    if A != 0:
+        x = -C / A
+        if 0 <= x <= W:
+            points.append(QPointF(x, 0))
+    # 2. Bottom edge: y = H -> A x + B H + C = 0 -> x = -(B H + C) / A
+    if A != 0:
+        x = -(B * H + C) / A
+        if 0 <= x <= W:
+            points.append(QPointF(x, H))
+    # 3. Left edge: x = 0 -> B y + C = 0 -> y = -C / B
+    if B != 0:
+        y = -C / B
+        if 0 <= y <= H:
+            points.append(QPointF(0, y))
+    # 4. Right edge: x = W -> A W + B y + C = 0 -> y = -(A W + C) / B
+    if B != 0:
+        y = -(A * W + C) / B
+        if 0 <= y <= H:
+            points.append(QPointF(W, y))
+            
+    unique_points = []
+    for p in points:
+        duplicate = False
+        for up in unique_points:
+            if abs(up.x() - p.x()) < 1e-5 and abs(up.y() - p.y()) < 1e-5:
+                duplicate = True
+                break
+        if not duplicate:
+            unique_points.append(p)
+    return unique_points
+
+
+class CropConfirmDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("確認")
+        self.setFixedSize(320, 130)
+        self.result_code = None  # 'ok', 'not_ready', 'abandon'
+        
+        self.setModal(True)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(15)
+
+        label = QLabel("確定裁切？", self)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setStyleSheet("font-size: 14px; font-weight: bold; color: #ffffff;")
+        layout.addWidget(label)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.setSpacing(10)
+
+        self.btn_ok = QPushButton("確定", self)
+        self.btn_ok.setDefault(True)
+        self.btn_ok.setStyleSheet("background-color: #10b981; border: 1px solid #34d399;")
+        self.btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ok.clicked.connect(self.on_ok_clicked)
+        btn_layout.addWidget(self.btn_ok)
+
+        self.btn_not_ready = QPushButton("還沒好", self)
+        self.btn_not_ready.setStyleSheet("background-color: #4b5563; border: 1px solid #6b7280;")
+        self.btn_not_ready.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_not_ready.clicked.connect(self.on_not_ready_clicked)
+        btn_layout.addWidget(self.btn_not_ready)
+
+        self.btn_abandon = QPushButton("放棄", self)
+        self.btn_abandon.setStyleSheet("background-color: #ef4444; border: 1px solid #f87171;")
+        self.btn_abandon.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_abandon.clicked.connect(self.on_abandon_clicked)
+        btn_layout.addWidget(self.btn_abandon)
+
+        layout.addLayout(btn_layout)
+
+    def on_ok_clicked(self):
+        self.result_code = 'ok'
+        self.accept()
+
+    def on_not_ready_clicked(self):
+        self.result_code = 'not_ready'
+        self.reject()
+
+    def on_abandon_clicked(self):
+        self.result_code = 'abandon'
+        self.reject()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.result_code = 'not_ready'
+            self.reject()
+        else:
+            super().keyPressEvent(event)
 
 class SettingsManager:
     SETTINGS_FILE = "settings.json"
@@ -91,6 +200,7 @@ class ImageDisplayLabel(QLabel):
         self.crop_topleft = None
         self.crop_bottomright = None
         self.setContentsMargins(8, 8, 8, 8)
+        self.setMouseTracking(True)
 
     def set_pixmap(self, pixmap):
         self.original_pixmap = pixmap
@@ -181,6 +291,17 @@ class ImageDisplayLabel(QLabel):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         
+        # 設定視口裁剪，只在圖片範圍內繪製遮罩與標記
+        img_w = self.original_pixmap.width() * scale
+        img_h = self.original_pixmap.height() * scale
+        painter.setClipRect(QRectF(8, 8, img_w, img_h))
+
+        # 1. 繪製已套用的遮罩 (不透明白 alpha = 255)
+        main_window = getattr(self, 'main_window', None)
+        if main_window and hasattr(main_window, 'applied_masks'):
+            for mask in main_window.applied_masks:
+                self.draw_mask_polygon(painter, mask, alpha=255, scale=scale, margin_offset=8)
+
         def draw_marker(cx, cy):
             # Black outline cross (width 4px)
             pen_black = QPen(QColor("black"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
@@ -194,45 +315,144 @@ class ImageDisplayLabel(QLabel):
             painter.drawLine(cx - 10, cy, cx + 10, cy)
             painter.drawLine(cx, cy - 10, cx, cy + 10)
             
-        # Draw Crop Bounding Box if both corners are selected, otherwise draw separate crosses
-        if self.crop_topleft is not None and self.crop_bottomright is not None:
-            x1, y1 = self.crop_topleft.x(), self.crop_topleft.y()
-            x2, y2 = self.crop_bottomright.x(), self.crop_bottomright.y()
-            
-            left = min(x1, x2)
-            right = max(x1, x2)
-            top = min(y1, y2)
-            bottom = max(y1, y2)
-            
-            w_left = 8 + left * scale
-            w_right = 8 + right * scale
-            w_top = 8 + top * scale
-            w_bottom = 8 + bottom * scale
-            
-            # 1. Draw black outline box (width 5px, outer alignment)
-            pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
-            painter.setPen(pen_black_box)
-            rect_black = QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12)
-            painter.drawRect(rect_black)
-            
-            # 2. Draw yellow box (width 3px, inner alignment)
-            pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
-            painter.setPen(pen_yellow_box)
-            rect_yellow = QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4)
-            painter.drawRect(rect_yellow)
-        else:
-            # Draw Point Markers (offset by contents margin 8px)
-            if self.crop_topleft is not None:
-                tx = int(round(8 + self.crop_topleft.x() * scale))
-                ty = int(round(8 + self.crop_topleft.y() * scale))
-                draw_marker(tx, ty)
+        # 2. 繪製預設的選取框或標記 (非裁切模式下)
+        if not (main_window and main_window.crop_mode_active):
+            if self.crop_topleft is not None and self.crop_bottomright is not None:
+                x1, y1 = self.crop_topleft.x(), self.crop_topleft.y()
+                x2, y2 = self.crop_bottomright.x(), self.crop_bottomright.y()
                 
-            if self.crop_bottomright is not None:
-                bx = int(round(8 + self.crop_bottomright.x() * scale))
-                by = int(round(8 + self.crop_bottomright.y() * scale))
-                draw_marker(bx, by)
+                left = min(x1, x2)
+                right = max(x1, x2)
+                top = min(y1, y2)
+                bottom = max(y1, y2)
+                
+                w_left = 8 + left * scale
+                w_right = 8 + right * scale
+                w_top = 8 + top * scale
+                w_bottom = 8 + bottom * scale
+                
+                # Draw black outline box (width 5px)
+                pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+                painter.setPen(pen_black_box)
+                rect_black = QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12)
+                painter.drawRect(rect_black)
+                
+                # Draw yellow box (width 3px)
+                pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+                painter.setPen(pen_yellow_box)
+                rect_yellow = QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4)
+                painter.drawRect(rect_yellow)
+            else:
+                if self.crop_topleft is not None:
+                    tx = int(round(8 + self.crop_topleft.x() * scale))
+                    ty = int(round(8 + self.crop_topleft.y() * scale))
+                    draw_marker(tx, ty)
+                    
+                if self.crop_bottomright is not None:
+                    bx = int(round(8 + self.crop_bottomright.x() * scale))
+                    by = int(round(8 + self.crop_bottomright.y() * scale))
+                    draw_marker(bx, by)
+
+        # 3. 繪製裁切/遮罩模式的即時指示線與預覽遮罩
+        if main_window and main_window.crop_mode_active:
+            # 繪製 Phase 2 預覽遮罩 (70% alpha)
+            if main_window.crop_phase == 2 and main_window.crop_p1 and main_window.crop_p2 and main_window.crop_mouse_pos:
+                A, B, C = get_line_abc(main_window.crop_p1, main_window.crop_p2)
+                xm, ym = main_window.crop_mouse_pos.x(), main_window.crop_mouse_pos.y()
+                S = 1.0 if (A * xm + B * ym + C) >= 0 else -1.0
+                preview_mask = {'line': (A, B, C), 'side': S}
+                self.draw_mask_polygon(painter, preview_mask, alpha=178, scale=scale, margin_offset=8)
+
+            # 繪製紅色指示線 (虛線/實線)
+            if main_window.crop_p1:
+                p1 = main_window.crop_p1
+                p2 = main_window.crop_mouse_pos if main_window.crop_phase == 1 else main_window.crop_p2
+                
+                if p2:
+                    A, B, C = get_line_abc(p1, p2)
+                    W = self.original_pixmap.width()
+                    H = self.original_pixmap.height()
+                    
+                    intersections = get_line_intersections(A, B, C, W, H)
+                    if len(intersections) >= 2:
+                        pt1 = intersections[0]
+                        pt2 = intersections[1]
+                    else:
+                        dx = -B
+                        dy = A
+                        length = math.sqrt(dx*dx + dy*dy)
+                        if length > 0:
+                            ux = dx / length
+                            uy = dy / length
+                        else:
+                            ux, uy = 1.0, 0.0
+                        pt1 = QPointF(p1.x() - 100000 * ux, p1.y() - 100000 * uy)
+                        pt2 = QPointF(p1.x() + 100000 * ux, p1.y() + 100000 * uy)
+                        
+                    s_pt1 = QPointF(8 + pt1.x() * scale, 8 + pt1.y() * scale)
+                    s_pt2 = QPointF(8 + pt2.x() * scale, 8 + pt2.y() * scale)
+                    
+                    painter.save()
+                    pen = QPen(QColor("red"), 3)
+                    if main_window.crop_phase == 1:
+                        pen.setStyle(Qt.PenStyle.DashLine)
+                    else:
+                        pen.setStyle(Qt.PenStyle.SolidLine)
+                    painter.setPen(pen)
+                    painter.drawLine(s_pt1, s_pt2)
+                    painter.restore()
+
+            # 繪製黃色十字起點
+            if main_window.crop_p1:
+                cx = int(round(8 + main_window.crop_p1.x() * scale))
+                cy = int(round(8 + main_window.crop_p1.y() * scale))
+                draw_marker(cx, cy)
             
         painter.end()
+
+    def draw_mask_polygon(self, painter, mask, alpha, scale, margin_offset=8):
+        A, B, C = mask['line']
+        S = mask['side']
+        
+        length = math.sqrt(A*A + B*B)
+        if length == 0:
+            return
+            
+        nx = (A / length) * S
+        ny = (B / length) * S
+        
+        ux = -ny
+        uy = nx
+        
+        if abs(A) > abs(B):
+            ref_x = -C / A
+            ref_y = 0.0
+        else:
+            ref_x = 0.0
+            ref_y = -C / B
+            
+        L = 1000000.0
+        v1_x = ref_x - L * ux
+        v1_y = ref_y - L * uy
+        v2_x = ref_x + L * ux
+        v2_y = ref_y + L * uy
+        v3_x = v2_x + L * nx
+        v3_y = v2_y + L * ny
+        v4_x = v1_x + L * nx
+        v4_y = v1_y + L * ny
+        
+        p1 = QPointF(margin_offset + v1_x * scale, margin_offset + v1_y * scale)
+        p2 = QPointF(margin_offset + v2_x * scale, margin_offset + v2_y * scale)
+        p3 = QPointF(margin_offset + v3_x * scale, margin_offset + v3_y * scale)
+        p4 = QPointF(margin_offset + v4_x * scale, margin_offset + v4_y * scale)
+        
+        poly = QPolygonF([p1, p2, p3, p4])
+        
+        painter.save()
+        painter.setBrush(QColor(255, 255, 255, alpha))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPolygon(poly)
+        painter.restore()
 
     def wheelEvent(self, event):
         if self.original_pixmap and not self.original_pixmap.isNull():
@@ -247,8 +467,41 @@ class ImageDisplayLabel(QLabel):
             super().wheelEvent(event)
 
     def mousePressEvent(self, event):
+        main_window = getattr(self, 'main_window', None)
+        if main_window and main_window.crop_mode_active:
+            if event.button() == Qt.MouseButton.RightButton:
+                main_window.handle_crop_mode_back_or_cancel()
+                event.accept()
+                return
+            if event.button() == Qt.MouseButton.LeftButton:
+                if self.original_pixmap and not self.original_pixmap.isNull():
+                    click_pos = event.position()
+                    scale = (self.width() - 16) / self.original_pixmap.width()
+                    img_x = click_pos.x() - 8
+                    img_y = click_pos.y() - 8
+                    
+                    orig_x = int(round(img_x / scale))
+                    orig_y = int(round(img_y / scale))
+                    orig_x = max(0, min(orig_x, self.original_pixmap.width() - 1))
+                    orig_y = max(0, min(orig_y, self.original_pixmap.height() - 1))
+                    click_point = QPoint(orig_x, orig_y)
+                    
+                    if main_window.crop_phase == 0:
+                        main_window.crop_p1 = click_point
+                        main_window.crop_phase = 1
+                        main_window.crop_mouse_pos = click_point
+                        self.update()
+                    elif main_window.crop_phase == 1:
+                        main_window.crop_p2 = click_point
+                        main_window.crop_phase = 2
+                        main_window.crop_mouse_pos = click_point
+                        self.update()
+                    elif main_window.crop_phase == 2:
+                        main_window.show_crop_confirmation_dialog()
+                event.accept()
+                return
+
         if event.button() == Qt.MouseButton.LeftButton:
-            main_window = getattr(self, 'main_window', None)
             if main_window and getattr(main_window, 'active_mode', 0) in (1, 2):
                 # Coordinate selection mode
                 if self.original_pixmap and not self.original_pixmap.isNull():
@@ -290,6 +543,22 @@ class ImageDisplayLabel(QLabel):
 
     def mouseMoveEvent(self, event):
         main_window = getattr(self, 'main_window', None)
+        if main_window and main_window.crop_mode_active:
+            if self.original_pixmap and not self.original_pixmap.isNull():
+                click_pos = event.position()
+                scale = (self.width() - 16) / self.original_pixmap.width()
+                img_x = click_pos.x() - 8
+                img_y = click_pos.y() - 8
+                
+                orig_x = int(round(img_x / scale))
+                orig_y = int(round(img_y / scale))
+                orig_x = max(0, min(orig_x, self.original_pixmap.width() - 1))
+                orig_y = max(0, min(orig_y, self.original_pixmap.height() - 1))
+                main_window.crop_mouse_pos = QPoint(orig_x, orig_y)
+                self.update()
+            event.accept()
+            return
+
         if main_window and getattr(main_window, 'active_mode', 0) in (1, 2):
             event.accept()
         else:
@@ -311,8 +580,12 @@ class ImageDisplayLabel(QLabel):
                 super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        main_window = getattr(self, 'main_window', None)
+        if main_window and main_window.crop_mode_active:
+            event.accept()
+            return
+
         if event.button() == Qt.MouseButton.LeftButton:
-            main_window = getattr(self, 'main_window', None)
             if main_window and getattr(main_window, 'active_mode', 0) in (1, 2):
                 event.accept()
             else:
@@ -323,11 +596,15 @@ class ImageDisplayLabel(QLabel):
             super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
+        main_window = getattr(self, 'main_window', None)
+        if main_window and main_window.crop_mode_active:
+            event.accept()
+            return
+
         if event.button() == Qt.MouseButton.LeftButton:
             self.crop_topleft = None
             self.crop_bottomright = None
             self.update()
-            main_window = getattr(self, 'main_window', None)
             if main_window:
                 main_window.update_crop_export_button_visibility()
             event.accept()
@@ -504,6 +781,15 @@ class MainWindow(QMainWindow):
         self.thumbnail_cards = {}          # Cards in the sidebar (export images)
         self.loader_thread = None
         self.active_mode = 0               # 0: 拖曳平移, 1: 設定左上角, 2: 設定右下角
+        
+        # 裁切/遮罩相關狀態變數
+        self.applied_masks = []
+        self.crop_mode_active = False
+        self.crop_phase = 0
+        self.crop_p1 = None
+        self.crop_p2 = None
+        self.crop_mouse_pos = None
+        self.last_esc_time = 0
 
         self.setup_ui()
         self.setup_stylesheet()
@@ -576,6 +862,13 @@ class MainWindow(QMainWindow):
         left_toolbar_layout.addWidget(self.btn_mode_hand)
         left_toolbar_layout.addWidget(self.btn_mode_topleft)
         left_toolbar_layout.addWidget(self.btn_mode_bottomright)
+
+        # 裁切按鈕
+        self.btn_mask_crop = QPushButton("✂️ 裁切")
+        self.btn_mask_crop.setObjectName("btn_mask_crop")
+        self.btn_mask_crop.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mask_crop.clicked.connect(self.on_mask_crop_clicked)
+        left_toolbar_layout.addWidget(self.btn_mask_crop)
 
         left_toolbar_layout.addStretch()
 
@@ -774,6 +1067,20 @@ class MainWindow(QMainWindow):
                 border-color: #059669;
             }
 
+            QPushButton#btn_mask_crop {
+                background-color: #f59e0b;
+                color: #ffffff;
+                border: 1px solid #fbbf24;
+            }
+            QPushButton#btn_mask_crop:hover {
+                background-color: #d97706;
+                border-color: #f59e0b;
+            }
+            QPushButton#btn_mask_crop:pressed {
+                background-color: #b45309;
+                border-color: #d97706;
+            }
+
             /* Scrollbars styling */
             QScrollArea {
                 border: none;
@@ -907,6 +1214,7 @@ class MainWindow(QMainWindow):
         if 0 <= index < len(self.source_images):
             self.current_source_index = index
             self.selected_file_path = self.source_images[index]
+            self.applied_masks = []
 
             # Load full image
             pixmap = QPixmap(self.selected_file_path)
@@ -1115,6 +1423,14 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "錯誤", "無法讀取原始影像。")
                 return
 
+            if self.applied_masks:
+                original_image = original_image.convertToFormat(QImage.Format.Format_ARGB32)
+                image_painter = QPainter(original_image)
+                image_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                for mask in self.applied_masks:
+                    self.image_display.draw_mask_polygon(image_painter, mask, alpha=255, scale=1.0, margin_offset=0)
+                image_painter.end()
+
             cropped_image = original_image.copy(left, top, w, h)
             new_file_path = os.path.join(self.export_folder, f"{new_stem}.png")
             
@@ -1157,6 +1473,106 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(50, lambda: self.scroll_area.verticalScrollBar().setValue(
             self.scroll_area.verticalScrollBar().maximum()
         ))
+
+    def on_mask_crop_clicked(self):
+        if len(self.applied_masks) >= 10:
+            QMessageBox.information(self, "提示", "已達裁切上限")
+            return
+        
+        self.crop_mode_active = True
+        self.crop_phase = 0
+        self.crop_p1 = None
+        self.crop_p2 = None
+        self.crop_mouse_pos = None
+        
+        if not hasattr(self, 'crosshair_cursor'):
+            self.crosshair_cursor = self.create_crosshair_cursor()
+        self.image_display.setCursor(self.crosshair_cursor)
+        
+        self.set_widgets_enabled_for_crop(False)
+        self.image_display.update()
+
+    def exit_crop_mode(self):
+        self.crop_mode_active = False
+        self.crop_phase = 0
+        self.crop_p1 = None
+        self.crop_p2 = None
+        self.crop_mouse_pos = None
+        
+        self.image_display.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.set_widgets_enabled_for_crop(True)
+        self.update_crop_export_button_visibility()
+        self.image_display.update()
+
+    def handle_crop_mode_back_or_cancel(self):
+        if self.crop_phase == 2:
+            self.crop_phase = 1
+            self.crop_p2 = None
+            self.image_display.update()
+        else:
+            self.exit_crop_mode()
+
+    def set_widgets_enabled_for_crop(self, enabled):
+        self.btn_load_folder.setEnabled(enabled)
+        self.btn_export.setEnabled(enabled)
+        self.btn_mode_hand.setEnabled(enabled)
+        self.btn_mode_topleft.setEnabled(enabled)
+        self.btn_mode_bottomright.setEnabled(enabled)
+        self.btn_crop_export.setEnabled(enabled)
+        self.btn_mask_crop.setEnabled(enabled)
+        self.shortcut_left.setEnabled(enabled)
+        self.shortcut_right.setEnabled(enabled)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.handle_esc_pressed()
+            event.accept()
+        else:
+            if self.crop_mode_active:
+                event.accept()
+            else:
+                super().keyPressEvent(event)
+
+    def handle_esc_pressed(self):
+        if self.crop_mode_active:
+            self.handle_crop_mode_back_or_cancel()
+        else:
+            if self.applied_masks:
+                current_time = QDateTime.currentMSecsSinceEpoch()
+                if current_time - self.last_esc_time < 500:
+                    self.confirm_clear_all_masks()
+                    self.last_esc_time = 0
+                else:
+                    self.last_esc_time = current_time
+
+    def confirm_clear_all_masks(self):
+        reply = QMessageBox.question(
+            self, 
+            "放棄所有剪裁？", 
+            "確定要放棄所有剪裁區域？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self.applied_masks = []
+            self.image_display.update()
+
+    def show_crop_confirmation_dialog(self):
+        dialog = CropConfirmDialog(self)
+        dialog.exec()
+        
+        if dialog.result_code == 'ok':
+            A, B, C = get_line_abc(self.crop_p1, self.crop_p2)
+            xm, ym = self.crop_mouse_pos.x(), self.crop_mouse_pos.y()
+            S = 1.0 if (A * xm + B * ym + C) >= 0 else -1.0
+            
+            new_mask = {'line': (A, B, C), 'side': S}
+            self.applied_masks.append(new_mask)
+            self.exit_crop_mode()
+        elif dialog.result_code == 'not_ready':
+            pass
+        elif dialog.result_code == 'abandon':
+            self.exit_crop_mode()
 
 
 if __name__ == "__main__":
