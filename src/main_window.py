@@ -537,6 +537,10 @@ class MainWindow(QMainWindow):
         if self.loader_thread and self.loader_thread.isRunning():
             self.loader_thread.stop()
             self.loader_thread.wait()
+        # 修正 Memory Leak：明確釋放舊的 QThread C++ 物件，避免頻繁切換資料夾時累積未釋放的 Thread 物件
+        if self.loader_thread is not None:
+            self.loader_thread.deleteLater()
+            self.loader_thread = None
 
         self.clear_sidebar()
 
@@ -550,6 +554,8 @@ class MainWindow(QMainWindow):
     def clear_sidebar(self):
         # Remove cards from layout and delete widgets
         for card in list(self.thumbnail_cards.values()):
+            # 修正 Memory Leak：先斷開 Signal 連線，避免 deleteLater 延遲執行期間 Card 與 MainWindow 相互持有參考，阻礙 QPixmap Buffer 及時釋放
+            card.clicked.disconnect(self.select_sidebar_image)
             self.scroll_layout.removeWidget(card)
             card.deleteLater()
         self.thumbnail_cards.clear()
@@ -741,6 +747,9 @@ class MainWindow(QMainWindow):
                 image_painter.end()
 
             cropped_image = original_image.copy(left, top, w, h)
+            # 修正 Memory Leak：裁切完成後立即解除對完整尺寸 QImage 的參考，
+            # 避免高頻率導出時多份大型影像 Buffer 同時存留記憶體
+            original_image = None
             new_file_path = os.path.join(self.export_folder, f"{new_stem}.png")
 
             if cropped_image.save(new_file_path, "PNG"):
@@ -752,6 +761,8 @@ class MainWindow(QMainWindow):
                     Qt.TransformationMode.SmoothTransformation
                 )
                 pixmap = QPixmap.fromImage(scaled_qimg)
+                # 修正 Memory Leak：轉為 QPixmap 後立即解除 scaled_qimg 參考
+                scaled_qimg = None
 
                 # 手動將新卡片加入 sidebar
                 self.add_new_export_thumbnail(new_file_path, pixmap)

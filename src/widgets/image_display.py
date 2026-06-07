@@ -1,4 +1,5 @@
 import math
+import weakref
 from PyQt6.QtWidgets import QLabel, QScrollArea, QSizePolicy
 from PyQt6.QtGui import QPixmap, QPen, QColor, QPainter, QPolygonF
 from PyQt6.QtCore import Qt, QSize, QRectF, QPointF
@@ -18,6 +19,27 @@ class ImageDisplayLabel(QLabel):
         self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.drag_start_pos = None
+        # 修正 Memory Leak（問題二）：使用 weakref 儲存 main_window 參考，
+        # 避免 ImageDisplayLabel ↔ MainWindow 形成強循環參考（Strong Reference Cycle）。
+        # 強循環參考會導致兩個物件都無法被 Python 引用計數 GC 即時回收，
+        # 需等 cyclic GC 介入，期間所有大型 QPixmap buffer 全部被鎖住。
+        self._main_window_ref = None
+
+    # --- main_window weakref property ---
+    @property
+    def main_window(self):
+        """透過 weakref 存取 MainWindow，若已被回收則回傳 None。"""
+        if self._main_window_ref is None:
+            return None
+        return self._main_window_ref()
+
+    @main_window.setter
+    def main_window(self, value):
+        """以 weakref 儲存 MainWindow 參考，不增加其 refcount。"""
+        if value is None:
+            self._main_window_ref = None
+        else:
+            self._main_window_ref = weakref.ref(value)
 
         # 這裡的設計是為了將一般模式下的選取區域與方塊遮罩模式下的選取區域解耦。
         # 兩者共用設定頂點的操作按鈕，但是內部使用不同的變數來儲存狀態。
@@ -32,6 +54,13 @@ class ImageDisplayLabel(QLabel):
         self.setMouseTracking(True)
 
     def set_pixmap(self, pixmap):
+        # 修正 Memory Leak（問題一）：明確釋放舊的 QPixmap，不依賴 Python GC 延遲回收。
+        # 高頻切換影像時，若直接覆蓋 original_pixmap，舊的大型 QPixmap buffer 在循環參考情境下
+        # 可能需等 cyclic GC 才能釋放，造成多份高解析度 buffer 同時存活於記憶體中。
+        if self.original_pixmap is not None:
+            _old = self.original_pixmap
+            self.original_pixmap = None
+            del _old  # 強制觸發 C++ 端 pixel buffer 釋放
         self.original_pixmap = pixmap
         # 切換影像時，清除所有選取狀態與方塊遮罩選取狀態
         self.crop_topleft = None
