@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QLabel, QScrollArea, QFileDialog, QSplitter,
     QFrame, QMessageBox, QSizePolicy, QButtonGroup
 )
-from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut, QPen, QColor, QPainter, QCursor, QImage
+from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut, QPen, QColor, QPainter, QCursor, QImage, QIcon
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread, QPoint, QRectF, QTimer
 
 # --- 自然排序輔助函式 (與 Windows 檔案總管行為相同) ---
@@ -579,9 +579,16 @@ class MainWindow(QMainWindow):
 
         left_toolbar_layout.addStretch()
 
-        self.btn_crop_export = QPushButton("導出")
+        self.btn_crop_export = QPushButton(" 導出")
         self.btn_crop_export.setObjectName("btn_crop_export")
         self.btn_crop_export.setCursor(Qt.CursorShape.PointingHandCursor)
+        
+        # 設定「導出」按鈕圖示
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        icon_path = os.path.join(script_dir, "assets", "export.png")
+        self.btn_crop_export.setIcon(QIcon(icon_path))
+        self.btn_crop_export.setIconSize(QSize(16, 16))
+        
         self.btn_crop_export.clicked.connect(self.on_crop_export_clicked)
         self.btn_crop_export.hide()
         left_toolbar_layout.addWidget(self.btn_crop_export)
@@ -994,10 +1001,10 @@ class MainWindow(QMainWindow):
 
     def setup_shortcuts(self):
         # Application-wide global shortcuts using QShortcut for window scope
-        self.shortcut_left = QShortcut(QKeySequence("Ctrl+Left"), self)
+        self.shortcut_left = QShortcut(QKeySequence("Left"), self)
         self.shortcut_left.activated.connect(lambda: self.navigate_image(-1))
 
-        self.shortcut_right = QShortcut(QKeySequence("Ctrl+Right"), self)
+        self.shortcut_right = QShortcut(QKeySequence("Right"), self)
         self.shortcut_right.activated.connect(lambda: self.navigate_image(1))
 
     def resizeEvent(self, event):
