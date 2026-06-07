@@ -1,0 +1,19 @@
+# --- 全域常數 ---
+
+# 支援的影像副檔名
+VALID_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif')
+
+# 縮圖最大尺寸 (px)
+THUMBNAIL_SIZE = 320
+
+# 遮罩上限
+MAX_MASKS = 10
+
+# 設定檔路徑
+SETTINGS_FILE = "settings.json"
+
+# 預設視窗幾何
+DEFAULT_WIN_WIDTH = 1100
+DEFAULT_WIN_HEIGHT = 750
+DEFAULT_WIN_X = 100
+DEFAULT_WIN_Y = 100
