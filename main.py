@@ -315,45 +315,7 @@ class ImageDisplayLabel(QLabel):
             painter.drawLine(cx - 10, cy, cx + 10, cy)
             painter.drawLine(cx, cy - 10, cx, cy + 10)
             
-        # 2. 繪製預設的選取框或標記 (非裁切模式下)
-        if not (main_window and main_window.crop_mode_active):
-            if self.crop_topleft is not None and self.crop_bottomright is not None:
-                x1, y1 = self.crop_topleft.x(), self.crop_topleft.y()
-                x2, y2 = self.crop_bottomright.x(), self.crop_bottomright.y()
-                
-                left = min(x1, x2)
-                right = max(x1, x2)
-                top = min(y1, y2)
-                bottom = max(y1, y2)
-                
-                w_left = 8 + left * scale
-                w_right = 8 + right * scale
-                w_top = 8 + top * scale
-                w_bottom = 8 + bottom * scale
-                
-                # Draw black outline box (width 5px)
-                pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
-                painter.setPen(pen_black_box)
-                rect_black = QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12)
-                painter.drawRect(rect_black)
-                
-                # Draw yellow box (width 3px)
-                pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
-                painter.setPen(pen_yellow_box)
-                rect_yellow = QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4)
-                painter.drawRect(rect_yellow)
-            else:
-                if self.crop_topleft is not None:
-                    tx = int(round(8 + self.crop_topleft.x() * scale))
-                    ty = int(round(8 + self.crop_topleft.y() * scale))
-                    draw_marker(tx, ty)
-                    
-                if self.crop_bottomright is not None:
-                    bx = int(round(8 + self.crop_bottomright.x() * scale))
-                    by = int(round(8 + self.crop_bottomright.y() * scale))
-                    draw_marker(bx, by)
-
-        # 3. 繪製裁切/遮罩模式的即時指示線與預覽遮罩
+        # 2. 繪製裁切/遮罩模式的即時指示線與預覽遮罩
         if main_window and main_window.crop_mode_active:
             # 繪製 Phase 2 預覽遮罩 (70% alpha)
             if main_window.crop_phase == 2 and main_window.crop_p1 and main_window.crop_p2 and main_window.crop_mouse_pos:
@@ -407,6 +369,43 @@ class ImageDisplayLabel(QLabel):
                 cx = int(round(8 + main_window.crop_p1.x() * scale))
                 cy = int(round(8 + main_window.crop_p1.y() * scale))
                 draw_marker(cx, cy)
+            
+        # 3. 繪製預設的選取框或標記 (無論是否處於裁切模式皆顯示，且保持在最上層)
+        if self.crop_topleft is not None and self.crop_bottomright is not None:
+            x1, y1 = self.crop_topleft.x(), self.crop_topleft.y()
+            x2, y2 = self.crop_bottomright.x(), self.crop_bottomright.y()
+            
+            left = min(x1, x2)
+            right = max(x1, x2)
+            top = min(y1, y2)
+            bottom = max(y1, y2)
+            
+            w_left = 8 + left * scale
+            w_right = 8 + right * scale
+            w_top = 8 + top * scale
+            w_bottom = 8 + bottom * scale
+            
+            # Draw black outline box (width 5px)
+            pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(pen_black_box)
+            rect_black = QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12)
+            painter.drawRect(rect_black)
+            
+            # Draw yellow box (width 3px)
+            pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(pen_yellow_box)
+            rect_yellow = QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4)
+            painter.drawRect(rect_yellow)
+        else:
+            if self.crop_topleft is not None:
+                tx = int(round(8 + self.crop_topleft.x() * scale))
+                ty = int(round(8 + self.crop_topleft.y() * scale))
+                draw_marker(tx, ty)
+                
+            if self.crop_bottomright is not None:
+                bx = int(round(8 + self.crop_bottomright.x() * scale))
+                by = int(round(8 + self.crop_bottomright.y() * scale))
+                draw_marker(bx, by)
             
         painter.end()
 
