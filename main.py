@@ -371,7 +371,7 @@ class MainWindow(QMainWindow):
         self.btn_load_folder.clicked.connect(self.on_load_folder_clicked)
         left_toolbar_layout.addWidget(self.btn_load_folder)
 
-        self.lbl_folder_path = QLabel("尚未載入任何資料夾")
+        self.lbl_folder_path = QLabel("0/0")
         self.lbl_folder_path.setObjectName("FolderPathLabel")
         left_toolbar_layout.addWidget(self.lbl_folder_path)
         left_toolbar_layout.addStretch()
@@ -416,7 +416,7 @@ class MainWindow(QMainWindow):
         self.btn_export.clicked.connect(self.on_export_clicked)
         right_toolbar_layout.addWidget(self.btn_export)
 
-        self.lbl_image_count = QLabel("共 0 張影像")
+        self.lbl_image_count = QLabel("0/0")
         self.lbl_image_count.setObjectName("ImageCountLabel")
         right_toolbar_layout.addWidget(self.lbl_image_count)
         right_toolbar_layout.addStretch()
@@ -583,7 +583,6 @@ class MainWindow(QMainWindow):
 
     def load_folder(self, folder_path):
         self.source_folder = folder_path
-        self.lbl_folder_path.setText(os.path.basename(folder_path))
         self.lbl_folder_path.setToolTip(folder_path)
 
         # Scan for images in the source folder
@@ -607,7 +606,7 @@ class MainWindow(QMainWindow):
             self.current_source_index = -1
             self.selected_file_path = None
             self.image_display.set_pixmap(None)
-            self.lbl_folder_path.setText("尚未載入任何資料夾")
+            self.lbl_folder_path.setText("0/0")
             QMessageBox.information(self, "提示", "所選資料夾中未找到支援的影像檔案。")
 
     def select_source_image(self, index):
@@ -619,9 +618,8 @@ class MainWindow(QMainWindow):
             pixmap = QPixmap(self.selected_file_path)
             self.image_display.set_pixmap(pixmap)
 
-            # Update left toolbar folder path indicator to show (X/Y)
-            folder_name = os.path.basename(self.source_folder)
-            self.lbl_folder_path.setText(f"{folder_name} ({index + 1}/{len(self.source_images)})")
+            # Update left toolbar to show "n/m" without folder name
+            self.lbl_folder_path.setText(f"{index + 1}/{len(self.source_images)}")
 
     def load_export_folder(self, folder_path):
         # Stop background thread if it is running
@@ -629,7 +627,6 @@ class MainWindow(QMainWindow):
             self.loader_thread.stop()
             self.loader_thread.wait()
 
-        self.lbl_image_count.setText("載入中...")
         self.clear_sidebar()
 
         # Start loading thumbnails from the export folder
@@ -644,6 +641,7 @@ class MainWindow(QMainWindow):
             self.scroll_layout.removeWidget(card)
             card.deleteLater()
         self.thumbnail_cards.clear()
+        self.update_right_toolbar_count()
 
     def on_thumbnail_loaded(self, file_path, pixmap):
         # Create thumbnail card UI
@@ -654,16 +652,28 @@ class MainWindow(QMainWindow):
         # Insert item right before the vertical spacer/stretch
         self.scroll_layout.insertWidget(self.scroll_layout.count() - 1, card)
 
-        # Update counter dynamically as images stream in
-        self.lbl_image_count.setText(f"共 {len(self.thumbnail_cards)} 張影像")
-
         # Keep the card highlighted if it matches the current sidebar selection
         if self.selected_sidebar_path == file_path:
             card.set_selected(True)
 
+        self.update_right_toolbar_count()
+
     def on_finished_loading(self):
-        count = len(self.thumbnail_cards)
-        self.lbl_image_count.setText(f"共 {count} 張影像")
+        self.update_right_toolbar_count()
+
+    def update_right_toolbar_count(self):
+        total = len(self.thumbnail_cards)
+        if total == 0:
+            self.lbl_image_count.setText("0/0")
+            return
+        if self.selected_sidebar_path in self.thumbnail_cards:
+            try:
+                selected_index = list(self.thumbnail_cards.keys()).index(self.selected_sidebar_path)
+                self.lbl_image_count.setText(f"{selected_index + 1}/{total}")
+            except ValueError:
+                self.lbl_image_count.setText(f"0/{total}")
+        else:
+            self.lbl_image_count.setText(f"0/{total}")
 
     def select_sidebar_image(self, file_path):
         # Deselect old card
@@ -674,6 +684,8 @@ class MainWindow(QMainWindow):
         self.selected_sidebar_path = file_path
         if file_path in self.thumbnail_cards:
             self.thumbnail_cards[file_path].set_selected(True)
+
+        self.update_right_toolbar_count()
 
     def on_export_clicked(self):
         # Open directory selection dialog to choose the export/output folder
