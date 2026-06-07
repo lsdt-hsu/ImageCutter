@@ -153,6 +153,68 @@ class CropConfirmDialog(QDialog):
         else:
             super().keyPressEvent(event)
 
+class RectMaskConfirmDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("確認")
+        self.setFixedSize(320, 130)
+        self.result_code = None  # 'ok', 'not_ready', 'abandon'
+        
+        self.setModal(True)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(15)
+
+        label = QLabel("確定塗白區域？", self)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setStyleSheet("font-size: 14px; font-weight: bold; color: #ffffff;")
+        layout.addWidget(label)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.setSpacing(10)
+
+        self.btn_ok = QPushButton("確定", self)
+        self.btn_ok.setDefault(True)
+        self.btn_ok.setStyleSheet("background-color: #10b981; border: 1px solid #34d399;")
+        self.btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ok.clicked.connect(self.on_ok_clicked)
+        btn_layout.addWidget(self.btn_ok)
+
+        self.btn_not_ready = QPushButton("還沒好", self)
+        self.btn_not_ready.setStyleSheet("background-color: #4b5563; border: 1px solid #6b7280;")
+        self.btn_not_ready.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_not_ready.clicked.connect(self.on_not_ready_clicked)
+        btn_layout.addWidget(self.btn_not_ready)
+
+        self.btn_abandon = QPushButton("放棄", self)
+        self.btn_abandon.setStyleSheet("background-color: #ef4444; border: 1px solid #f87171;")
+        self.btn_abandon.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_abandon.clicked.connect(self.on_abandon_clicked)
+        btn_layout.addWidget(self.btn_abandon)
+
+        layout.addLayout(btn_layout)
+
+    def on_ok_clicked(self):
+        self.result_code = 'ok'
+        self.accept()
+
+    def on_not_ready_clicked(self):
+        self.result_code = 'not_ready'
+        self.reject()
+
+    def on_abandon_clicked(self):
+        self.result_code = 'abandon'
+        self.reject()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.result_code = 'not_ready'
+            self.reject()
+        else:
+            super().keyPressEvent(event)
+
 class SettingsManager:
     SETTINGS_FILE = "settings.json"
 
@@ -385,17 +447,26 @@ class ImageDisplayLabel(QLabel):
             w_top = 8 + top * scale
             w_bottom = 8 + bottom * scale
             
-            # Draw black outline box (width 5px)
-            pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
-            painter.setPen(pen_black_box)
-            rect_black = QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12)
-            painter.drawRect(rect_black)
-            
-            # Draw yellow box (width 3px)
-            pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
-            painter.setPen(pen_yellow_box)
-            rect_yellow = QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4)
-            painter.drawRect(rect_yellow)
+            # 如果在方塊遮罩模式下，繪製半透明白色遮罩 (alpha = 70%, 178/255)
+            if main_window and getattr(main_window, 'rect_mask_mode_active', False):
+                rect_mask = QRectF(w_left, w_top, w_right - w_left, w_bottom - w_top)
+                painter.save()
+                painter.setBrush(QColor(255, 255, 255, 178))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawRect(rect_mask)
+                painter.restore()
+            else:
+                # Draw black outline box (width 5px)
+                pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+                painter.setPen(pen_black_box)
+                rect_black = QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12)
+                painter.drawRect(rect_black)
+                
+                # Draw yellow box (width 3px)
+                pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+                painter.setPen(pen_yellow_box)
+                rect_yellow = QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4)
+                painter.drawRect(rect_yellow)
         else:
             if self.crop_topleft is not None:
                 tx = int(round(8 + self.crop_topleft.x() * scale))
@@ -410,6 +481,19 @@ class ImageDisplayLabel(QLabel):
         painter.end()
 
     def draw_mask_polygon(self, painter, mask, alpha, scale, margin_offset=8):
+        if 'rect' in mask:
+            left, top, w, h = mask['rect']
+            r_left = margin_offset + left * scale
+            r_top = margin_offset + top * scale
+            r_w = w * scale
+            r_h = h * scale
+            painter.save()
+            painter.setBrush(QColor(255, 255, 255, alpha))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRect(QRectF(r_left, r_top, r_w, r_h))
+            painter.restore()
+            return
+
         A, B, C = mask['line']
         S = mask['side']
         
@@ -467,6 +551,12 @@ class ImageDisplayLabel(QLabel):
 
     def mousePressEvent(self, event):
         main_window = getattr(self, 'main_window', None)
+        if main_window and getattr(main_window, 'rect_mask_mode_active', False):
+            if event.button() == Qt.MouseButton.RightButton:
+                main_window.exit_rect_mask_mode(abandon=True)
+                event.accept()
+                return
+
         if main_window and main_window.crop_mode_active:
             if event.button() == Qt.MouseButton.RightButton:
                 main_window.handle_crop_mode_back_or_cancel()
@@ -784,6 +874,7 @@ class MainWindow(QMainWindow):
         # 裁切/遮罩相關狀態變數
         self.applied_masks = []
         self.crop_mode_active = False
+        self.rect_mask_mode_active = False
         self.crop_phase = 0
         self.crop_p1 = None
         self.crop_p2 = None
@@ -868,6 +959,14 @@ class MainWindow(QMainWindow):
         self.btn_mask_crop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_mask_crop.clicked.connect(self.on_mask_crop_clicked)
         left_toolbar_layout.addWidget(self.btn_mask_crop)
+
+        # 方塊遮罩按鈕
+        self.btn_rect_mask = QPushButton("⬜ 方塊遮罩")
+        self.btn_rect_mask.setObjectName("btn_rect_mask")
+        self.btn_rect_mask.setCheckable(True)
+        self.btn_rect_mask.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rect_mask.clicked.connect(self.on_rect_mask_clicked)
+        left_toolbar_layout.addWidget(self.btn_rect_mask)
 
         left_toolbar_layout.addStretch()
 
@@ -1052,6 +1151,21 @@ class MainWindow(QMainWindow):
                 border-color: #6366f1;
             }
 
+            /* Special Yellow background colors for Mode Toggle Buttons in rect mask mode (same as crop button) */
+            QPushButton#btn_mode_hand[rect_mode="true"], QPushButton#btn_mode_topleft[rect_mode="true"], QPushButton#btn_mode_bottomright[rect_mode="true"] {
+                background-color: #f59e0b;
+                border-color: #fbbf24;
+                color: #ffffff;
+            }
+            QPushButton#btn_mode_hand[rect_mode="true"]:hover, QPushButton#btn_mode_topleft[rect_mode="true"]:hover, QPushButton#btn_mode_bottomright[rect_mode="true"]:hover {
+                background-color: #d97706;
+                border-color: #f59e0b;
+            }
+            QPushButton#btn_mode_hand[rect_mode="true"]:checked, QPushButton#btn_mode_topleft[rect_mode="true"]:checked, QPushButton#btn_mode_bottomright[rect_mode="true"]:checked {
+                background-color: #b45309;
+                border-color: #d97706;
+            }
+
             QPushButton#btn_crop_export {
                 background-color: #10b981;
                 color: #ffffff;
@@ -1078,6 +1192,28 @@ class MainWindow(QMainWindow):
             QPushButton#btn_mask_crop:pressed {
                 background-color: #b45309;
                 border-color: #d97706;
+            }
+
+            /* Rect Mask Button - Styled exactly same as btn_mask_crop */
+            QPushButton#btn_rect_mask {
+                background-color: #f59e0b;
+                color: #ffffff;
+                border: 1px solid #fbbf24;
+            }
+            QPushButton#btn_rect_mask:hover {
+                background-color: #d97706;
+                border-color: #f59e0b;
+            }
+            QPushButton#btn_rect_mask:pressed, QPushButton#btn_rect_mask:checked {
+                background-color: #b45309;
+                border-color: #d97706;
+            }
+
+            /* Universal Disabled Button Style */
+            QPushButton:disabled {
+                background-color: #0f172a !important;
+                color: #475569 !important;
+                border-color: #1e293b !important;
             }
 
             /* Scrollbars styling */
@@ -1519,6 +1655,86 @@ class MainWindow(QMainWindow):
         self.btn_mode_bottomright.setEnabled(enabled)
         self.btn_crop_export.setEnabled(enabled)
         self.btn_mask_crop.setEnabled(enabled)
+        self.btn_rect_mask.setEnabled(enabled)
+        self.shortcut_left.setEnabled(enabled)
+        self.shortcut_right.setEnabled(enabled)
+
+    def on_rect_mask_clicked(self):
+        if len(self.applied_masks) >= 10 and not self.rect_mask_mode_active:
+            QMessageBox.information(self, "提示", "已達遮罩上限")
+            self.btn_rect_mask.setChecked(False)
+            return
+
+        if self.rect_mask_mode_active:
+            # Check if selection box is set
+            if self.image_display.crop_topleft is None or self.image_display.crop_bottomright is None:
+                self.exit_rect_mask_mode(abandon=True)
+                return
+            self.show_rect_mask_confirmation_dialog()
+        else:
+            self.rect_mask_mode_active = True
+            self.btn_rect_mask.setChecked(True)
+            self.btn_mode_hand.setProperty("rect_mode", "true")
+            self.btn_mode_topleft.setProperty("rect_mode", "true")
+            self.btn_mode_bottomright.setProperty("rect_mode", "true")
+            self.btn_mode_hand.style().polish(self.btn_mode_hand)
+            self.btn_mode_topleft.style().polish(self.btn_mode_topleft)
+            self.btn_mode_bottomright.style().polish(self.btn_mode_bottomright)
+            self.set_widgets_enabled_for_rect_mask(False)
+            self.set_active_mode(1)
+            self.image_display.update()
+
+    def show_rect_mask_confirmation_dialog(self):
+        dialog = RectMaskConfirmDialog(self)
+        dialog.exec()
+        
+        if dialog.result_code == 'ok':
+            self.exit_rect_mask_mode(apply=True)
+        elif dialog.result_code == 'not_ready':
+            self.btn_rect_mask.setChecked(True)
+        elif dialog.result_code == 'abandon':
+            self.exit_rect_mask_mode(abandon=True)
+
+    def exit_rect_mask_mode(self, apply=False, abandon=False):
+        self.rect_mask_mode_active = False
+        self.btn_mode_hand.setProperty("rect_mode", "false")
+        self.btn_mode_topleft.setProperty("rect_mode", "false")
+        self.btn_mode_bottomright.setProperty("rect_mode", "false")
+        self.btn_mode_hand.style().polish(self.btn_mode_hand)
+        self.btn_mode_topleft.style().polish(self.btn_mode_topleft)
+        self.btn_mode_bottomright.style().polish(self.btn_mode_bottomright)
+        
+        self.btn_rect_mask.setChecked(False)
+        self.set_widgets_enabled_for_rect_mask(True)
+        self.set_active_mode(0)
+        
+        if apply:
+            if self.image_display.crop_topleft is not None and self.image_display.crop_bottomright is not None:
+                x1, y1 = self.image_display.crop_topleft.x(), self.image_display.crop_topleft.y()
+                x2, y2 = self.image_display.crop_bottomright.x(), self.image_display.crop_bottomright.y()
+                left = min(x1, x2)
+                right = max(x1, x2)
+                top = min(y1, y2)
+                bottom = max(y1, y2)
+                w = right - left + 1
+                h = bottom - top + 1
+                if w > 0 and h > 0:
+                    new_mask = {'rect': (left, top, w, h)}
+                    self.applied_masks.append(new_mask)
+            self.image_display.crop_topleft = None
+            self.image_display.crop_bottomright = None
+        elif abandon:
+            self.image_display.crop_topleft = None
+            self.image_display.crop_bottomright = None
+
+        self.update_crop_export_button_visibility()
+        self.image_display.update()
+
+    def set_widgets_enabled_for_rect_mask(self, enabled):
+        self.btn_load_folder.setEnabled(enabled)
+        self.btn_export.setEnabled(enabled)
+        self.btn_crop_export.setEnabled(enabled)
+        self.btn_mask_crop.setEnabled(enabled)
         self.shortcut_left.setEnabled(enabled)
         self.shortcut_right.setEnabled(enabled)
 
@@ -1527,13 +1743,15 @@ class MainWindow(QMainWindow):
             self.handle_esc_pressed()
             event.accept()
         else:
-            if self.crop_mode_active:
+            if self.crop_mode_active or getattr(self, 'rect_mask_mode_active', False):
                 event.accept()
             else:
                 super().keyPressEvent(event)
 
     def handle_esc_pressed(self):
-        if self.crop_mode_active:
+        if getattr(self, 'rect_mask_mode_active', False):
+            self.exit_rect_mask_mode(abandon=True)
+        elif self.crop_mode_active:
             self.handle_crop_mode_back_or_cancel()
         else:
             if self.applied_masks:
