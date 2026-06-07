@@ -921,6 +921,15 @@ class MainWindow(QMainWindow):
         if event.key() == Qt.Key.Key_Escape:
             self.handle_esc_pressed()
             event.accept()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if getattr(self, 'rect_mask_mode_active', False):
+                # 當處於方塊遮罩模式且已選取好區域時，按 Enter/Return 鍵等同於按下方塊遮罩按鈕進行確認
+                if self.image_display.rect_mask_topleft is not None and self.image_display.rect_mask_bottomright is not None:
+                    self.on_rect_mask_clicked()
+                event.accept()
+                return
+            else:
+                super().keyPressEvent(event)
         else:
             if self.crop_mode_active or getattr(self, 'rect_mask_mode_active', False):
                 event.accept()
