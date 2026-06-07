@@ -10,8 +10,8 @@ from PyQt6.QtWidgets import (
     QPushButton, QLabel, QScrollArea, QFileDialog, QSplitter,
     QFrame, QMessageBox, QSizePolicy, QButtonGroup
 )
-from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut, QPen, QColor, QPainter, QCursor
-from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread, QPoint, QRectF
+from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut, QPen, QColor, QPainter, QCursor, QImage
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread, QPoint, QRectF, QTimer
 
 # --- 自然排序輔助函式 (與 Windows 檔案總管行為相同) ---
 _win_sort_available = False
@@ -96,6 +96,9 @@ class ImageDisplayLabel(QLabel):
         self.original_pixmap = pixmap
         self.crop_topleft = None
         self.crop_bottomright = None
+        main_window = getattr(self, 'main_window', None)
+        if main_window:
+            main_window.update_crop_export_button_visibility()
         if pixmap is None or pixmap.isNull():
             self.setText("請點擊「來源...」以載入影像")
             self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
@@ -275,6 +278,7 @@ class ImageDisplayLabel(QLabel):
                             main_window.set_active_mode(1)
                     
                     self.update()
+                    main_window.update_crop_export_button_visibility()
                 event.accept()
             else:
                 # Hand/Pan mode
@@ -323,6 +327,9 @@ class ImageDisplayLabel(QLabel):
             self.crop_topleft = None
             self.crop_bottomright = None
             self.update()
+            main_window = getattr(self, 'main_window', None)
+            if main_window:
+                main_window.update_crop_export_button_visibility()
             event.accept()
         else:
             super().mouseDoubleClickEvent(event)
@@ -572,6 +579,13 @@ class MainWindow(QMainWindow):
 
         left_toolbar_layout.addStretch()
 
+        self.btn_crop_export = QPushButton("導出")
+        self.btn_crop_export.setObjectName("btn_crop_export")
+        self.btn_crop_export.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_crop_export.clicked.connect(self.on_crop_export_clicked)
+        self.btn_crop_export.hide()
+        left_toolbar_layout.addWidget(self.btn_crop_export)
+
         left_layout.addWidget(left_toolbar, 0)
 
         # Left Image Display Panel
@@ -739,6 +753,20 @@ class MainWindow(QMainWindow):
                 border-color: #6366f1;
             }
 
+            QPushButton#btn_crop_export {
+                background-color: #10b981;
+                color: #ffffff;
+                border: 1px solid #34d399;
+            }
+            QPushButton#btn_crop_export:hover {
+                background-color: #059669;
+                border-color: #10b981;
+            }
+            QPushButton#btn_crop_export:pressed {
+                background-color: #047857;
+                border-color: #059669;
+            }
+
             /* Scrollbars styling */
             QScrollArea {
                 border: none;
@@ -866,6 +894,7 @@ class MainWindow(QMainWindow):
             self.image_display.set_pixmap(None)
             self.lbl_folder_path.setText("0/0")
             QMessageBox.information(self, "提示", "所選資料夾中未找到支援的影像檔案。")
+        self.update_crop_export_button_visibility()
 
     def select_source_image(self, index):
         if 0 <= index < len(self.source_images):
@@ -892,6 +921,7 @@ class MainWindow(QMainWindow):
         self.loader_thread.thumbnail_loaded.connect(self.on_thumbnail_loaded)
         self.loader_thread.finished_loading.connect(self.on_finished_loading)
         self.loader_thread.start()
+        self.update_crop_export_button_visibility()
 
     def clear_sidebar(self):
         # Remove cards from layout and delete widgets
@@ -900,6 +930,7 @@ class MainWindow(QMainWindow):
             card.deleteLater()
         self.thumbnail_cards.clear()
         self.update_right_toolbar_count()
+        self.update_crop_export_button_visibility()
 
     def on_thumbnail_loaded(self, file_path, pixmap):
         # Create thumbnail card UI
@@ -1007,6 +1038,118 @@ class MainWindow(QMainWindow):
         SettingsManager.save_settings(settings)
 
         event.accept()
+
+    def update_crop_export_button_visibility(self):
+        has_selection = (
+            self.image_display.crop_topleft is not None
+            and self.image_display.crop_bottomright is not None
+        )
+        has_export_folder = bool(self.export_folder and os.path.exists(self.export_folder))
+        
+        if has_selection and has_export_folder:
+            self.btn_crop_export.show()
+        else:
+            self.btn_crop_export.hide()
+
+    def on_crop_export_clicked(self):
+        # 1. 確保有選取區域與輸出資料夾
+        if (self.image_display.crop_topleft is None or 
+            self.image_display.crop_bottomright is None or 
+            not self.export_folder or 
+            not os.path.exists(self.export_folder)):
+            return
+
+        try:
+            # 2. 獲取選取區域邊界
+            x1, y1 = self.image_display.crop_topleft.x(), self.image_display.crop_topleft.y()
+            x2, y2 = self.image_display.crop_bottomright.x(), self.image_display.crop_bottomright.y()
+            
+            left = min(x1, x2)
+            right = max(x1, x2)
+            top = min(y1, y2)
+            bottom = max(y1, y2)
+            
+            w = right - left + 1
+            h = bottom - top + 1
+
+            if w <= 0 or h <= 0:
+                return
+
+            # 3. 取得新檔案主檔名
+            valid_exts = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif')
+            files = [
+                f for f in os.listdir(self.export_folder)
+                if f.lower().endswith(valid_exts)
+            ]
+            
+            if files:
+                # 排序最後一個檔案
+                files.sort(key=natural_sort_key_fn)
+                last_file = files[-1]
+                stem, _ = os.path.splitext(last_file)
+                
+                match = re.search(r'(\d+)$', stem)
+                if match:
+                    num_str = match.group(1)
+                    num_val = int(num_str)
+                    prefix = stem[:-len(num_str)]
+                    new_val = num_val + 1
+                    width = max(len(num_str), 3)
+                    new_stem = f"{prefix}{new_val:0{width}d}"
+                else:
+                    new_stem = f"{stem}001"
+            else:
+                # 輸出資料夾為空，使用 "001"
+                new_stem = "001"
+
+            # 4. 1:1 剪裁並存為 PNG 檔
+            original_image = QImage(self.selected_file_path)
+            if original_image.isNull():
+                QMessageBox.critical(self, "錯誤", "無法讀取原始影像。")
+                return
+
+            cropped_image = original_image.copy(left, top, w, h)
+            new_file_path = os.path.join(self.export_folder, f"{new_stem}.png")
+            
+            if cropped_image.save(new_file_path, "PNG"):
+                # 5. 生成縮圖並加入側邊欄
+                thumb_size = cropped_image.size().scaled(320, 320, Qt.AspectRatioMode.KeepAspectRatio)
+                scaled_qimg = cropped_image.scaled(
+                    thumb_size,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation
+                )
+                pixmap = QPixmap.fromImage(scaled_qimg)
+                
+                # 手動將新卡片加入 sidebar
+                self.add_new_export_thumbnail(new_file_path, pixmap)
+                
+                # 6. 清除當前的選取區域並更新隱藏按鈕
+                self.image_display.crop_topleft = None
+                self.image_display.crop_bottomright = None
+                self.image_display.update()
+                self.update_crop_export_button_visibility()
+            else:
+                QMessageBox.critical(self, "錯誤", "儲存剪裁影像失敗。")
+        except Exception as e:
+            QMessageBox.critical(self, "錯誤", f"導出發生錯誤：\n{str(e)}")
+
+    def add_new_export_thumbnail(self, file_path, pixmap):
+        # Create thumbnail card UI
+        card = ThumbnailCard(file_path, pixmap)
+        card.clicked.connect(self.select_sidebar_image)
+        self.thumbnail_cards[file_path] = card
+
+        # Insert item right before the vertical spacer/stretch
+        self.scroll_layout.insertWidget(self.scroll_layout.count() - 1, card)
+        
+        # Select the new card
+        self.select_sidebar_image(file_path)
+        
+        # Ensure the scroll area scrolls to show the new thumbnail
+        QTimer.singleShot(50, lambda: self.scroll_area.verticalScrollBar().setValue(
+            self.scroll_area.verticalScrollBar().maximum()
+        ))
 
 
 if __name__ == "__main__":
