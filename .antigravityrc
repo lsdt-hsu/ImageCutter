@@ -10,7 +10,7 @@
   - Direct edit allowed (no prior plan needed).
   - Auto local `git commit` allowed. No auto `git push`.
 - **If Logical Changes** (new features, control flows, data processing, architecture):
-  - MUST write the comprehensive plan into a local file named `LocalReports/AI_PLAN.md` in the project root directory BEFORE requesting approval or editing.
+  - MUST generate an implementation plan within Antigravity as the primary reference. A backup copy of this plan MUST be saved to a local file named LocalReports/AI_PLAN.md in the project root directory BEFORE requesting approval or editing.
   - No auto commit, no auto push.
 
 ## 3. Override Rule

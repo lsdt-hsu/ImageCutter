@@ -2,6 +2,9 @@ import sys
 import os
 import shutil
 import json
+import re
+import ctypes
+from functools import cmp_to_key
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QScrollArea, QFileDialog, QSplitter,
@@ -9,6 +12,37 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut, QPen, QColor, QPainter, QCursor
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread, QPoint, QRectF
+
+# --- 自然排序輔助函式 (與 Windows 檔案總管行為相同) ---
+_win_sort_available = False
+if sys.platform == 'win32':
+    try:
+        shlwapi = ctypes.windll.shlwapi
+        _StrCmpLogicalW = shlwapi.StrCmpLogicalW
+        _StrCmpLogicalW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        _StrCmpLogicalW.restype = ctypes.c_int
+
+        def win_cmp(path1, path2):
+            return _StrCmpLogicalW(os.path.basename(path1), os.path.basename(path2))
+
+        natural_sort_key_fn = cmp_to_key(win_cmp)
+        _win_sort_available = True
+    except Exception as e:
+        print(f"Windows natural sort (StrCmpLogicalW) not available, falling back to Python: {e}")
+
+if not _win_sort_available:
+    def natural_sort_key_fallback(path):
+        basename = os.path.basename(path)
+        parts = []
+        for text in re.split(r'(\d+)', basename):
+            if text.isdigit():
+                leading_zeros = len(text) - len(text.lstrip('0'))
+                parts.append((1, int(text), -leading_zeros))
+            else:
+                parts.append((0, text.lower()))
+        return parts, basename.lower()
+
+    natural_sort_key_fn = natural_sort_key_fallback
 
 class SettingsManager:
     SETTINGS_FILE = "settings.json"
@@ -402,8 +436,8 @@ class ThumbnailLoader(QThread):
                 for f in os.listdir(self.folder_path)
                 if f.lower().endswith(valid_exts)
             ]
-            # Sort alphabetically
-            files.sort(key=lambda x: os.path.basename(x).lower())
+            # Sort naturally
+            files.sort(key=natural_sort_key_fn)
 
             for file_path in files:
                 if not self.is_running:
@@ -817,8 +851,8 @@ class MainWindow(QMainWindow):
                 for f in os.listdir(folder_path)
                 if f.lower().endswith(valid_exts)
             ]
-            # Sort alphabetically
-            files.sort(key=lambda x: os.path.basename(x).lower())
+            # Sort naturally
+            files.sort(key=natural_sort_key_fn)
             self.source_images = files
         except Exception as e:
             QMessageBox.critical(self, "錯誤", f"讀取資料夾發生錯誤：\n{str(e)}")
