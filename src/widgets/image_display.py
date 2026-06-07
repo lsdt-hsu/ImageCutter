@@ -338,12 +338,63 @@ class ImageDisplayLabel(QLabel):
 
     def wheelEvent(self, event):
         if self.original_pixmap and not self.original_pixmap.isNull():
+            # 1. 取得 QScrollArea 視口與滾動條資訊
+            viewport = self.parent()
+            scroll_area = None
+            if viewport:
+                parent_area = viewport.parent()
+                if isinstance(parent_area, QScrollArea):
+                    scroll_area = parent_area
+
+            # 2. 若存在滾動區域，計算縮放前的滑鼠相對座標
+            if scroll_area:
+                from PyQt6.QtGui import QCursor
+                global_pos = QCursor.pos()
+                pos_in_viewport = scroll_area.viewport().mapFromGlobal(global_pos)
+                x_viewport = pos_in_viewport.x()
+                y_viewport = pos_in_viewport.y()
+
+                # 精確地將視口相對座標轉換為 Widget 本地座標。
+                # mapFromGlobal 能自動完美處理置中對齊（圖片小於視區）或滾動對齊（圖片大於視區）時的複合偏移量。
+                pos_global = scroll_area.viewport().mapToGlobal(pos_in_viewport)
+                pos_in_widget = self.mapFromGlobal(pos_global)
+                x_widget_before = pos_in_widget.x()
+                y_widget_before = pos_in_widget.y()
+
+                w_before = self.width()
+                h_before = self.height()
+
+            # 3. 執行縮放 progress 計算與圖片重繪
             delta = event.angleDelta().y()
             if delta > 0:
-                self.zoom_progress = min(1.0, self.zoom_progress + 0.05)  # 5% steps for smooth zooming
+                self.zoom_progress = min(1.0, self.zoom_progress + 0.05)  # 5% 步長
             elif delta < 0:
                 self.zoom_progress = max(0.0, self.zoom_progress - 0.05)
             self.update_image()
+
+            # 4. 根據縮放後的比例調整滾動條數值，在滿足顯示原則的前提下儘量對齊滑鼠游標
+            if scroll_area and w_before > 0 and h_before > 0:
+                w_after = self.width()
+                h_after = self.height()
+
+                # 按比例縮放滑鼠在 Widget 上對應的特徵點座標
+                x_widget_after = x_widget_before * (w_after / w_before)
+                y_widget_after = y_widget_before * (h_after / h_before)
+
+                h_bar = scroll_area.horizontalScrollBar()
+                v_bar = scroll_area.verticalScrollBar()
+
+                # 計算新的滾動條數值以對齊視口滑鼠位置
+                new_h_val = int(round(x_widget_after - x_viewport))
+                new_v_val = int(round(y_widget_after - y_viewport))
+
+                # 寫入滾動條數值。
+                # Qt 的 QScrollBar 會自動將數值限制在合法範圍 [0, maximum()] 之間：
+                # - 當大於影像區時，最大值能有效防止右緣/下緣內縮，0 能防止左緣/上緣內縮 (原則 1)
+                # - 當小於影像區時，maximum() 為 0，寫入後強制為 0，且 QScrollArea 會依據 Alignment 置中 (原則 2)
+                h_bar.setValue(new_h_val)
+                v_bar.setValue(new_v_val)
+
             event.accept()
         else:
             super().wheelEvent(event)
