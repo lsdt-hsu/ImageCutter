@@ -7,8 +7,8 @@ from PyQt6.QtWidgets import (
     QPushButton, QLabel, QScrollArea, QFileDialog, QSplitter,
     QFrame, QMessageBox, QSizePolicy, QButtonGroup
 )
-from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut
-from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread
+from PyQt6.QtGui import QPixmap, QImageReader, QKeySequence, QShortcut, QPen, QColor, QPainter, QCursor
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread, QPoint, QRectF
 
 class SettingsManager:
     SETTINGS_FILE = "settings.json"
@@ -54,9 +54,14 @@ class ImageDisplayLabel(QLabel):
         self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.drag_start_pos = None
+        self.crop_topleft = None
+        self.crop_bottomright = None
+        self.setContentsMargins(8, 8, 8, 8)
 
     def set_pixmap(self, pixmap):
         self.original_pixmap = pixmap
+        self.crop_topleft = None
+        self.crop_bottomright = None
         if pixmap is None or pixmap.isNull():
             self.setText("請點擊「來源...」以載入影像")
             self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
@@ -72,8 +77,8 @@ class ImageDisplayLabel(QLabel):
         if self.original_pixmap and not self.original_pixmap.isNull():
             viewport = self.parent()
             if viewport:
-                L_w = viewport.width()
-                L_h = viewport.height()
+                L_w = viewport.width() - 16
+                L_h = viewport.height() - 16
                 I_w = self.original_pixmap.width()
                 I_h = self.original_pixmap.height()
                 if L_w > 0 and L_h > 0 and I_w > 0 and I_h > 0:
@@ -92,8 +97,11 @@ class ImageDisplayLabel(QLabel):
     def update_image(self):
         if self.original_pixmap and not self.original_pixmap.isNull():
             viewport = self.parent()
-            L_w = viewport.width() if viewport else 400
-            L_h = viewport.height() if viewport else 300
+            if viewport:
+                L_w = viewport.width() - 16
+                L_h = viewport.height() - 16
+            else:
+                L_w, L_h = 384, 284
             I_w = self.original_pixmap.width()
             I_h = self.original_pixmap.height()
 
@@ -110,7 +118,8 @@ class ImageDisplayLabel(QLabel):
                 target_w = max(1, int(I_w * scale))
                 target_h = max(1, int(I_h * scale))
 
-                self.setFixedSize(target_w, target_h)
+                # Expand fixed size by 16px (contents margin 8px on all sides)
+                self.setFixedSize(target_w + 16, target_h + 16)
 
                 scaled = self.original_pixmap.scaled(
                     target_w,
@@ -121,6 +130,72 @@ class ImageDisplayLabel(QLabel):
                 super().setPixmap(scaled)
             else:
                 super().setPixmap(self.original_pixmap)
+
+    def paintEvent(self, event):
+        # Call the base paint event first to draw the image
+        super().paintEvent(event)
+        
+        # If no image or markers, do nothing
+        if not self.original_pixmap or self.original_pixmap.isNull():
+            return
+            
+        scale = (self.width() - 16) / self.original_pixmap.width()
+        
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        
+        def draw_marker(cx, cy):
+            # Black outline cross (width 4px)
+            pen_black = QPen(QColor("black"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen_black)
+            painter.drawLine(cx - 10, cy, cx + 10, cy)
+            painter.drawLine(cx, cy - 10, cx, cy + 10)
+            
+            # Yellow cross (width 2px)
+            pen_yellow = QPen(QColor("yellow"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen_yellow)
+            painter.drawLine(cx - 10, cy, cx + 10, cy)
+            painter.drawLine(cx, cy - 10, cx, cy + 10)
+            
+        # Draw Crop Bounding Box if both corners are selected, otherwise draw separate crosses
+        if self.crop_topleft is not None and self.crop_bottomright is not None:
+            x1, y1 = self.crop_topleft.x(), self.crop_topleft.y()
+            x2, y2 = self.crop_bottomright.x(), self.crop_bottomright.y()
+            
+            left = min(x1, x2)
+            right = max(x1, x2)
+            top = min(y1, y2)
+            bottom = max(y1, y2)
+            
+            w_left = 8 + left * scale
+            w_right = 8 + right * scale
+            w_top = 8 + top * scale
+            w_bottom = 8 + bottom * scale
+            
+            # 1. Draw black outline box (width 5px, outer alignment)
+            pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(pen_black_box)
+            rect_black = QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12)
+            painter.drawRect(rect_black)
+            
+            # 2. Draw yellow box (width 3px, inner alignment)
+            pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(pen_yellow_box)
+            rect_yellow = QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4)
+            painter.drawRect(rect_yellow)
+        else:
+            # Draw Point Markers (offset by contents margin 8px)
+            if self.crop_topleft is not None:
+                tx = int(round(8 + self.crop_topleft.x() * scale))
+                ty = int(round(8 + self.crop_topleft.y() * scale))
+                draw_marker(tx, ty)
+                
+            if self.crop_bottomright is not None:
+                bx = int(round(8 + self.crop_bottomright.x() * scale))
+                by = int(round(8 + self.crop_bottomright.y() * scale))
+                draw_marker(bx, by)
+            
+        painter.end()
 
     def wheelEvent(self, event):
         if self.original_pixmap and not self.original_pixmap.isNull():
@@ -136,37 +211,87 @@ class ImageDisplayLabel(QLabel):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.drag_start_pos = event.globalPosition().toPoint()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
+            main_window = getattr(self, 'main_window', None)
+            if main_window and getattr(main_window, 'active_mode', 0) in (1, 2):
+                # Coordinate selection mode
+                if self.original_pixmap and not self.original_pixmap.isNull():
+                    click_pos = event.position()
+                    scale = (self.width() - 16) / self.original_pixmap.width()
+                    
+                    # Offset click pos by margin 8px
+                    img_x = click_pos.x() - 8
+                    img_y = click_pos.y() - 8
+                    
+                    orig_x = int(round(img_x / scale))
+                    orig_y = int(round(img_y / scale))
+                    
+                    # Clip to original image boundaries
+                    orig_x = max(0, min(orig_x, self.original_pixmap.width() - 1))
+                    orig_y = max(0, min(orig_y, self.original_pixmap.height() - 1))
+                    
+                    click_point = QPoint(orig_x, orig_y)
+                    
+                    if main_window.active_mode == 1:
+                        self.crop_topleft = click_point
+                        if self.crop_bottomright is None:
+                            main_window.set_active_mode(2)
+                    else:
+                        self.crop_bottomright = click_point
+                        if self.crop_topleft is None:
+                            main_window.set_active_mode(1)
+                    
+                    self.update()
+                event.accept()
+            else:
+                # Hand/Pan mode
+                self.drag_start_pos = event.globalPosition().toPoint()
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
         else:
             super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self.drag_start_pos is not None:
-            current_pos = event.globalPosition().toPoint()
-            delta = current_pos - self.drag_start_pos
-            self.drag_start_pos = current_pos
-            
-            viewport = self.parent()
-            if viewport:
-                scroll_area = viewport.parent()
-                if isinstance(scroll_area, QScrollArea):
-                    h_bar = scroll_area.horizontalScrollBar()
-                    v_bar = scroll_area.verticalScrollBar()
-                    h_bar.setValue(h_bar.value() - delta.x())
-                    v_bar.setValue(v_bar.value() - delta.y())
+        main_window = getattr(self, 'main_window', None)
+        if main_window and getattr(main_window, 'active_mode', 0) in (1, 2):
             event.accept()
         else:
-            super().mouseMoveEvent(event)
+            if self.drag_start_pos is not None:
+                current_pos = event.globalPosition().toPoint()
+                delta = current_pos - self.drag_start_pos
+                self.drag_start_pos = current_pos
+                
+                viewport = self.parent()
+                if viewport:
+                    scroll_area = viewport.parent()
+                    if isinstance(scroll_area, QScrollArea):
+                        h_bar = scroll_area.horizontalScrollBar()
+                        v_bar = scroll_area.verticalScrollBar()
+                        h_bar.setValue(h_bar.value() - delta.x())
+                        v_bar.setValue(v_bar.value() - delta.y())
+                event.accept()
+            else:
+                super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.drag_start_pos = None
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
-            event.accept()
+            main_window = getattr(self, 'main_window', None)
+            if main_window and getattr(main_window, 'active_mode', 0) in (1, 2):
+                event.accept()
+            else:
+                self.drag_start_pos = None
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+                event.accept()
         else:
             super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.crop_topleft = None
+            self.crop_bottomright = None
+            self.update()
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
 
 
 # Custom QScrollArea to wrapper the image display
@@ -337,6 +462,7 @@ class MainWindow(QMainWindow):
         self.selected_sidebar_path = None  # Currently active selected sidebar image path
         self.thumbnail_cards = {}          # Cards in the sidebar (export images)
         self.loader_thread = None
+        self.active_mode = 0               # 0: 拖曳平移, 1: 設定左上角, 2: 設定右下角
 
         self.setup_ui()
         self.setup_stylesheet()
@@ -402,6 +528,10 @@ class MainWindow(QMainWindow):
         self.mode_group.addButton(self.btn_mode_topleft)
         self.mode_group.addButton(self.btn_mode_bottomright)
 
+        self.btn_mode_hand.clicked.connect(lambda: self.set_active_mode(0))
+        self.btn_mode_topleft.clicked.connect(lambda: self.set_active_mode(1))
+        self.btn_mode_bottomright.clicked.connect(lambda: self.set_active_mode(2))
+
         left_toolbar_layout.addWidget(self.btn_mode_hand)
         left_toolbar_layout.addWidget(self.btn_mode_topleft)
         left_toolbar_layout.addWidget(self.btn_mode_bottomright)
@@ -413,6 +543,7 @@ class MainWindow(QMainWindow):
         # Left Image Display Panel
         self.image_display = ImageDisplayLabel()
         self.image_display.setObjectName("ImageDisplay")
+        self.image_display.main_window = self
 
         # Custom scroll area for panning and zooming
         self.image_scroll_area = ImageScrollArea(self.image_display)
@@ -626,6 +757,47 @@ class MainWindow(QMainWindow):
                 color: #94a3b8;
             }
         """)
+
+    def create_crosshair_cursor(self):
+        pixmap = QPixmap(32, 32)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        
+        cx, cy = 16, 16
+        
+        # Black outline (width 4px)
+        pen_black = QPen(QColor("black"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen_black)
+        painter.drawLine(cx - 8, cy, cx + 8, cy)
+        painter.drawLine(cx, cy - 8, cx, cy + 8)
+        
+        # White crosshair (width 2px)
+        pen_white = QPen(QColor("white"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen_white)
+        painter.drawLine(cx - 8, cy, cx + 8, cy)
+        painter.drawLine(cx, cy - 8, cx, cy + 8)
+        
+        painter.end()
+        
+        return QCursor(pixmap, cx, cy)
+
+    def set_active_mode(self, mode):
+        self.active_mode = mode
+        if self.active_mode == 0:
+            self.btn_mode_hand.setChecked(True)
+            self.image_display.setCursor(Qt.CursorShape.OpenHandCursor)
+        elif self.active_mode == 1:
+            self.btn_mode_topleft.setChecked(True)
+            if not hasattr(self, 'crosshair_cursor'):
+                self.crosshair_cursor = self.create_crosshair_cursor()
+            self.image_display.setCursor(self.crosshair_cursor)
+        elif self.active_mode == 2:
+            self.btn_mode_bottomright.setChecked(True)
+            if not hasattr(self, 'crosshair_cursor'):
+                self.crosshair_cursor = self.create_crosshair_cursor()
+            self.image_display.setCursor(self.crosshair_cursor)
 
     def on_load_folder_clicked(self):
         # Open directory dialog
