@@ -49,32 +49,144 @@ class ImageDisplayLabel(QLabel):
         self.setMinimumSize(100, 100)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.original_pixmap = None
+        self.zoom_progress = 0.0
         self.setText("請點擊「來源...」以載入影像")
         self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.drag_start_pos = None
 
     def set_pixmap(self, pixmap):
         self.original_pixmap = pixmap
         if pixmap is None or pixmap.isNull():
             self.setText("請點擊「來源...」以載入影像")
             self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
+            self.setMinimumSize(100, 100)
+            self.setMaximumSize(16777215, 16777215)
+            self.setFixedSize(QSize())
             super().setPixmap(QPixmap())
         else:
+            self.reset_zoom()
             self.update_image()
+
+    def reset_zoom(self):
+        if self.original_pixmap and not self.original_pixmap.isNull():
+            viewport = self.parent()
+            if viewport:
+                L_w = viewport.width()
+                L_h = viewport.height()
+                I_w = self.original_pixmap.width()
+                I_h = self.original_pixmap.height()
+                if L_w > 0 and L_h > 0 and I_w > 0 and I_h > 0:
+                    R_min = min(L_w / I_w, L_h / I_h)
+                    if R_min < 1.0:
+                        self.zoom_progress = 0.0  # Default to fit size (minimum)
+                    else:
+                        self.zoom_progress = 1.0  # Default to fit size (maximum)
+                else:
+                    self.zoom_progress = 0.0
+            else:
+                self.zoom_progress = 0.0
+        else:
+            self.zoom_progress = 0.0
 
     def update_image(self):
         if self.original_pixmap and not self.original_pixmap.isNull():
-            # Scale the image to fit the current label size while keeping the aspect ratio
-            scaled = self.original_pixmap.scaled(
-                self.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation
-            )
-            super().setPixmap(scaled)
+            viewport = self.parent()
+            L_w = viewport.width() if viewport else 400
+            L_h = viewport.height() if viewport else 300
+            I_w = self.original_pixmap.width()
+            I_h = self.original_pixmap.height()
+
+            if L_w > 0 and L_h > 0 and I_w > 0 and I_h > 0:
+                R_min = min(L_w / I_w, L_h / I_h)
+                S_min = min(R_min, 1.0)
+                S_max = max(R_min, 1.0)
+
+                if S_max > S_min:
+                    scale = S_min + self.zoom_progress * (S_max - S_min)
+                else:
+                    scale = S_min
+
+                target_w = max(1, int(I_w * scale))
+                target_h = max(1, int(I_h * scale))
+
+                self.setFixedSize(target_w, target_h)
+
+                scaled = self.original_pixmap.scaled(
+                    target_w,
+                    target_h,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation
+                )
+                super().setPixmap(scaled)
+            else:
+                super().setPixmap(self.original_pixmap)
+
+    def wheelEvent(self, event):
+        if self.original_pixmap and not self.original_pixmap.isNull():
+            delta = event.angleDelta().y()
+            if delta > 0:
+                self.zoom_progress = min(1.0, self.zoom_progress + 0.05)  # 5% steps for smooth zooming
+            elif delta < 0:
+                self.zoom_progress = max(0.0, self.zoom_progress - 0.05)
+            self.update_image()
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_start_pos = event.globalPosition().toPoint()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.drag_start_pos is not None:
+            current_pos = event.globalPosition().toPoint()
+            delta = current_pos - self.drag_start_pos
+            self.drag_start_pos = current_pos
+            
+            viewport = self.parent()
+            if viewport:
+                scroll_area = viewport.parent()
+                if isinstance(scroll_area, QScrollArea):
+                    h_bar = scroll_area.horizontalScrollBar()
+                    v_bar = scroll_area.verticalScrollBar()
+                    h_bar.setValue(h_bar.value() - delta.x())
+                    v_bar.setValue(v_bar.value() - delta.y())
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_start_pos = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+
+# Custom QScrollArea to wrapper the image display
+class ImageScrollArea(QScrollArea):
+    def __init__(self, display_label, parent=None):
+        super().__init__(parent)
+        self.display_label = display_label
+        self.setWidget(self.display_label)
+        self.setWidgetResizable(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet("background-color: transparent; border: none;")
+
+    def wheelEvent(self, event):
+        # Redirect all scroll events to display label zoom handler
+        self.display_label.wheelEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self.original_pixmap and not self.original_pixmap.isNull():
-            self.update_image()
+        # Update image scale bounding limits when scroll area viewport resizes
+        self.display_label.update_image()
 
 
 # Custom widget to hold and resize the thumbnail image dynamically inside the card
@@ -269,13 +381,17 @@ class MainWindow(QMainWindow):
         # Left Image Display Panel
         self.image_display = ImageDisplayLabel()
         self.image_display.setObjectName("ImageDisplay")
+
+        # Custom scroll area for panning and zooming
+        self.image_scroll_area = ImageScrollArea(self.image_display)
+        self.image_scroll_area.setObjectName("ImageScrollArea")
         
         # Wrapped in a container for nicer layout padding
         image_container = QWidget()
         image_container.setObjectName("ImageContainer")
         image_container_layout = QVBoxLayout(image_container)
         image_container_layout.setContentsMargins(24, 24, 24, 24)
-        image_container_layout.addWidget(self.image_display)
+        image_container_layout.addWidget(self.image_scroll_area)
         
         left_layout.addWidget(image_container, 1)
 
@@ -363,6 +479,10 @@ class MainWindow(QMainWindow):
             }
             #ImageContainer {
                 background-color: #05070c;
+            }
+            #ImageScrollArea {
+                background-color: transparent;
+                border: none;
             }
 
             /* Toolbars styling */
