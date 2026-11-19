@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QLabel, QFileDialog, QSplitter,
     QFrame, QMessageBox
 )
-from PyQt6.QtGui import QPixmap, QKeySequence, QPen, QColor, QPainter, QCursor, QIcon, QShortcut
+from PyQt6.QtGui import QPixmap, QKeySequence, QIcon, QShortcut
 from PyQt6.QtCore import Qt, QSize, QPoint, QRect, QTimer, QDateTime
 
 from src.constants import ASSETS_DIR, VALID_IMAGE_EXTS, MAX_MASKS
@@ -113,18 +113,17 @@ class MainWindow(QMainWindow):
         # Left Image Display Panel
         self.image_display = ImageDisplayLabel(editor_state=self.state)
         self.image_display.setObjectName("ImageDisplay")
-        self.image_display.main_window = self
+        self.image_display.hovering_yellow_edge_changed.connect(self.set_hovering_yellow_edge)
+        self.image_display.pixmap_changed.connect(self.update_crop_export_button_visibility)
+        self.image_display.tool_left_clicked.connect(self.handle_tool_left_click)
+        self.image_display.back_or_cancel_requested.connect(self.handle_back_or_cancel)
+        self.image_display.radial_menu_requested.connect(self.show_radial_menu)
+        self.image_display.remove_selection_requested.connect(self.confirm_remove_selection)
 
-        # Custom scroll area for panning and zooming
+        # Custom scroll area for panning and zooming (also manages floating rect-mask apply button)
         self.image_scroll_area = ImageScrollArea(self.image_display)
         self.image_scroll_area.setObjectName("ImageScrollArea")
-
-        # 方塊遮罩預覽的浮動「✓ 套用」按鈕（樣式統一由 assets/style.qss 定義）
-        self.btn_apply_rect_mask = QPushButton("✓ 套用", self.image_scroll_area.viewport())
-        self.btn_apply_rect_mask.setObjectName("btn_apply_rect_mask")
-        self.btn_apply_rect_mask.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_apply_rect_mask.clicked.connect(self.apply_rect_mask)
-        self.btn_apply_rect_mask.hide()
+        self.image_scroll_area.apply_rect_mask_requested.connect(self.apply_rect_mask)
 
         # 點擊式 4 格環形選單
         self.radial_menu = RadialMenuWidget(self)
@@ -157,29 +156,6 @@ class MainWindow(QMainWindow):
         if os.path.exists(qss_path):
             with open(qss_path, "r", encoding="utf-8") as f:
                 self.setStyleSheet(f.read())
-
-    def get_crosshair_cursor(self):
-        if not hasattr(self, '_crosshair_cursor'):
-            pixmap = QPixmap(32, 32)
-            pixmap.fill(Qt.GlobalColor.transparent)
-
-            painter = QPainter(pixmap)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-            cx, cy = 16, 16
-            pen_black = QPen(QColor("black"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen_black)
-            painter.drawLine(cx - 8, cy, cx + 8, cy)
-            painter.drawLine(cx, cy - 8, cx, cy + 8)
-
-            pen_white = QPen(QColor("white"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen_white)
-            painter.drawLine(cx - 8, cy, cx + 8, cy)
-            painter.drawLine(cx, cy - 8, cx, cy + 8)
-
-            painter.end()
-            self._crosshair_cursor = QCursor(pixmap, cx, cy)
-        return self._crosshair_cursor
 
     # --- 動態提示與模式 UI 同步 ---
 
@@ -263,7 +239,7 @@ class MainWindow(QMainWindow):
         if not self._check_mask_limit():
             return
         self.state.enter_rect_mask()
-        self.btn_apply_rect_mask.hide()
+        self.image_scroll_area.hide_rect_mask_apply_button()
         self._sync_ui_for_mode_change(enabled=False)
 
     def enter_one_cut_mode(self):
@@ -274,7 +250,7 @@ class MainWindow(QMainWindow):
 
     def exit_to_normal_mode(self):
         self.state.exit_to_normal()
-        self.btn_apply_rect_mask.hide()
+        self.image_scroll_area.hide_rect_mask_apply_button()
         self._sync_ui_for_mode_change(enabled=True)
 
     def handle_tool_left_click(self, click_pt: QPoint):
@@ -306,7 +282,7 @@ class MainWindow(QMainWindow):
                 self.update_operation_hint()
                 self.image_display.restore_default_cursor()
                 self.image_display.update()
-                self.update_rect_mask_apply_button_pos()
+                self.image_scroll_area.update_rect_mask_apply_button_pos()
 
         elif self.state.mode == ToolMode.ONE_CUT:
             if self.state.phase == 0:
@@ -340,7 +316,7 @@ class MainWindow(QMainWindow):
             if self.state.phase == 2:
                 self.state.rect_mask_bottomright = None
                 self.state.phase = 1
-                self.btn_apply_rect_mask.hide()
+                self.image_scroll_area.hide_rect_mask_apply_button()
                 self.update_operation_hint()
                 self.image_display.restore_default_cursor()
                 self.image_display.update()
@@ -365,56 +341,6 @@ class MainWindow(QMainWindow):
                 self.image_display.update()
             else:
                 self.exit_to_normal_mode()
-
-    def update_rect_mask_apply_button_pos(self):
-        """更新方塊遮罩預覽的浮動「✓ 套用」按鈕位置（置於遮罩框中心；過小時退至框正下方，隨縮放與捲動動態跟隨）。"""
-        if (
-            not self.state.is_rect_mask_adjusting
-            or not self.image_display.original_pixmap
-            or self.image_display.original_pixmap.isNull()
-        ):
-            self.btn_apply_rect_mask.hide()
-            return
-
-        w_left, w_top, w_right, w_bottom = self.image_display.get_rect_widget_coords(
-            self.state.rect_mask_topleft,
-            self.state.rect_mask_bottomright,
-        )
-        viewport = self.image_scroll_area.viewport()
-        tl_in_vp = self.image_display.mapTo(viewport, QPoint(int(round(w_left)), int(round(w_top))))
-        br_in_vp = self.image_display.mapTo(viewport, QPoint(int(round(w_right)), int(round(w_bottom))))
-
-        self.btn_apply_rect_mask.adjustSize()
-        btn_w = self.btn_apply_rect_mask.width()
-        btn_h = self.btn_apply_rect_mask.height()
-
-        mask_w = br_in_vp.x() - tl_in_vp.x()
-        mask_h = br_in_vp.y() - tl_in_vp.y()
-        center_x = (tl_in_vp.x() + br_in_vp.x()) / 2.0
-        center_y = (tl_in_vp.y() + br_in_vp.y()) / 2.0
-
-        # 一般尺寸置於遮罩框正中心；若框太小會擋住四條可拖曳邊線，改放於框正下方（接近圖片下緣則改放上方）
-        img_tl_vp = self.image_display.mapTo(viewport, QPoint(8, 8))
-        img_br_vp = self.image_display.mapTo(
-            viewport, QPoint(self.image_display.width() - 8, self.image_display.height() - 8)
-        )
-
-        x = int(round(center_x - btn_w / 2.0))
-        if mask_w >= btn_w + 20 and mask_h >= btn_h + 20:
-            y = int(round(center_y - btn_h / 2.0))
-        else:
-            y_below = br_in_vp.y() + 8
-            if y_below + btn_h > img_br_vp.y():
-                y = tl_in_vp.y() - btn_h - 8
-            else:
-                y = y_below
-            # 水平方向避免超出圖片左右邊界
-            if img_br_vp.x() - img_tl_vp.x() >= btn_w:
-                x = max(img_tl_vp.x(), min(x, img_br_vp.x() - btn_w))
-
-        self.btn_apply_rect_mask.move(x, y)
-        self.btn_apply_rect_mask.show()
-        self.btn_apply_rect_mask.raise_()
 
     def apply_rect_mask(self):
         if self.state.mode != ToolMode.RECT_MASK or not self.state.has_rect_mask_draft:

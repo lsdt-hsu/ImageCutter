@@ -1,8 +1,7 @@
 import math
-import weakref
-from PyQt6.QtWidgets import QLabel, QScrollArea
+from PyQt6.QtWidgets import QLabel, QScrollArea, QPushButton
 from PyQt6.QtGui import QPixmap, QPen, QColor, QPainter, QCursor
-from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QPoint
+from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QPoint, pyqtSignal
 
 from src.utils import get_line_abc, get_line_intersections
 from src.mask_renderer import draw_mask_polygon
@@ -26,6 +25,15 @@ class ImageDisplayLabel(QLabel):
     PAN_DRAG_THRESHOLD = 6.0   # 左鍵位移 >= 6px 視為拖曳平移，< 6px 視為原地點擊
     EDGE_HIT_TOLERANCE = 8.0   # 邊線／角落抓取感應寬度（螢幕像素）
 
+    # 單向事件訊號（解除對 MainWindow 的反向參考）
+    hovering_yellow_edge_changed = pyqtSignal(bool)
+    pixmap_changed = pyqtSignal()
+    overlay_layout_changed = pyqtSignal()
+    tool_left_clicked = pyqtSignal(QPoint)
+    back_or_cancel_requested = pyqtSignal()
+    radial_menu_requested = pyqtSignal(QPoint)
+    remove_selection_requested = pyqtSignal()
+
     def __init__(self, editor_state: EditorState = None, parent=None):
         super().__init__(parent)
         self.setMinimumSize(100, 100)
@@ -35,9 +43,6 @@ class ImageDisplayLabel(QLabel):
         self.setText("請點擊「來源...」以載入影像")
         self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-
-        # 使用 weakref 儲存 main_window 參考，避免強循環參考造成 Memory Leak
-        self._main_window_ref = None
 
         # 與 MainWindow 共用的集中編輯狀態
         self.state = editor_state if editor_state is not None else EditorState()
@@ -55,22 +60,6 @@ class ImageDisplayLabel(QLabel):
         self.setContentsMargins(8, 8, 8, 8)
         self.setMouseTracking(True)
 
-    # --- main_window weakref property ---
-    @property
-    def main_window(self):
-        """透過 weakref 存取 MainWindow，若已被回收則回傳 None。"""
-        if self._main_window_ref is None:
-            return None
-        return self._main_window_ref()
-
-    @main_window.setter
-    def main_window(self, value):
-        """以 weakref 儲存 MainWindow 參考，不增加其 refcount。"""
-        if value is None:
-            self._main_window_ref = None
-        else:
-            self._main_window_ref = weakref.ref(value)
-
     def set_pixmap(self, pixmap):
         if self.original_pixmap is not None:
             _old = self.original_pixmap
@@ -84,11 +73,9 @@ class ImageDisplayLabel(QLabel):
         self._hover_img_pos = None
         self._reset_pointer_state()
 
-        main_window = self.main_window
-        if main_window:
-            main_window.set_hovering_yellow_edge(False)
-            main_window.update_crop_export_button_visibility()
-            main_window.update_rect_mask_apply_button_pos()
+        self.hovering_yellow_edge_changed.emit(False)
+        self.pixmap_changed.emit()
+        self.overlay_layout_changed.emit()
 
         if pixmap is None or pixmap.isNull():
             self.setText("請點擊「來源...」以載入影像")
@@ -208,16 +195,34 @@ class ImageDisplayLabel(QLabel):
 
         return None, None
 
-    def restore_default_cursor(self):
-        main_window = self.main_window
-        if not main_window:
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
-            return
+    def _get_crosshair_cursor(self) -> QCursor:
+        if not hasattr(self, '_crosshair_cursor'):
+            pixmap = QPixmap(32, 32)
+            pixmap.fill(Qt.GlobalColor.transparent)
 
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+            cx, cy = 16, 16
+            pen_black = QPen(QColor("black"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen_black)
+            painter.drawLine(cx - 8, cy, cx + 8, cy)
+            painter.drawLine(cx, cy - 8, cx, cy + 8)
+
+            pen_white = QPen(QColor("white"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen_white)
+            painter.drawLine(cx - 8, cy, cx + 8, cy)
+            painter.drawLine(cx, cy - 8, cx, cy + 8)
+
+            painter.end()
+            self._crosshair_cursor = QCursor(pixmap, cx, cy)
+        return self._crosshair_cursor
+
+    def restore_default_cursor(self):
         if self.state.is_normal or (self.state.mode == ToolMode.RECT_MASK and self.state.phase == 2):
             self.setCursor(Qt.CursorShape.OpenHandCursor)
         else:
-            self.setCursor(main_window.get_crosshair_cursor())
+            self.setCursor(self._get_crosshair_cursor())
 
     def update_image(self):
         if self.original_pixmap and not self.original_pixmap.isNull():
@@ -255,9 +260,7 @@ class ImageDisplayLabel(QLabel):
             else:
                 super().setPixmap(self.original_pixmap)
 
-            main_window = self.main_window
-            if main_window:
-                main_window.update_rect_mask_apply_button_pos()
+            self.overlay_layout_changed.emit()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -444,9 +447,7 @@ class ImageDisplayLabel(QLabel):
                 h_bar.setValue(int(round(x_widget_after - x_viewport)))
                 v_bar.setValue(int(round(y_widget_after - y_viewport)))
 
-            main_window = self.main_window
-            if main_window:
-                main_window.update_rect_mask_apply_button_pos()
+            self.overlay_layout_changed.emit()
 
             event.accept()
         else:
@@ -469,8 +470,7 @@ class ImageDisplayLabel(QLabel):
             self.state.normalize_rect_mask_box()
 
     def mousePressEvent(self, event):
-        main_window = self.main_window
-        if not main_window or not self.original_pixmap or self.original_pixmap.isNull():
+        if not self.original_pixmap or self.original_pixmap.isNull():
             super().mousePressEvent(event)
             return
 
@@ -478,11 +478,11 @@ class ImageDisplayLabel(QLabel):
             if self.state.is_normal:
                 target, handle = self._get_adjustable_hit(event.position())
                 if target == 'crop' and handle:
-                    main_window.confirm_remove_selection()
+                    self.remove_selection_requested.emit()
                 else:
-                    main_window.show_radial_menu(event.globalPosition().toPoint())
+                    self.radial_menu_requested.emit(event.globalPosition().toPoint())
             else:
-                main_window.handle_back_or_cancel()
+                self.back_or_cancel_requested.emit()
             event.accept()
             return
 
@@ -510,8 +510,7 @@ class ImageDisplayLabel(QLabel):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        main_window = self.main_window
-        if not main_window or not self.original_pixmap or self.original_pixmap.isNull():
+        if not self.original_pixmap or self.original_pixmap.isNull():
             super().mouseMoveEvent(event)
             return
 
@@ -547,7 +546,7 @@ class ImageDisplayLabel(QLabel):
                 else:
                     self.state.rect_mask_topleft = new_tl
                     self.state.rect_mask_bottomright = new_br
-                    main_window.update_rect_mask_apply_button_pos()
+                    self.overlay_layout_changed.emit()
 
                 self.update()
             event.accept()
@@ -566,12 +565,12 @@ class ImageDisplayLabel(QLabel):
                     self._last_pan_global_pos = current_global
                     # 先補上起點到目前位置的位移，手感更跟手
                     self._pan_by(current_global - self._left_press_global_pos)
-                    main_window.update_rect_mask_apply_button_pos()
+                    self.overlay_layout_changed.emit()
             else:
                 delta = current_global - self._last_pan_global_pos
                 self._last_pan_global_pos = current_global
                 self._pan_by(delta)
-                main_window.update_rect_mask_apply_button_pos()
+                self.overlay_layout_changed.emit()
             event.accept()
             return
 
@@ -598,18 +597,16 @@ class ImageDisplayLabel(QLabel):
 
         if hovering_yellow != self._is_hovering_yellow_edge:
             self._is_hovering_yellow_edge = hovering_yellow
-            main_window.set_hovering_yellow_edge(hovering_yellow)
+            self.hovering_yellow_edge_changed.emit(hovering_yellow)
 
         event.accept()
 
     def mouseReleaseEvent(self, event):
-        main_window = self.main_window
         if event.button() == Qt.MouseButton.LeftButton:
             if self._resizing_handle:
                 self._resizing_handle = None
                 self._resizing_target = None
-                if main_window:
-                    main_window.update_rect_mask_apply_button_pos()
+                self.overlay_layout_changed.emit()
                 # 還原目前懸停游標
                 target, handle = self._get_adjustable_hit(event.position())
                 if target and handle:
@@ -627,11 +624,11 @@ class ImageDisplayLabel(QLabel):
                 self._last_pan_global_pos = None
                 self._left_dragging_pan = False
 
-                if not was_pan and main_window and self.original_pixmap and not self.original_pixmap.isNull():
+                if not was_pan and self.original_pixmap and not self.original_pixmap.isNull():
                     # 位移 < 6px：視為原地點擊，執行當前作業模式的點擊動作
                     if not self.state.is_normal:
                         click_pt = self._widget_to_image_point(press_local)
-                        main_window.handle_tool_left_click(click_pt)
+                        self.tool_left_clicked.emit(click_pt)
 
                 self.restore_default_cursor()
                 event.accept()
@@ -646,27 +643,23 @@ class ImageDisplayLabel(QLabel):
     def leaveEvent(self, event):
         if self._is_hovering_yellow_edge:
             self._is_hovering_yellow_edge = False
-            main_window = self.main_window
-            if main_window:
-                main_window.set_hovering_yellow_edge(False)
+            self.hovering_yellow_edge_changed.emit(False)
         super().leaveEvent(event)
 
     def moveEvent(self, event):
         super().moveEvent(event)
-        main_window = self.main_window
-        if main_window:
-            main_window.update_rect_mask_apply_button_pos()
+        self.overlay_layout_changed.emit()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        main_window = self.main_window
-        if main_window:
-            main_window.update_rect_mask_apply_button_pos()
+        self.overlay_layout_changed.emit()
 
 
 # Custom QScrollArea to wrap the image display
 class ImageScrollArea(QScrollArea):
-    def __init__(self, display_label, parent=None):
+    apply_rect_mask_requested = pyqtSignal()
+
+    def __init__(self, display_label: ImageDisplayLabel, parent=None):
         super().__init__(parent)
         self.display_label = display_label
         self.setWidget(self.display_label)
@@ -674,13 +667,70 @@ class ImageScrollArea(QScrollArea):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setStyleSheet("QScrollArea { background-color: transparent; border: none; }")
 
-        self.horizontalScrollBar().valueChanged.connect(self._on_scroll_changed)
-        self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
+        # 方塊遮罩預覽的浮動「✓ 套用」按鈕（掛於 viewport 上，樣式由 assets/style.qss 定義）
+        self.btn_apply_rect_mask = QPushButton("✓ 套用", self.viewport())
+        self.btn_apply_rect_mask.setObjectName("btn_apply_rect_mask")
+        self.btn_apply_rect_mask.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_apply_rect_mask.clicked.connect(self.apply_rect_mask_requested.emit)
+        self.btn_apply_rect_mask.hide()
 
-    def _on_scroll_changed(self):
-        main_window = self.display_label.main_window
-        if main_window:
-            main_window.update_rect_mask_apply_button_pos()
+        self.horizontalScrollBar().valueChanged.connect(self.update_rect_mask_apply_button_pos)
+        self.verticalScrollBar().valueChanged.connect(self.update_rect_mask_apply_button_pos)
+        self.display_label.overlay_layout_changed.connect(self.update_rect_mask_apply_button_pos)
+
+    def hide_rect_mask_apply_button(self):
+        self.btn_apply_rect_mask.hide()
+
+    def update_rect_mask_apply_button_pos(self):
+        """更新方塊遮罩預覽的浮動「✓ 套用」按鈕位置（置於遮罩框中心；過小時退至框正下方，隨縮放與捲動動態跟隨）。"""
+        state = self.display_label.state
+        if (
+            not state.is_rect_mask_adjusting
+            or not self.display_label.original_pixmap
+            or self.display_label.original_pixmap.isNull()
+        ):
+            self.btn_apply_rect_mask.hide()
+            return
+
+        w_left, w_top, w_right, w_bottom = self.display_label.get_rect_widget_coords(
+            state.rect_mask_topleft,
+            state.rect_mask_bottomright,
+        )
+        viewport = self.viewport()
+        tl_in_vp = self.display_label.mapTo(viewport, QPoint(int(round(w_left)), int(round(w_top))))
+        br_in_vp = self.display_label.mapTo(viewport, QPoint(int(round(w_right)), int(round(w_bottom))))
+
+        self.btn_apply_rect_mask.adjustSize()
+        btn_w = self.btn_apply_rect_mask.width()
+        btn_h = self.btn_apply_rect_mask.height()
+
+        mask_w = br_in_vp.x() - tl_in_vp.x()
+        mask_h = br_in_vp.y() - tl_in_vp.y()
+        center_x = (tl_in_vp.x() + br_in_vp.x()) / 2.0
+        center_y = (tl_in_vp.y() + br_in_vp.y()) / 2.0
+
+        # 一般尺寸置於遮罩框正中心；若框太小會擋住四條可拖曳邊線，改放於框正下方（接近圖片下緣則改放上方）
+        img_tl_vp = self.display_label.mapTo(viewport, QPoint(8, 8))
+        img_br_vp = self.display_label.mapTo(
+            viewport, QPoint(self.display_label.width() - 8, self.display_label.height() - 8)
+        )
+
+        x = int(round(center_x - btn_w / 2.0))
+        if mask_w >= btn_w + 20 and mask_h >= btn_h + 20:
+            y = int(round(center_y - btn_h / 2.0))
+        else:
+            y_below = br_in_vp.y() + 8
+            if y_below + btn_h > img_br_vp.y():
+                y = tl_in_vp.y() - btn_h - 8
+            else:
+                y = y_below
+            # 水平方向避免超出圖片左右邊界
+            if img_br_vp.x() - img_tl_vp.x() >= btn_w:
+                x = max(img_tl_vp.x(), min(x, img_br_vp.x() - btn_w))
+
+        self.btn_apply_rect_mask.move(x, y)
+        self.btn_apply_rect_mask.show()
+        self.btn_apply_rect_mask.raise_()
 
     def wheelEvent(self, event):
         self.display_label.wheelEvent(event)
@@ -688,6 +738,4 @@ class ImageScrollArea(QScrollArea):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.display_label.update_image()
-        main_window = self.display_label.main_window
-        if main_window:
-            main_window.update_rect_mask_apply_button_pos()
+        self.update_rect_mask_apply_button_pos()
