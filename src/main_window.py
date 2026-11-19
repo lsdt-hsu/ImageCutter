@@ -2,7 +2,7 @@ import os
 import re
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QLabel, QScrollArea, QFileDialog, QSplitter,
+    QPushButton, QLabel, QFileDialog, QSplitter,
     QFrame, QMessageBox
 )
 from PyQt6.QtGui import QPixmap, QKeySequence, QPen, QColor, QPainter, QCursor, QImage, QIcon, QShortcut
@@ -13,7 +13,7 @@ from src.utils import natural_sort_key_fn, get_line_abc
 from src.settings_manager import SettingsManager
 from src.dialogs import CropConfirmDialog, RemoveSelectionConfirmDialog, ClearAllCropsConfirmDialog
 from src.widgets import (
-    ImageDisplayLabel, ImageScrollArea, ThumbnailCard, ThumbnailLoader,
+    ImageDisplayLabel, ImageScrollArea, ExportSidebar,
     RadialMenuWidget, OperationHintWidget
 )
 
@@ -42,9 +42,6 @@ class MainWindow(QMainWindow):
         self.current_source_index = -1
         self.export_folder = self.settings["export_folder"]
         self.selected_file_path = None     # Currently active displayed source image path
-        self.selected_sidebar_path = None  # Currently active selected sidebar image path
-        self.thumbnail_cards = {}          # Cards in the sidebar (export images)
-        self.loader_thread = None
 
         # 統一模式狀態機：'normal' | 'select_box' | 'rect_mask' | 'one_cut'
         self.mode = 'normal'
@@ -69,7 +66,7 @@ class MainWindow(QMainWindow):
 
         # 修正瑕疵：啟動時若已記憶且存在的輸出資料夾，自動載入右側縮圖欄，保持與導出按鈕狀態同步
         if self.export_folder and os.path.exists(self.export_folder):
-            QTimer.singleShot(0, lambda: self.load_export_folder(self.export_folder))
+            QTimer.singleShot(0, lambda: self.export_sidebar.load_folder(self.export_folder))
 
     def setup_ui(self):
         # Base container using a horizontal splitter
@@ -151,52 +148,12 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(image_container, 1)
 
         # ------------------ RIGHT SIDEBAR AREA ------------------
-        right_widget = QWidget()
-        right_widget.setObjectName("sidebarArea")
-        right_widget.setMinimumWidth(240)
-        right_widget.setMaximumWidth(360)
-        right_layout = QVBoxLayout(right_widget)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(0)
-
-        # Right Toolbar
-        right_toolbar = QFrame()
-        right_toolbar.setObjectName("ToolbarFrame")
-        right_toolbar_layout = QHBoxLayout(right_toolbar)
-        right_toolbar_layout.setContentsMargins(16, 8, 16, 8)
-        right_toolbar_layout.setSpacing(12)
-
-        self.btn_export = QPushButton("📤 輸出資料夾...")
-        self.btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_export.clicked.connect(self.on_export_clicked)
-        right_toolbar_layout.addWidget(self.btn_export)
-
-        self.lbl_image_count = QLabel("0/0")
-        self.lbl_image_count.setObjectName("ImageCountLabel")
-        right_toolbar_layout.addWidget(self.lbl_image_count)
-        right_toolbar_layout.addStretch()
-
-        right_layout.addWidget(right_toolbar, 0)
-
-        # Right Scrollable list for thumbnails
-        self.scroll_area = QScrollArea()
-        self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-
-        self.scroll_widget = QWidget()
-        self.scroll_widget.setObjectName("ScrollContent")
-        self.scroll_layout = QVBoxLayout(self.scroll_widget)
-        self.scroll_layout.setContentsMargins(8, 8, 8, 8)
-        self.scroll_layout.setSpacing(6)
-        self.scroll_layout.addStretch(1)
-
-        self.scroll_area.setWidget(self.scroll_widget)
-        right_layout.addWidget(self.scroll_area, 1)
+        self.export_sidebar = ExportSidebar(export_folder=self.export_folder)
+        self.export_sidebar.folder_changed.connect(self.on_export_folder_changed)
 
         # Add left and right components to splitter
         self.main_splitter.addWidget(left_widget)
-        self.main_splitter.addWidget(right_widget)
+        self.main_splitter.addWidget(self.export_sidebar)
         self.main_splitter.setCollapsible(0, False)
         self.main_splitter.setCollapsible(1, False)
 
@@ -265,7 +222,7 @@ class MainWindow(QMainWindow):
 
     def set_widgets_enabled_for_tool_mode(self, enabled: bool):
         self.btn_load_folder.setEnabled(enabled)
-        self.btn_export.setEnabled(enabled)
+        self.export_sidebar.set_export_button_enabled(enabled)
         self.btn_crop_export.setEnabled(enabled)
         self.shortcut_left.setEnabled(enabled)
         self.shortcut_right.setEnabled(enabled)
@@ -621,76 +578,9 @@ class MainWindow(QMainWindow):
             self.image_display.set_pixmap(pixmap)
             self.lbl_folder_path.setText(f"{index + 1}/{len(self.source_images)}")
 
-    def load_export_folder(self, folder_path):
-        if self.loader_thread and self.loader_thread.isRunning():
-            self.loader_thread.stop()
-            self.loader_thread.wait()
-        if self.loader_thread is not None:
-            self.loader_thread.deleteLater()
-            self.loader_thread = None
-
-        self.clear_sidebar()
-
-        self.loader_thread = ThumbnailLoader(folder_path)
-        self.loader_thread.thumbnail_loaded.connect(self.on_thumbnail_loaded)
-        self.loader_thread.finished_loading.connect(self.on_finished_loading)
-        self.loader_thread.start()
+    def on_export_folder_changed(self, folder_path: str):
+        self.export_folder = folder_path
         self.update_crop_export_button_visibility()
-
-    def clear_sidebar(self):
-        for card in list(self.thumbnail_cards.values()):
-            card.clicked.disconnect(self.select_sidebar_image)
-            self.scroll_layout.removeWidget(card)
-            card.deleteLater()
-        self.thumbnail_cards.clear()
-        self.update_right_toolbar_count()
-        self.update_crop_export_button_visibility()
-
-    def on_thumbnail_loaded(self, file_path, pixmap):
-        card = ThumbnailCard(file_path, pixmap)
-        card.clicked.connect(self.select_sidebar_image)
-        self.thumbnail_cards[file_path] = card
-
-        self.scroll_layout.insertWidget(self.scroll_layout.count() - 1, card)
-
-        if self.selected_sidebar_path == file_path:
-            card.set_selected(True)
-
-        self.update_right_toolbar_count()
-
-    def on_finished_loading(self):
-        self.update_right_toolbar_count()
-
-    def update_right_toolbar_count(self):
-        total = len(self.thumbnail_cards)
-        if total == 0:
-            self.lbl_image_count.setText("0/0")
-            return
-        if self.selected_sidebar_path in self.thumbnail_cards:
-            try:
-                selected_index = list(self.thumbnail_cards.keys()).index(self.selected_sidebar_path)
-                self.lbl_image_count.setText(f"{selected_index + 1}/{total}")
-            except ValueError:
-                self.lbl_image_count.setText(f"0/{total}")
-        else:
-            self.lbl_image_count.setText(f"0/{total}")
-
-    def select_sidebar_image(self, file_path):
-        if self.selected_sidebar_path in self.thumbnail_cards:
-            self.thumbnail_cards[self.selected_sidebar_path].set_selected(False)
-
-        self.selected_sidebar_path = file_path
-        if file_path in self.thumbnail_cards:
-            self.thumbnail_cards[file_path].set_selected(True)
-
-        self.update_right_toolbar_count()
-
-    def on_export_clicked(self):
-        default_dir = self.export_folder if self.export_folder else os.path.join(os.path.expanduser("~"), "Desktop")
-        folder = QFileDialog.getExistingDirectory(self, "選擇輸出資料夾", default_dir)
-        if folder:
-            self.export_folder = folder
-            self.load_export_folder(self.export_folder)
 
     def navigate_image(self, direction):
         if self.mode != 'normal' or not self.source_images:
@@ -724,9 +614,7 @@ class MainWindow(QMainWindow):
             self.last_y = self.y()
 
     def closeEvent(self, event):
-        if self.loader_thread and self.loader_thread.isRunning():
-            self.loader_thread.stop()
-            self.loader_thread.wait()
+        self.export_sidebar.stop_loader()
 
         is_maximized = self.isMaximized()
         width = self.last_width if is_maximized else self.width()
@@ -832,7 +720,7 @@ class MainWindow(QMainWindow):
                 pixmap = QPixmap.fromImage(scaled_qimg)
                 scaled_qimg = None
 
-                self.add_new_export_thumbnail(new_file_path, pixmap)
+                self.export_sidebar.append_thumbnail(new_file_path, pixmap)
 
                 self.image_display.crop_topleft = None
                 self.image_display.crop_bottomright = None
@@ -844,18 +732,6 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "錯誤", "儲存剪裁影像失敗。")
         except Exception as e:
             QMessageBox.critical(self, "錯誤", f"導出發生錯誤：\n{str(e)}")
-
-    def add_new_export_thumbnail(self, file_path, pixmap):
-        card = ThumbnailCard(file_path, pixmap)
-        card.clicked.connect(self.select_sidebar_image)
-        self.thumbnail_cards[file_path] = card
-
-        self.scroll_layout.insertWidget(self.scroll_layout.count() - 1, card)
-        self.select_sidebar_image(file_path)
-
-        QTimer.singleShot(50, lambda: self.scroll_area.verticalScrollBar().setValue(
-            self.scroll_area.verticalScrollBar().maximum()
-        ))
 
     # --- 鍵盤事件 ---
 
