@@ -3,6 +3,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QScrollArea, QFrame, QFileDialog
 )
+from PyQt6.QtGui import QPixmap
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 
 from .thumbnail import ThumbnailCard, ThumbnailLoader
@@ -55,7 +56,7 @@ class ExportSidebar(QWidget):
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
 
         self.scroll_widget = QWidget()
         self.scroll_widget.setObjectName("ScrollContent")
@@ -115,7 +116,10 @@ class ExportSidebar(QWidget):
         self.scroll_layout.insertWidget(self.scroll_layout.count() - 1, card)
         return card
 
-    def _on_thumbnail_loaded(self, file_path: str, pixmap):
+    def _on_thumbnail_loaded(self, file_path: str, image):
+        pixmap = QPixmap.fromImage(image)
+        if pixmap.isNull():
+            return
         card = self._add_card(file_path, pixmap)
         if self.selected_path == file_path:
             card.set_selected(True)

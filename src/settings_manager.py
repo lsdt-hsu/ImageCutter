@@ -11,6 +11,20 @@ from src.constants import (
 
 class SettingsManager:
     @staticmethod
+    def _normalize_splitter_sizes(sizes):
+        default_sizes = [240, 620, 240]
+        if not isinstance(sizes, list):
+            return default_sizes
+        if len(sizes) == 3 and all(isinstance(v, (int, float)) for v in sizes):
+            return [int(v) for v in sizes]
+        if len(sizes) == 2 and all(isinstance(v, (int, float)) for v in sizes):
+            left_w = 240
+            right_w = max(240, int(sizes[1]))
+            center_w = max(360, int(sizes[0]) - left_w)
+            return [left_w, center_w, right_w]
+        return default_sizes
+
+    @staticmethod
     def load_settings():
         defaults = {
             "width": DEFAULT_WIN_WIDTH,
@@ -18,7 +32,7 @@ class SettingsManager:
             "x": DEFAULT_WIN_X,
             "y": DEFAULT_WIN_Y,
             "is_maximized": False,
-            "splitter_sizes": [770, 330],
+            "splitter_sizes": [240, 620, 240],
             "source_folder": "",
             "export_folder": ""
         }
@@ -29,6 +43,9 @@ class SettingsManager:
                     defaults.update(data)
             except Exception as e:
                 print(f"Error loading settings: {e}")
+        defaults["splitter_sizes"] = SettingsManager._normalize_splitter_sizes(
+            defaults.get("splitter_sizes")
+        )
         return defaults
 
     @staticmethod

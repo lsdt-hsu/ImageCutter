@@ -1,8 +1,7 @@
 import os
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QLabel, QFileDialog, QSplitter,
-    QFrame, QMessageBox
+    QPushButton, QSplitter, QFrame, QMessageBox
 )
 from PyQt6.QtGui import QPixmap, QKeySequence, QIcon, QShortcut
 from PyQt6.QtCore import Qt, QSize, QPoint, QRect, QTimer, QDateTime
@@ -14,7 +13,7 @@ from src.exporter import ExportError, export_cropped_image
 from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG, normalize_points
 from src.dialogs import CropConfirmDialog, RemoveSelectionConfirmDialog, ClearAllCropsConfirmDialog
 from src.widgets import (
-    ImageDisplayLabel, ImageScrollArea, ExportSidebar,
+    ImageDisplayLabel, ImageScrollArea, ExportSidebar, SourceSidebar,
     RadialMenuWidget, OperationHintWidget
 )
 
@@ -24,7 +23,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Image Cutter - 影像檢視器")
-        self.setMinimumSize(640, 480)
+        self.setMinimumSize(840, 480)
 
         # Load settings
         self.settings = SettingsManager.load_settings()
@@ -56,44 +55,46 @@ class MainWindow(QMainWindow):
         if self.settings["is_maximized"]:
             self.showMaximized()
 
-        # 修正瑕疵：啟動時若已記憶且存在的輸出資料夾，自動載入右側縮圖欄，保持與導出按鈕狀態同步
+        # 啟動時若已記憶且存在的來源／輸出資料夾，自動載入對應側邊欄
+        if self.source_folder and os.path.exists(self.source_folder):
+            QTimer.singleShot(
+                0,
+                lambda: self.load_folder(self.source_folder, show_empty_warning=False)
+            )
+
         if self.export_folder and os.path.exists(self.export_folder):
             QTimer.singleShot(0, lambda: self.export_sidebar.load_folder(self.export_folder))
 
     def setup_ui(self):
-        # Base container using a horizontal splitter
+        # Base container using a 3-pane horizontal splitter (Source | Canvas | Export)
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.setCentralWidget(self.main_splitter)
 
-        # ------------------ LEFT IMAGE AREA ------------------
-        left_widget = QWidget()
-        left_widget.setObjectName("leftArea")
-        left_widget.setMinimumWidth(360)
-        left_layout = QVBoxLayout(left_widget)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(0)
+        # ------------------ LEFT SOURCE SIDEBAR AREA ------------------
+        self.source_sidebar = SourceSidebar(source_folder=self.source_folder)
+        self.source_sidebar.folder_selected.connect(self.load_folder)
+        self.source_sidebar.image_selected.connect(self.on_source_image_selected)
 
-        # Left Toolbar
-        left_toolbar = QFrame()
-        left_toolbar.setObjectName("ToolbarFrame")
-        left_toolbar_layout = QHBoxLayout(left_toolbar)
-        left_toolbar_layout.setContentsMargins(16, 8, 16, 8)
-        left_toolbar_layout.setSpacing(12)
+        # ------------------ CENTER IMAGE AREA ------------------
+        center_widget = QWidget()
+        center_widget.setObjectName("centerArea")
+        center_widget.setMinimumWidth(360)
+        center_layout = QVBoxLayout(center_widget)
+        center_layout.setContentsMargins(0, 0, 0, 0)
+        center_layout.setSpacing(0)
 
-        self.btn_load_folder = QPushButton("📁 來源...")
-        self.btn_load_folder.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_load_folder.clicked.connect(self.on_load_folder_clicked)
-        left_toolbar_layout.addWidget(self.btn_load_folder)
-
-        self.lbl_folder_path = QLabel("0/0")
-        self.lbl_folder_path.setObjectName("FolderPathLabel")
-        left_toolbar_layout.addWidget(self.lbl_folder_path)
+        # Center Toolbar
+        center_toolbar = QFrame()
+        center_toolbar.setObjectName("ToolbarFrame")
+        center_toolbar_layout = QHBoxLayout(center_toolbar)
+        center_toolbar_layout.setContentsMargins(16, 8, 16, 8)
+        center_toolbar_layout.setSpacing(12)
 
         # 動態操作提示區（滑鼠圖示＋模式狀態）
         self.op_hint = OperationHintWidget()
-        left_toolbar_layout.addWidget(self.op_hint)
+        center_toolbar_layout.addWidget(self.op_hint)
 
-        left_toolbar_layout.addStretch()
+        center_toolbar_layout.addStretch()
 
         self.btn_crop_export = QPushButton(" 導出")
         self.btn_crop_export.setObjectName("btn_crop_export")
@@ -106,11 +107,11 @@ class MainWindow(QMainWindow):
 
         self.btn_crop_export.clicked.connect(self.on_crop_export_clicked)
         self.btn_crop_export.hide()
-        left_toolbar_layout.addWidget(self.btn_crop_export)
+        center_toolbar_layout.addWidget(self.btn_crop_export)
 
-        left_layout.addWidget(left_toolbar, 0)
+        center_layout.addWidget(center_toolbar, 0)
 
-        # Left Image Display Panel
+        # Center Image Display Panel
         self.image_display = ImageDisplayLabel(editor_state=self.state)
         self.image_display.setObjectName("ImageDisplay")
         self.image_display.hovering_yellow_edge_changed.connect(self.set_hovering_yellow_edge)
@@ -136,17 +137,22 @@ class MainWindow(QMainWindow):
         image_container_layout.setContentsMargins(24, 24, 24, 24)
         image_container_layout.addWidget(self.image_scroll_area)
 
-        left_layout.addWidget(image_container, 1)
+        center_layout.addWidget(image_container, 1)
 
-        # ------------------ RIGHT SIDEBAR AREA ------------------
+        # ------------------ RIGHT EXPORT SIDEBAR AREA ------------------
         self.export_sidebar = ExportSidebar(export_folder=self.export_folder)
         self.export_sidebar.folder_changed.connect(self.on_export_folder_changed)
 
-        # Add left and right components to splitter
-        self.main_splitter.addWidget(left_widget)
+        # Add left, center and right components to splitter
+        self.main_splitter.addWidget(self.source_sidebar)
+        self.main_splitter.addWidget(center_widget)
         self.main_splitter.addWidget(self.export_sidebar)
         self.main_splitter.setCollapsible(0, False)
         self.main_splitter.setCollapsible(1, False)
+        self.main_splitter.setCollapsible(2, False)
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setStretchFactor(2, 0)
 
         # Set splitter sizes from settings
         self.main_splitter.setSizes(self.settings["splitter_sizes"])
@@ -178,7 +184,7 @@ class MainWindow(QMainWindow):
             self.op_hint.set_mode_hint(title, step, "→ 返回", accent=accent)
 
     def set_widgets_enabled_for_tool_mode(self, enabled: bool):
-        self.btn_load_folder.setEnabled(enabled)
+        self.source_sidebar.set_interaction_enabled(enabled)
         self.export_sidebar.set_export_button_enabled(enabled)
         self.btn_crop_export.setEnabled(enabled)
         self.shortcut_left.setEnabled(enabled)
@@ -381,14 +387,8 @@ class MainWindow(QMainWindow):
 
     # --- 來源與輸出資料夾 ---
 
-    def on_load_folder_clicked(self):
-        folder = QFileDialog.getExistingDirectory(self, "選擇要載入的來源資料夾", self.source_folder)
-        if folder:
-            self.load_folder(folder)
-
-    def load_folder(self, folder_path):
+    def load_folder(self, folder_path, show_empty_warning: bool = True):
         self.source_folder = folder_path
-        self.lbl_folder_path.setToolTip(folder_path)
 
         try:
             files = [
@@ -402,18 +402,32 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "錯誤", f"讀取資料夾發生錯誤：\n{str(e)}")
             self.source_images = []
 
+        self.source_sidebar.load_folder(folder_path, files=self.source_images)
+
         if self.source_images:
-            self.select_source_image(0)
+            self.select_source_image(0, scroll_sidebar=True)
         else:
             self.current_source_index = -1
             self.selected_file_path = None
             self.state.clear_all_masks()
             self.image_display.set_pixmap(None)
-            self.lbl_folder_path.setText("0/0")
-            QMessageBox.information(self, "提示", "所選資料夾中未找到支援的影像檔案。")
+            self.source_sidebar.select_image(None, scroll_into_view=False)
+            if show_empty_warning:
+                QMessageBox.information(self, "提示", "所選資料夾中未找到支援的影像檔案。")
         self.update_crop_export_button_visibility()
 
-    def select_source_image(self, index):
+    def on_source_image_selected(self, file_path: str):
+        if not self.state.is_normal:
+            return
+        if file_path == self.selected_file_path:
+            return
+        try:
+            index = self.source_images.index(file_path)
+        except ValueError:
+            return
+        self.select_source_image(index, scroll_sidebar=False)
+
+    def select_source_image(self, index, scroll_sidebar: bool = True):
         if 0 <= index < len(self.source_images):
             if not self.state.is_normal:
                 self.exit_to_normal_mode()
@@ -423,7 +437,11 @@ class MainWindow(QMainWindow):
 
             pixmap = QPixmap(self.selected_file_path)
             self.image_display.set_pixmap(pixmap)
-            self.lbl_folder_path.setText(f"{index + 1}/{len(self.source_images)}")
+            self.source_sidebar.select_image(
+                self.selected_file_path,
+                scroll_into_view=scroll_sidebar
+            )
+            self.update_crop_export_button_visibility()
 
     def on_export_folder_changed(self, folder_path: str):
         self.export_folder = folder_path
@@ -461,6 +479,7 @@ class MainWindow(QMainWindow):
             self.last_y = self.y()
 
     def closeEvent(self, event):
+        self.source_sidebar.stop_loader()
         self.export_sidebar.stop_loader()
 
         is_maximized = self.isMaximized()

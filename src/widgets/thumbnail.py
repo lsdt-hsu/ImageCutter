@@ -1,9 +1,29 @@
+import os
 from PyQt6.QtWidgets import QLabel, QFrame, QVBoxLayout, QSizePolicy
-from PyQt6.QtGui import QPixmap, QImageReader
-from PyQt6.QtCore import Qt, pyqtSignal, QThread
+from PyQt6.QtGui import QPixmap, QImage, QImageReader, QFontMetrics, QPainter
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer
 
 from src.constants import VALID_IMAGE_EXTS, THUMBNAIL_SIZE
 from src.utils import natural_sort_key_fn
+
+
+class ElidedFilenameLabel(QLabel):
+    """單行檔名標籤：在 paintEvent 中自動中間省略，不觸發額外排版遞迴。"""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self._full_text = text
+        self.setObjectName("ThumbnailFilenameLabel")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(16)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        metrics = QFontMetrics(self.font())
+        avail_w = max(0, self.width() - 4)
+        elided = metrics.elidedText(self._full_text, Qt.TextElideMode.ElideMiddle, avail_w)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, elided)
 
 
 # Custom widget to hold and resize the thumbnail image dynamically inside the card
@@ -38,23 +58,33 @@ class ThumbnailLabel(QLabel):
 class ThumbnailCard(QFrame):
     clicked = pyqtSignal(str)  # Emits file path on click
 
-    def __init__(self, file_path, thumbnail_pixmap, parent=None):
+    def __init__(self, file_path, thumbnail_pixmap, show_filename=False, parent=None):
         super().__init__(parent)
         self.file_path = file_path
+        self.filename = os.path.basename(file_path)
+        self.show_filename = show_filename
         self.setProperty("selected", "false")
         self.setObjectName("ThumbnailCard")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(self.filename)
 
-        # Vertical layout for square container
+        # Vertical layout for square container (+ optional filename footer)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(0)
+        layout.setSpacing(4 if show_filename else 0)
 
         # Image thumbnail preview (dynamic resizing)
         self.img_label = ThumbnailLabel()
         self.img_label.setStyleSheet("border-radius: 4px; background-color: #0b0f19;")
         self.img_label.set_pixmap(thumbnail_pixmap)
-        layout.addWidget(self.img_label)
+        layout.addWidget(self.img_label, 1)
+
+        self.name_label = None
+        if show_filename:
+            self.name_label = ElidedFilenameLabel(self.filename)
+            layout.addWidget(self.name_label, 0)
+
+        self._height_sync_pending = False
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -65,43 +95,55 @@ class ThumbnailCard(QFrame):
         self.style().polish(self)
         self.update()
 
+    def _sync_aspect_height(self):
+        self._height_sync_pending = False
+        w = self.width()
+        target_h = w + 20 if self.show_filename else w
+        if w > 0 and self.height() != target_h:
+            self.setFixedHeight(target_h)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         w = self.width()
-        if w > 0 and self.height() != w:
-            self.setFixedHeight(w)
+        target_h = w + 20 if self.show_filename else w
+        if w > 0 and self.height() != target_h and not self._height_sync_pending:
+            self._height_sync_pending = True
+            QTimer.singleShot(0, self._sync_aspect_height)
 
 
 # Background thread worker for loading folder images and generating thumbnails
 class ThumbnailLoader(QThread):
-    thumbnail_loaded = pyqtSignal(str, QPixmap)
+    # 注意：QPixmap 只能在主執行緒（GUI 執行緒）建立，背景執行緒必須傳遞執行緒安全的 QImage
+    thumbnail_loaded = pyqtSignal(str, QImage)
     finished_loading = pyqtSignal()
 
-    def __init__(self, folder_path):
+    def __init__(self, folder_path, files=None):
         super().__init__()
         self.folder_path = folder_path
+        self.files = list(files) if files is not None else None
         self.is_running = True
 
     def run(self):
         try:
-            if not self.folder_path or not __import__('os').path.exists(self.folder_path):
-                return
-
-            import os
-            # Scan and filter images
-            files = [
-                os.path.join(self.folder_path, f)
-                for f in os.listdir(self.folder_path)
-                if f.lower().endswith(VALID_IMAGE_EXTS)
-            ]
-            # Sort naturally
-            files.sort(key=natural_sort_key_fn)
+            if self.files is not None:
+                files = self.files
+            else:
+                if not self.folder_path or not os.path.exists(self.folder_path):
+                    return
+                # Scan and filter images
+                files = [
+                    os.path.join(self.folder_path, f)
+                    for f in os.listdir(self.folder_path)
+                    if f.lower().endswith(VALID_IMAGE_EXTS)
+                ]
+                # Sort naturally
+                files.sort(key=natural_sort_key_fn)
 
             for file_path in files:
                 if not self.is_running:
                     break
 
-                if os.path.getsize(file_path) == 0:
+                if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
                     continue
 
                 # Read image dynamically with scaling
@@ -114,8 +156,7 @@ class ThumbnailLoader(QThread):
                     reader.setScaledSize(thumb_size)
                     qimg = reader.read()
                     if not qimg.isNull():
-                        pixmap = QPixmap.fromImage(qimg)
-                        self.thumbnail_loaded.emit(file_path, pixmap)
+                        self.thumbnail_loaded.emit(file_path, qimg)
 
                 # Small sleep to keep UI highly responsive
                 self.msleep(15)
