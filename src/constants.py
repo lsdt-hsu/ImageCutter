@@ -1,4 +1,10 @@
+import os
+
 # --- 全域常數 ---
+
+# 專案根目錄與資源目錄
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ASSETS_DIR = os.path.join(PROJECT_ROOT, "assets")
 
 # 支援的影像副檔名
 VALID_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif')

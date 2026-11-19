@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtGui import QPixmap, QKeySequence, QPen, QColor, QPainter, QCursor, QImage, QIcon, QShortcut
 from PyQt6.QtCore import Qt, QSize, QPoint, QRect, QTimer, QDateTime
 
-from src.constants import VALID_IMAGE_EXTS, THUMBNAIL_SIZE, MAX_MASKS
+from src.constants import ASSETS_DIR, VALID_IMAGE_EXTS, THUMBNAIL_SIZE, MAX_MASKS
 from src.utils import natural_sort_key_fn, get_line_abc
 from src.settings_manager import SettingsManager
 from src.dialogs import CropConfirmDialog, RemoveSelectionConfirmDialog, ClearAllCropsConfirmDialog
@@ -111,9 +111,7 @@ class MainWindow(QMainWindow):
         self.btn_crop_export.setCursor(Qt.CursorShape.PointingHandCursor)
 
         # 設定「導出」按鈕圖示
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        project_root = os.path.dirname(script_dir)
-        icon_path = os.path.join(project_root, "assets", "export.png")
+        icon_path = os.path.join(ASSETS_DIR, "export.png")
         self.btn_crop_export.setIcon(QIcon(icon_path))
         self.btn_crop_export.setIconSize(QSize(16, 16))
 
@@ -132,29 +130,10 @@ class MainWindow(QMainWindow):
         self.image_scroll_area = ImageScrollArea(self.image_display)
         self.image_scroll_area.setObjectName("ImageScrollArea")
 
-        # 方塊遮罩預覽的浮動「✓ 套用」按鈕（掛於 viewport 上，獨立設定樣式避免受父容器影響）
+        # 方塊遮罩預覽的浮動「✓ 套用」按鈕（樣式統一由 assets/style.qss 定義）
         self.btn_apply_rect_mask = QPushButton("✓ 套用", self.image_scroll_area.viewport())
         self.btn_apply_rect_mask.setObjectName("btn_apply_rect_mask")
         self.btn_apply_rect_mask.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_apply_rect_mask.setStyleSheet("""
-            QPushButton#btn_apply_rect_mask {
-                background-color: rgba(15, 23, 42, 200);
-                color: #ffffff;
-                border: 1.5px solid rgba(226, 232, 240, 180);
-                border-radius: 14px;
-                padding: 4px 12px;
-                font-size: 12px;
-                font-weight: 700;
-            }
-            QPushButton#btn_apply_rect_mask:hover {
-                background-color: rgba(30, 41, 59, 230);
-                border-color: #ffffff;
-            }
-            QPushButton#btn_apply_rect_mask:pressed {
-                background-color: rgba(15, 23, 42, 245);
-                border-color: #34d399;
-            }
-        """)
         self.btn_apply_rect_mask.clicked.connect(self.apply_rect_mask)
         self.btn_apply_rect_mask.hide()
 
@@ -225,180 +204,10 @@ class MainWindow(QMainWindow):
         self.main_splitter.setSizes(self.settings["splitter_sizes"])
 
     def setup_stylesheet(self):
-        self.setStyleSheet("""
-            /* Universal Style Settings */
-            * {
-                font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", sans-serif;
-                color: #e2e8f0;
-            }
-
-            QMainWindow {
-                background-color: #0b0f19;
-            }
-
-            QToolTip {
-                background-color: #0f172a;
-                color: #f8fafc;
-                border: 1px solid #475569;
-                border-radius: 5px;
-                padding: 4px 8px;
-                font-size: 12px;
-                font-weight: 600;
-            }
-
-            /* Splitter Style */
-            QSplitter::handle {
-                background-color: #1e293b;
-                width: 3px;
-            }
-            QSplitter::handle:hover {
-                background-color: #6366f1;
-            }
-
-            /* Base Areas */
-            #leftArea {
-                background-color: #0b0f19;
-            }
-            #sidebarArea {
-                background-color: #0f172a;
-                border-left: 1px solid #1e293b;
-            }
-            #ImageContainer {
-                background-color: #05070c;
-            }
-            #ImageScrollArea {
-                background-color: transparent;
-                border: none;
-            }
-
-            /* Toolbars styling */
-            #ToolbarFrame {
-                background-color: #1e293b;
-                border-bottom: 1px solid #334155;
-                min-height: 46px;
-                max-height: 46px;
-            }
-            #FolderPathLabel {
-                font-size: 12px;
-                color: #94a3b8;
-                font-style: italic;
-            }
-            #ImageCountLabel {
-                font-size: 12px;
-                color: #94a3b8;
-                font-weight: bold;
-            }
-            #HintTextLabel {
-                font-size: 12px;
-                color: #cbd5e1;
-                font-weight: 500;
-            }
-            #HintSepLabel {
-                font-size: 12px;
-                color: #475569;
-            }
-
-            /* Standard Buttons */
-            QPushButton {
-                background-color: #4f46e5;
-                color: #ffffff;
-                border: 1px solid #6366f1;
-                border-radius: 6px;
-                padding: 6px 14px;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #6366f1;
-                border-color: #818cf8;
-            }
-            QPushButton:pressed {
-                background-color: #3730a3;
-                border-color: #4f46e5;
-            }
-
-            QPushButton#btn_crop_export {
-                background-color: #10b981;
-                color: #ffffff;
-                border: 1px solid #34d399;
-            }
-            QPushButton#btn_crop_export:hover {
-                background-color: #059669;
-                border-color: #10b981;
-            }
-            QPushButton#btn_crop_export:pressed {
-                background-color: #047857;
-                border-color: #059669;
-            }
-
-            /* Floating Apply Button for Rect Mask (semi-transparent dark pill for crisp contrast on white preview) */
-            QPushButton#btn_apply_rect_mask {
-                background-color: rgba(15, 23, 42, 200);
-                color: #ffffff;
-                border: 1.5px solid rgba(226, 232, 240, 180);
-                border-radius: 14px;
-                padding: 4px 12px;
-                font-size: 12px;
-                font-weight: 700;
-            }
-            QPushButton#btn_apply_rect_mask:hover {
-                background-color: rgba(30, 41, 59, 230);
-                border-color: #ffffff;
-            }
-            QPushButton#btn_apply_rect_mask:pressed {
-                background-color: rgba(15, 23, 42, 245);
-                border-color: #34d399;
-            }
-
-            /* Universal Disabled Button Style */
-            QPushButton:disabled {
-                background-color: #0f172a !important;
-                color: #475569 !important;
-                border-color: #1e293b !important;
-            }
-
-            /* Scrollbars styling */
-            QScrollArea {
-                border: none;
-                background-color: transparent;
-            }
-            #ScrollContent {
-                background-color: transparent;
-            }
-            QScrollBar:vertical {
-                border: none;
-                background: #0f172a;
-                width: 8px;
-                margin: 0px 0px 0px 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: #334155;
-                min-height: 25px;
-                border-radius: 4px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #4f46e5;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-                background: none;
-            }
-
-            /* Thumbnail Cards */
-            #ThumbnailCard {
-                background-color: #1e293b;
-                border: 1px solid #334155;
-                border-radius: 8px;
-            }
-            #ThumbnailCard:hover {
-                background-color: #334155;
-                border-color: #475569;
-            }
-            #ThumbnailCard[selected="true"] {
-                background-color: #1e1b4b;
-                border-color: #6366f1;
-            }
-        """)
+        qss_path = os.path.join(ASSETS_DIR, "style.qss")
+        if os.path.exists(qss_path):
+            with open(qss_path, "r", encoding="utf-8") as f:
+                self.setStyleSheet(f.read())
 
     def get_crosshair_cursor(self):
         if not hasattr(self, '_crosshair_cursor'):
