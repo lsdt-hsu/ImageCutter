@@ -8,9 +8,10 @@ from PyQt6.QtGui import QPixmap, QKeySequence, QPen, QColor, QPainter, QCursor, 
 from PyQt6.QtCore import Qt, QSize, QPoint, QRect, QTimer, QDateTime
 
 from src.constants import ASSETS_DIR, VALID_IMAGE_EXTS, MAX_MASKS
-from src.utils import natural_sort_key_fn, get_line_abc
+from src.utils import natural_sort_key_fn
 from src.settings_manager import SettingsManager
 from src.exporter import ExportError, export_cropped_image
+from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG, normalize_points
 from src.dialogs import CropConfirmDialog, RemoveSelectionConfirmDialog, ClearAllCropsConfirmDialog
 from src.widgets import (
     ImageDisplayLabel, ImageScrollArea, ExportSidebar,
@@ -43,17 +44,8 @@ class MainWindow(QMainWindow):
         self.export_folder = self.settings["export_folder"]
         self.selected_file_path = None     # Currently active displayed source image path
 
-        # 統一模式狀態機：'normal' | 'select_box' | 'rect_mask' | 'one_cut'
-        self.mode = 'normal'
-        self.mode_phase = 0
-        self._hovering_yellow_edge = False
-        self._saved_crop_before_reselect = None
-
-        # 遮罩與一刀切相關狀態變數
-        self.applied_masks = []
-        self.crop_p1 = None
-        self.crop_p2 = None
-        self.crop_mouse_pos = None
+        # 集中管理的畫布編輯狀態（工具模式、選取框、遮罩草稿與已套用遮罩）
+        self.state = EditorState()
         self.last_esc_time = 0
 
         self.setup_ui()
@@ -119,7 +111,7 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(left_toolbar, 0)
 
         # Left Image Display Panel
-        self.image_display = ImageDisplayLabel()
+        self.image_display = ImageDisplayLabel(editor_state=self.state)
         self.image_display.setObjectName("ImageDisplay")
         self.image_display.main_window = self
 
@@ -192,33 +184,22 @@ class MainWindow(QMainWindow):
     # --- 動態提示與模式 UI 同步 ---
 
     def set_hovering_yellow_edge(self, hovering: bool):
-        self._hovering_yellow_edge = hovering
-        if self.mode == 'normal':
+        self.state.hovering_yellow_edge = hovering
+        if self.state.is_normal:
             self.update_operation_hint()
 
     def update_operation_hint(self):
-        if self.mode == 'normal':
-            if self._hovering_yellow_edge:
+        if self.state.is_normal:
+            if self.state.hovering_yellow_edge:
                 self.op_hint.set_hover_yellow_edge_hint()
             else:
                 self.op_hint.set_normal_hint()
-        elif self.mode == 'select_box':
-            step = "點選第 1 角" if self.mode_phase == 0 else "點選第 2 角"
-            self.op_hint.set_mode_hint("框選範圍", step, "→ 返回", accent="indigo")
-        elif self.mode == 'rect_mask':
-            if self.mode_phase == 0:
-                self.op_hint.set_mode_hint("方塊遮罩", "點選第 1 角", "→ 返回", accent="amber")
-            elif self.mode_phase == 1:
-                self.op_hint.set_mode_hint("方塊遮罩", "點選第 2 角", "→ 返回", accent="amber")
-            else:
-                self.op_hint.set_mode_hint("方塊遮罩", "拖曳邊線微調", "→ 返回", accent="amber")
-        elif self.mode == 'one_cut':
-            if self.mode_phase == 0:
-                self.op_hint.set_mode_hint("一刀切", "點選起點", "→ 返回", accent="amber")
-            elif self.mode_phase == 1:
-                self.op_hint.set_mode_hint("一刀切", "點選切線方向", "→ 返回", accent="amber")
-            else:
-                self.op_hint.set_mode_hint("一刀切", "點選去除留白側", "→ 返回", accent="amber")
+            return
+
+        hint = MODE_HINT_CONFIG.get((self.state.mode, self.state.phase))
+        if hint:
+            title, step, accent = hint
+            self.op_hint.set_mode_hint(title, step, "→ 返回", accent=accent)
 
     def set_widgets_enabled_for_tool_mode(self, enabled: bool):
         self.btn_load_folder.setEnabled(enabled)
@@ -230,15 +211,15 @@ class MainWindow(QMainWindow):
     # --- 環形選單 ---
 
     def show_radial_menu(self, global_pos: QPoint):
-        if self.mode != 'normal':
+        if not self.state.is_normal:
             return
         if not self.image_display.original_pixmap or self.image_display.original_pixmap.isNull():
             return
 
         disabled_ids = {}
-        if not self.applied_masks:
+        if not self.state.applied_masks:
             disabled_ids['undo'] = "無可復原的遮罩"
-        if len(self.applied_masks) >= MAX_MASKS:
+        if not self.state.can_add_mask:
             limit_msg = f"已達遮罩上限 ({MAX_MASKS})"
             disabled_ids['one_cut'] = limit_msg
             disabled_ids['rect_mask'] = limit_msg
@@ -250,176 +231,136 @@ class MainWindow(QMainWindow):
         self.radial_menu.show_at(global_pos, bounds_rect=bounds_rect, disabled_ids=disabled_ids)
 
     def on_radial_action(self, action_id: str):
-        if action_id == 'select_box':
+        if action_id == ToolMode.SELECT_BOX.value:
             self.enter_select_box_mode()
-        elif action_id == 'one_cut':
+        elif action_id == ToolMode.ONE_CUT.value:
             self.enter_one_cut_mode()
-        elif action_id == 'rect_mask':
+        elif action_id == ToolMode.RECT_MASK.value:
             self.enter_rect_mask_mode()
         elif action_id == 'undo':
             self.undo_last_mask()
 
     # --- 模式進入／退出／互動 ---
 
-    def enter_select_box_mode(self):
-        # 備份原有黃框，若中途右鍵放棄可安全還原
-        if self.image_display.crop_topleft is not None and self.image_display.crop_bottomright is not None:
-            self._saved_crop_before_reselect = (
-                QPoint(self.image_display.crop_topleft),
-                QPoint(self.image_display.crop_bottomright),
-            )
-        else:
-            self._saved_crop_before_reselect = None
+    def _check_mask_limit(self) -> bool:
+        if not self.state.can_add_mask:
+            QMessageBox.information(self, "提示", f"已達遮罩上限（{MAX_MASKS}）")
+            return False
+        return True
 
-        self.image_display.crop_topleft = None
-        self.image_display.crop_bottomright = None
-        self.mode = 'select_box'
-        self.mode_phase = 0
-        self._hovering_yellow_edge = False
-
-        self.set_widgets_enabled_for_tool_mode(False)
+    def _sync_ui_for_mode_change(self, *, enabled: bool):
+        self.set_widgets_enabled_for_tool_mode(enabled)
         self.update_crop_export_button_visibility()
         self.update_operation_hint()
         self.image_display.restore_default_cursor()
         self.image_display.update()
+
+    def enter_select_box_mode(self):
+        self.state.enter_select_box()
+        self._sync_ui_for_mode_change(enabled=False)
 
     def enter_rect_mask_mode(self):
-        if len(self.applied_masks) >= MAX_MASKS:
-            QMessageBox.information(self, "提示", f"已達遮罩上限（{MAX_MASKS}）")
+        if not self._check_mask_limit():
             return
-
-        self.image_display.rect_mask_topleft = None
-        self.image_display.rect_mask_bottomright = None
-        self.mode = 'rect_mask'
-        self.mode_phase = 0
-        self._hovering_yellow_edge = False
-
-        self.set_widgets_enabled_for_tool_mode(False)
+        self.state.enter_rect_mask()
         self.btn_apply_rect_mask.hide()
-        self.update_operation_hint()
-        self.image_display.restore_default_cursor()
-        self.image_display.update()
+        self._sync_ui_for_mode_change(enabled=False)
 
     def enter_one_cut_mode(self):
-        if len(self.applied_masks) >= MAX_MASKS:
-            QMessageBox.information(self, "提示", f"已達遮罩上限（{MAX_MASKS}）")
+        if not self._check_mask_limit():
             return
-
-        self.mode = 'one_cut'
-        self.mode_phase = 0
-        self.crop_p1 = None
-        self.crop_p2 = None
-        self.crop_mouse_pos = None
-        self._hovering_yellow_edge = False
-
-        self.set_widgets_enabled_for_tool_mode(False)
-        self.update_operation_hint()
-        self.image_display.restore_default_cursor()
-        self.image_display.update()
+        self.state.enter_one_cut()
+        self._sync_ui_for_mode_change(enabled=False)
 
     def exit_to_normal_mode(self):
-        self.mode = 'normal'
-        self.mode_phase = 0
-        self.crop_p1 = None
-        self.crop_p2 = None
-        self.crop_mouse_pos = None
-        self.image_display.rect_mask_topleft = None
-        self.image_display.rect_mask_bottomright = None
-        self._hovering_yellow_edge = False
+        self.state.exit_to_normal()
         self.btn_apply_rect_mask.hide()
-
-        self.set_widgets_enabled_for_tool_mode(True)
-        self.update_crop_export_button_visibility()
-        self.update_operation_hint()
-        self.image_display.restore_default_cursor()
-        self.image_display.update()
+        self._sync_ui_for_mode_change(enabled=True)
 
     def handle_tool_left_click(self, click_pt: QPoint):
         """處理作業模式下位移 < 6px 的原地點擊事件。"""
-        if self.mode == 'select_box':
-            if self.mode_phase == 0:
-                self.image_display.crop_topleft = click_pt
-                self.mode_phase = 1
+        if self.state.mode == ToolMode.SELECT_BOX:
+            if self.state.phase == 0:
+                self.state.crop_topleft = click_pt
+                self.state.phase = 1
                 self.update_operation_hint()
                 self.image_display.update()
-            elif self.mode_phase == 1:
-                p1 = self.image_display.crop_topleft
-                self.image_display.crop_topleft = QPoint(min(p1.x(), click_pt.x()), min(p1.y(), click_pt.y()))
-                self.image_display.crop_bottomright = QPoint(max(p1.x(), click_pt.x()), max(p1.y(), click_pt.y()))
-                self._saved_crop_before_reselect = None
+            elif self.state.phase == 1:
+                self.state.crop_topleft, self.state.crop_bottomright = normalize_points(
+                    self.state.crop_topleft, click_pt
+                )
+                self.state.saved_crop_before_reselect = None
                 self.exit_to_normal_mode()
 
-        elif self.mode == 'rect_mask':
-            if self.mode_phase == 0:
-                self.image_display.rect_mask_topleft = click_pt
-                self.mode_phase = 1
+        elif self.state.mode == ToolMode.RECT_MASK:
+            if self.state.phase == 0:
+                self.state.rect_mask_topleft = click_pt
+                self.state.phase = 1
                 self.update_operation_hint()
                 self.image_display.update()
-            elif self.mode_phase == 1:
-                p1 = self.image_display.rect_mask_topleft
-                self.image_display.rect_mask_topleft = QPoint(min(p1.x(), click_pt.x()), min(p1.y(), click_pt.y()))
-                self.image_display.rect_mask_bottomright = QPoint(max(p1.x(), click_pt.x()), max(p1.y(), click_pt.y()))
-                self.mode_phase = 2
+            elif self.state.phase == 1:
+                self.state.rect_mask_topleft, self.state.rect_mask_bottomright = normalize_points(
+                    self.state.rect_mask_topleft, click_pt
+                )
+                self.state.phase = 2
                 self.update_operation_hint()
                 self.image_display.restore_default_cursor()
                 self.image_display.update()
                 self.update_rect_mask_apply_button_pos()
 
-        elif self.mode == 'one_cut':
-            if self.mode_phase == 0:
-                self.crop_p1 = click_pt
-                self.crop_mouse_pos = click_pt
-                self.mode_phase = 1
+        elif self.state.mode == ToolMode.ONE_CUT:
+            if self.state.phase == 0:
+                self.state.one_cut_p1 = click_pt
+                self.state.one_cut_mouse_pos = click_pt
+                self.state.phase = 1
                 self.update_operation_hint()
                 self.image_display.update()
-            elif self.mode_phase == 1:
-                self.crop_p2 = click_pt
-                self.crop_mouse_pos = click_pt
-                self.mode_phase = 2
+            elif self.state.phase == 1:
+                self.state.one_cut_p2 = click_pt
+                self.state.one_cut_mouse_pos = click_pt
+                self.state.phase = 2
                 self.update_operation_hint()
                 self.image_display.update()
-            elif self.mode_phase == 2:
+            elif self.state.phase == 2:
                 self.show_crop_confirmation_dialog()
 
     def handle_back_or_cancel(self):
         """所有作業模式統一的右鍵／Esc「上一步／退出」行為。"""
-        if self.mode == 'select_box':
-            if self.mode_phase == 1:
-                self.image_display.crop_topleft = None
-                self.mode_phase = 0
+        if self.state.mode == ToolMode.SELECT_BOX:
+            if self.state.phase == 1:
+                self.state.crop_topleft = None
+                self.state.phase = 0
                 self.update_operation_hint()
                 self.image_display.update()
             else:
-                if self._saved_crop_before_reselect is not None:
-                    self.image_display.crop_topleft, self.image_display.crop_bottomright = self._saved_crop_before_reselect
-                    self._saved_crop_before_reselect = None
+                self.state.restore_saved_crop()
                 self.exit_to_normal_mode()
 
-        elif self.mode == 'rect_mask':
-            if self.mode_phase == 2:
-                self.image_display.rect_mask_bottomright = None
-                self.mode_phase = 1
+        elif self.state.mode == ToolMode.RECT_MASK:
+            if self.state.phase == 2:
+                self.state.rect_mask_bottomright = None
+                self.state.phase = 1
                 self.btn_apply_rect_mask.hide()
                 self.update_operation_hint()
                 self.image_display.restore_default_cursor()
                 self.image_display.update()
-            elif self.mode_phase == 1:
-                self.image_display.rect_mask_topleft = None
-                self.mode_phase = 0
+            elif self.state.phase == 1:
+                self.state.rect_mask_topleft = None
+                self.state.phase = 0
                 self.update_operation_hint()
                 self.image_display.update()
             else:
                 self.exit_to_normal_mode()
 
-        elif self.mode == 'one_cut':
-            if self.mode_phase == 2:
-                self.crop_p2 = None
-                self.mode_phase = 1
+        elif self.state.mode == ToolMode.ONE_CUT:
+            if self.state.phase == 2:
+                self.state.one_cut_p2 = None
+                self.state.phase = 1
                 self.update_operation_hint()
                 self.image_display.update()
-            elif self.mode_phase == 1:
-                self.crop_p1 = None
-                self.mode_phase = 0
+            elif self.state.phase == 1:
+                self.state.one_cut_p1 = None
+                self.state.phase = 0
                 self.update_operation_hint()
                 self.image_display.update()
             else:
@@ -428,10 +369,7 @@ class MainWindow(QMainWindow):
     def update_rect_mask_apply_button_pos(self):
         """更新方塊遮罩預覽的浮動「✓ 套用」按鈕位置（置於遮罩框中心；過小時退至框正下方，隨縮放與捲動動態跟隨）。"""
         if (
-            self.mode != 'rect_mask'
-            or self.mode_phase != 2
-            or self.image_display.rect_mask_topleft is None
-            or self.image_display.rect_mask_bottomright is None
+            not self.state.is_rect_mask_adjusting
             or not self.image_display.original_pixmap
             or self.image_display.original_pixmap.isNull()
         ):
@@ -439,8 +377,8 @@ class MainWindow(QMainWindow):
             return
 
         w_left, w_top, w_right, w_bottom = self.image_display.get_rect_widget_coords(
-            self.image_display.rect_mask_topleft,
-            self.image_display.rect_mask_bottomright,
+            self.state.rect_mask_topleft,
+            self.state.rect_mask_bottomright,
         )
         viewport = self.image_scroll_area.viewport()
         tl_in_vp = self.image_display.mapTo(viewport, QPoint(int(round(w_left)), int(round(w_top))))
@@ -479,53 +417,36 @@ class MainWindow(QMainWindow):
         self.btn_apply_rect_mask.raise_()
 
     def apply_rect_mask(self):
-        if (
-            self.mode != 'rect_mask'
-            or self.image_display.rect_mask_topleft is None
-            or self.image_display.rect_mask_bottomright is None
-        ):
+        if self.state.mode != ToolMode.RECT_MASK or not self.state.has_rect_mask_draft:
             return
-
-        x1, y1 = self.image_display.rect_mask_topleft.x(), self.image_display.rect_mask_topleft.y()
-        x2, y2 = self.image_display.rect_mask_bottomright.x(), self.image_display.rect_mask_bottomright.y()
-        left, right = min(x1, x2), max(x1, x2)
-        top, bottom = min(y1, y2), max(y1, y2)
-        w = right - left + 1
-        h = bottom - top + 1
-        if w > 0 and h > 0:
-            self.applied_masks.append({'rect': (left, top, w, h)})
-
+        self.state.apply_rect_mask()
         self.exit_to_normal_mode()
 
     def undo_last_mask(self):
-        if self.mode == 'normal' and self.applied_masks:
-            self.applied_masks.pop()
+        if self.state.undo_last_mask():
             self.image_display.update()
 
+    def _clear_crop_selection_and_sync(self):
+        self.state.clear_crop_selection()
+        self.update_crop_export_button_visibility()
+        self.update_operation_hint()
+        self.image_display.restore_default_cursor()
+        self.image_display.update()
+
     def confirm_remove_selection(self):
-        if self.image_display.crop_topleft is None or self.image_display.crop_bottomright is None:
+        if not self.state.has_crop_selection:
             return
         dialog = RemoveSelectionConfirmDialog(self)
         dialog.exec()
         if dialog.result_code == 'yes':
-            self.image_display.crop_topleft = None
-            self.image_display.crop_bottomright = None
-            self._hovering_yellow_edge = False
-            self.update_crop_export_button_visibility()
-            self.update_operation_hint()
-            self.image_display.restore_default_cursor()
-            self.image_display.update()
+            self._clear_crop_selection_and_sync()
 
     def show_crop_confirmation_dialog(self):
         dialog = CropConfirmDialog(self)
         dialog.exec()
 
         if dialog.result_code == 'ok':
-            A, B, C = get_line_abc(self.crop_p1, self.crop_p2)
-            xm, ym = self.crop_mouse_pos.x(), self.crop_mouse_pos.y()
-            S = 1.0 if (A * xm + B * ym + C) >= 0 else -1.0
-
-            self.applied_masks.append({'line': (A, B, C), 'side': S})
+            self.state.apply_one_cut_mask()
             self.exit_to_normal_mode()
         elif dialog.result_code == 'not_ready':
             pass
@@ -560,7 +481,7 @@ class MainWindow(QMainWindow):
         else:
             self.current_source_index = -1
             self.selected_file_path = None
-            self.applied_masks = []
+            self.state.clear_all_masks()
             self.image_display.set_pixmap(None)
             self.lbl_folder_path.setText("0/0")
             QMessageBox.information(self, "提示", "所選資料夾中未找到支援的影像檔案。")
@@ -568,11 +489,11 @@ class MainWindow(QMainWindow):
 
     def select_source_image(self, index):
         if 0 <= index < len(self.source_images):
-            if self.mode != 'normal':
+            if not self.state.is_normal:
                 self.exit_to_normal_mode()
             self.current_source_index = index
             self.selected_file_path = self.source_images[index]
-            self.applied_masks = []
+            self.state.clear_all_masks()
 
             pixmap = QPixmap(self.selected_file_path)
             self.image_display.set_pixmap(pixmap)
@@ -583,7 +504,7 @@ class MainWindow(QMainWindow):
         self.update_crop_export_button_visibility()
 
     def navigate_image(self, direction):
-        if self.mode != 'normal' or not self.source_images:
+        if not self.state.is_normal or not self.source_images:
             return
         new_index = self.current_source_index + direction
         if 0 <= new_index < len(self.source_images):
@@ -638,21 +559,16 @@ class MainWindow(QMainWindow):
     # --- 導出裁切影像 ---
 
     def update_crop_export_button_visibility(self):
-        has_selection = (
-            self.image_display.crop_topleft is not None
-            and self.image_display.crop_bottomright is not None
-        )
         has_export_folder = bool(self.export_folder and os.path.exists(self.export_folder))
 
-        if has_selection and has_export_folder:
+        if self.state.has_crop_selection and has_export_folder:
             self.btn_crop_export.show()
         else:
             self.btn_crop_export.hide()
 
     def on_crop_export_clicked(self):
         if (
-            self.image_display.crop_topleft is None
-            or self.image_display.crop_bottomright is None
+            not self.state.has_crop_selection
             or not self.export_folder
             or not os.path.exists(self.export_folder)
         ):
@@ -661,19 +577,13 @@ class MainWindow(QMainWindow):
         try:
             new_file_path, pixmap = export_cropped_image(
                 source_path=self.selected_file_path,
-                p1=self.image_display.crop_topleft,
-                p2=self.image_display.crop_bottomright,
-                applied_masks=self.applied_masks,
+                p1=self.state.crop_topleft,
+                p2=self.state.crop_bottomright,
+                applied_masks=self.state.applied_masks,
                 export_folder=self.export_folder,
             )
             self.export_sidebar.append_thumbnail(new_file_path, pixmap)
-
-            self.image_display.crop_topleft = None
-            self.image_display.crop_bottomright = None
-            self._hovering_yellow_edge = False
-            self.image_display.update()
-            self.update_crop_export_button_visibility()
-            self.update_operation_hint()
+            self._clear_crop_selection_and_sync()
         except ValueError:
             return
         except ExportError as e:
@@ -688,22 +598,22 @@ class MainWindow(QMainWindow):
             self.handle_esc_pressed()
             event.accept()
         elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if self.mode == 'rect_mask' and self.mode_phase == 2:
+            if self.state.is_rect_mask_adjusting:
                 self.apply_rect_mask()
                 event.accept()
                 return
             super().keyPressEvent(event)
         else:
-            if self.mode != 'normal':
+            if not self.state.is_normal:
                 event.accept()
             else:
                 super().keyPressEvent(event)
 
     def handle_esc_pressed(self):
-        if self.mode != 'normal':
+        if not self.state.is_normal:
             self.handle_back_or_cancel()
         else:
-            if self.applied_masks:
+            if self.state.applied_masks:
                 current_time = QDateTime.currentMSecsSinceEpoch()
                 if current_time - self.last_esc_time < 500:
                     self.confirm_clear_all_masks()
@@ -715,5 +625,5 @@ class MainWindow(QMainWindow):
         dialog = ClearAllCropsConfirmDialog(self)
         dialog.exec()
         if dialog.result_code == 'yes':
-            self.applied_masks = []
+            self.state.clear_all_masks()
             self.image_display.update()

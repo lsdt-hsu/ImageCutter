@@ -6,6 +6,7 @@ from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QPoint
 
 from src.utils import get_line_abc, get_line_intersections
 from src.mask_renderer import draw_mask_polygon
+from src.editor_state import EditorState, ToolMode
 
 
 HANDLE_CURSORS = {
@@ -25,7 +26,7 @@ class ImageDisplayLabel(QLabel):
     PAN_DRAG_THRESHOLD = 6.0   # 左鍵位移 >= 6px 視為拖曳平移，< 6px 視為原地點擊
     EDGE_HIT_TOLERANCE = 8.0   # 邊線／角落抓取感應寬度（螢幕像素）
 
-    def __init__(self, parent=None):
+    def __init__(self, editor_state: EditorState = None, parent=None):
         super().__init__(parent)
         self.setMinimumSize(100, 100)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -38,11 +39,8 @@ class ImageDisplayLabel(QLabel):
         # 使用 weakref 儲存 main_window 參考，避免強循環參考造成 Memory Leak
         self._main_window_ref = None
 
-        # 一般選取框（黃框）與方塊遮罩選取框獨立儲存
-        self.crop_topleft = None
-        self.crop_bottomright = None
-        self.rect_mask_topleft = None
-        self.rect_mask_bottomright = None
+        # 與 MainWindow 共用的集中編輯狀態
+        self.state = editor_state if editor_state is not None else EditorState()
 
         # 滑鼠互動狀態
         self._hover_img_pos = None
@@ -81,10 +79,8 @@ class ImageDisplayLabel(QLabel):
         self.original_pixmap = pixmap
 
         # 切換影像時，清除所有選取與互動狀態
-        self.crop_topleft = None
-        self.crop_bottomright = None
-        self.rect_mask_topleft = None
-        self.rect_mask_bottomright = None
+        self.state.clear_crop_selection()
+        self.state.clear_rect_mask_draft()
         self._hover_img_pos = None
         self._reset_pointer_state()
 
@@ -197,20 +193,18 @@ class ImageDisplayLabel(QLabel):
         依當前模式判斷滑鼠是否落在可微調的矩形邊線／角落上。
         回傳 (target, handle)，其中 target 為 'crop' 或 'rect_mask'，無命中回傳 (None, None)。
         """
-        main_window = self.main_window
-        if not main_window or not self.original_pixmap or self.original_pixmap.isNull():
+        if not self.original_pixmap or self.original_pixmap.isNull():
             return None, None
 
-        if main_window.mode == 'normal':
-            if self.crop_topleft is not None and self.crop_bottomright is not None:
-                handle = self._hit_test_box(pos, self.crop_topleft, self.crop_bottomright)
+        if self.state.is_normal:
+            if self.state.has_crop_selection:
+                handle = self._hit_test_box(pos, self.state.crop_topleft, self.state.crop_bottomright)
                 if handle:
                     return 'crop', handle
-        elif main_window.mode == 'rect_mask' and main_window.mode_phase == 2:
-            if self.rect_mask_topleft is not None and self.rect_mask_bottomright is not None:
-                handle = self._hit_test_box(pos, self.rect_mask_topleft, self.rect_mask_bottomright)
-                if handle:
-                    return 'rect_mask', handle
+        elif self.state.is_rect_mask_adjusting:
+            handle = self._hit_test_box(pos, self.state.rect_mask_topleft, self.state.rect_mask_bottomright)
+            if handle:
+                return 'rect_mask', handle
 
         return None, None
 
@@ -220,9 +214,7 @@ class ImageDisplayLabel(QLabel):
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             return
 
-        if main_window.mode == 'normal':
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
-        elif main_window.mode == 'rect_mask' and main_window.mode_phase == 2:
+        if self.state.is_normal or (self.state.mode == ToolMode.RECT_MASK and self.state.phase == 2):
             self.setCursor(Qt.CursorShape.OpenHandCursor)
         else:
             self.setCursor(main_window.get_crosshair_cursor())
@@ -282,12 +274,9 @@ class ImageDisplayLabel(QLabel):
         img_h = self.original_pixmap.height() * scale
         painter.setClipRect(QRectF(8, 8, img_w, img_h))
 
-        main_window = self.main_window
-
         # 1. 繪製已套用的遮罩 (不透明白 alpha = 255)
-        if main_window and hasattr(main_window, 'applied_masks'):
-            for mask in main_window.applied_masks:
-                draw_mask_polygon(painter, mask, alpha=255, scale=scale, margin_offset=8)
+        for mask in self.state.applied_masks:
+            draw_mask_polygon(painter, mask, alpha=255, scale=scale, margin_offset=8)
 
         def draw_marker(cx, cy):
             pen_black = QPen(QColor("black"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
@@ -301,17 +290,17 @@ class ImageDisplayLabel(QLabel):
             painter.drawLine(cx, cy - 10, cx, cy + 10)
 
         # 2. 一刀切模式即時指示線與預覽遮罩
-        if main_window and main_window.mode == 'one_cut':
-            if main_window.mode_phase == 2 and main_window.crop_p1 and main_window.crop_p2 and main_window.crop_mouse_pos:
-                A, B, C = get_line_abc(main_window.crop_p1, main_window.crop_p2)
-                xm, ym = main_window.crop_mouse_pos.x(), main_window.crop_mouse_pos.y()
+        if self.state.mode == ToolMode.ONE_CUT:
+            if self.state.phase == 2 and self.state.one_cut_p1 and self.state.one_cut_p2 and self.state.one_cut_mouse_pos:
+                A, B, C = get_line_abc(self.state.one_cut_p1, self.state.one_cut_p2)
+                xm, ym = self.state.one_cut_mouse_pos.x(), self.state.one_cut_mouse_pos.y()
                 S = 1.0 if (A * xm + B * ym + C) >= 0 else -1.0
                 preview_mask = {'line': (A, B, C), 'side': S}
                 draw_mask_polygon(painter, preview_mask, alpha=178, scale=scale, margin_offset=8)
 
-            if main_window.crop_p1:
-                p1 = main_window.crop_p1
-                p2 = main_window.crop_mouse_pos if main_window.mode_phase == 1 else main_window.crop_p2
+            if self.state.one_cut_p1:
+                p1 = self.state.one_cut_p1
+                p2 = self.state.one_cut_mouse_pos if self.state.phase == 1 else self.state.one_cut_p2
 
                 if p2:
                     A, B, C = get_line_abc(p1, p2)
@@ -335,20 +324,20 @@ class ImageDisplayLabel(QLabel):
 
                     painter.save()
                     pen = QPen(QColor("red"), 3)
-                    pen.setStyle(Qt.PenStyle.DashLine if main_window.mode_phase == 1 else Qt.PenStyle.SolidLine)
+                    pen.setStyle(Qt.PenStyle.DashLine if self.state.phase == 1 else Qt.PenStyle.SolidLine)
                     painter.setPen(pen)
                     painter.drawLine(s_pt1, s_pt2)
                     painter.restore()
 
-                cx = int(round(8 + main_window.crop_p1.x() * scale))
-                cy = int(round(8 + main_window.crop_p1.y() * scale))
+                cx = int(round(8 + self.state.one_cut_p1.x() * scale))
+                cy = int(round(8 + self.state.one_cut_p1.y() * scale))
                 draw_marker(cx, cy)
 
         # 3. 方塊遮罩模式預覽（半透明白色隱含白色覆蓋效果，搭配深淺雙色虛線邊框確保白底與深底皆可辨識邊界）
-        if main_window and main_window.mode == 'rect_mask':
-            if self.rect_mask_topleft is not None and self.rect_mask_bottomright is not None:
+        if self.state.mode == ToolMode.RECT_MASK:
+            if self.state.has_rect_mask_draft:
                 rw_left, rw_top, rw_right, rw_bottom = self.get_rect_widget_coords(
-                    self.rect_mask_topleft, self.rect_mask_bottomright
+                    self.state.rect_mask_topleft, self.state.rect_mask_bottomright
                 )
                 rect_mask = QRectF(rw_left, rw_top, rw_right - rw_left, rw_bottom - rw_top)
                 painter.save()
@@ -359,10 +348,10 @@ class ImageDisplayLabel(QLabel):
                 painter.setPen(QPen(QColor("#f59e0b"), 2, Qt.PenStyle.DashLine))
                 painter.drawRect(rect_mask)
                 painter.restore()
-            elif self.rect_mask_topleft is not None:
+            elif self.state.rect_mask_topleft is not None:
                 if self._hover_img_pos is not None:
                     rw_left, rw_top, rw_right, rw_bottom = self.get_rect_widget_coords(
-                        self.rect_mask_topleft, self._hover_img_pos
+                        self.state.rect_mask_topleft, self._hover_img_pos
                     )
                     rect_preview = QRectF(rw_left, rw_top, rw_right - rw_left, rw_bottom - rw_top)
                     painter.save()
@@ -373,14 +362,14 @@ class ImageDisplayLabel(QLabel):
                     painter.setPen(QPen(QColor("#f59e0b"), 2, Qt.PenStyle.DashLine))
                     painter.drawRect(rect_preview)
                     painter.restore()
-                tx = int(round(8 + self.rect_mask_topleft.x() * scale))
-                ty = int(round(8 + self.rect_mask_topleft.y() * scale))
+                tx = int(round(8 + self.state.rect_mask_topleft.x() * scale))
+                ty = int(round(8 + self.state.rect_mask_topleft.y() * scale))
                 draw_marker(tx, ty)
 
         # 4. 一般選取框（黃框，永遠繪製在最上層）
-        if self.crop_topleft is not None and self.crop_bottomright is not None:
+        if self.state.has_crop_selection:
             w_left, w_top, w_right, w_bottom = self.get_rect_widget_coords(
-                self.crop_topleft, self.crop_bottomright
+                self.state.crop_topleft, self.state.crop_bottomright
             )
 
             pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
@@ -394,10 +383,10 @@ class ImageDisplayLabel(QLabel):
             painter.setPen(pen_yellow_box)
             painter.drawRect(QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4))
             painter.restore()
-        elif self.crop_topleft is not None:
-            if main_window and main_window.mode == 'select_box' and self._hover_img_pos is not None:
+        elif self.state.crop_topleft is not None:
+            if self.state.mode == ToolMode.SELECT_BOX and self._hover_img_pos is not None:
                 w_left, w_top, w_right, w_bottom = self.get_rect_widget_coords(
-                    self.crop_topleft, self._hover_img_pos
+                    self.state.crop_topleft, self._hover_img_pos
                 )
                 painter.save()
                 painter.setPen(QPen(QColor("black"), 4, Qt.PenStyle.DashLine))
@@ -406,8 +395,8 @@ class ImageDisplayLabel(QLabel):
                 painter.drawRect(QRectF(w_left, w_top, w_right - w_left, w_bottom - w_top))
                 painter.restore()
 
-            tx = int(round(8 + self.crop_topleft.x() * scale))
-            ty = int(round(8 + self.crop_topleft.y() * scale))
+            tx = int(round(8 + self.state.crop_topleft.x() * scale))
+            ty = int(round(8 + self.state.crop_topleft.y() * scale))
             draw_marker(tx, ty)
 
         painter.end()
@@ -474,16 +463,10 @@ class ImageDisplayLabel(QLabel):
                 v_bar.setValue(v_bar.value() - delta.y())
 
     def _normalize_box(self, target: str):
-        if target == 'crop' and self.crop_topleft and self.crop_bottomright:
-            x1, y1 = self.crop_topleft.x(), self.crop_topleft.y()
-            x2, y2 = self.crop_bottomright.x(), self.crop_bottomright.y()
-            self.crop_topleft = QPoint(min(x1, x2), min(y1, y2))
-            self.crop_bottomright = QPoint(max(x1, x2), max(y1, y2))
-        elif target == 'rect_mask' and self.rect_mask_topleft and self.rect_mask_bottomright:
-            x1, y1 = self.rect_mask_topleft.x(), self.rect_mask_topleft.y()
-            x2, y2 = self.rect_mask_bottomright.x(), self.rect_mask_bottomright.y()
-            self.rect_mask_topleft = QPoint(min(x1, x2), min(y1, y2))
-            self.rect_mask_bottomright = QPoint(max(x1, x2), max(y1, y2))
+        if target == 'crop':
+            self.state.normalize_crop_box()
+        elif target == 'rect_mask':
+            self.state.normalize_rect_mask_box()
 
     def mousePressEvent(self, event):
         main_window = self.main_window
@@ -492,7 +475,7 @@ class ImageDisplayLabel(QLabel):
             return
 
         if event.button() == Qt.MouseButton.RightButton:
-            if main_window.mode == 'normal':
+            if self.state.is_normal:
                 target, handle = self._get_adjustable_hit(event.position())
                 if target == 'crop' and handle:
                     main_window.confirm_remove_selection()
@@ -519,7 +502,7 @@ class ImageDisplayLabel(QLabel):
             self._left_press_local_pos = event.position()
             self._last_pan_global_pos = self._left_press_global_pos
             self._left_dragging_pan = False
-            if main_window.mode == 'normal':
+            if self.state.is_normal:
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
@@ -538,9 +521,9 @@ class ImageDisplayLabel(QLabel):
             ox, oy = pt.x(), pt.y()
 
             if self._resizing_target == 'crop':
-                tl, br = self.crop_topleft, self.crop_bottomright
+                tl, br = self.state.crop_topleft, self.state.crop_bottomright
             else:
-                tl, br = self.rect_mask_topleft, self.rect_mask_bottomright
+                tl, br = self.state.rect_mask_topleft, self.state.rect_mask_bottomright
 
             if tl is not None and br is not None:
                 left, top = tl.x(), tl.y()
@@ -559,11 +542,11 @@ class ImageDisplayLabel(QLabel):
                 new_tl = QPoint(left, top)
                 new_br = QPoint(right, bottom)
                 if self._resizing_target == 'crop':
-                    self.crop_topleft = new_tl
-                    self.crop_bottomright = new_br
+                    self.state.crop_topleft = new_tl
+                    self.state.crop_bottomright = new_br
                 else:
-                    self.rect_mask_topleft = new_tl
-                    self.rect_mask_bottomright = new_br
+                    self.state.rect_mask_topleft = new_tl
+                    self.state.rect_mask_bottomright = new_br
                     main_window.update_rect_mask_apply_button_pos()
 
                 self.update()
@@ -576,7 +559,7 @@ class ImageDisplayLabel(QLabel):
             if not self._left_dragging_pan:
                 dx = current_global.x() - self._left_press_global_pos.x()
                 dy = current_global.y() - self._left_press_global_pos.y()
-                threshold = 2.0 if main_window.mode == 'normal' else self.PAN_DRAG_THRESHOLD
+                threshold = 2.0 if self.state.is_normal else self.PAN_DRAG_THRESHOLD
                 if math.hypot(dx, dy) >= threshold:
                     self._left_dragging_pan = True
                     self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -596,12 +579,12 @@ class ImageDisplayLabel(QLabel):
         img_pt = self._widget_to_image_point(event.position())
         self._hover_img_pos = img_pt
 
-        if main_window.mode == 'one_cut':
-            main_window.crop_mouse_pos = img_pt
+        if self.state.mode == ToolMode.ONE_CUT:
+            self.state.one_cut_mouse_pos = img_pt
             self.update()
-        elif main_window.mode == 'select_box' and main_window.mode_phase == 1:
+        elif self.state.mode == ToolMode.SELECT_BOX and self.state.phase == 1:
             self.update()
-        elif main_window.mode == 'rect_mask' and main_window.mode_phase == 1:
+        elif self.state.mode == ToolMode.RECT_MASK and self.state.phase == 1:
             self.update()
 
         # 邊線／角落懸停偵測與游標／工具列提示更新
@@ -646,7 +629,7 @@ class ImageDisplayLabel(QLabel):
 
                 if not was_pan and main_window and self.original_pixmap and not self.original_pixmap.isNull():
                     # 位移 < 6px：視為原地點擊，執行當前作業模式的點擊動作
-                    if main_window.mode != 'normal':
+                    if not self.state.is_normal:
                         click_pt = self._widget_to_image_point(press_local)
                         main_window.handle_tool_left_click(click_pt)
 
