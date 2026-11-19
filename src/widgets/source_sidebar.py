@@ -19,8 +19,7 @@ class SourceSidebar(QWidget):
         super().__init__(parent)
         self.setObjectName("sourceSidebarArea")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setMinimumWidth(240)
-        self.setMaximumWidth(360)
+        self.setMinimumWidth(180)
 
         self.source_folder = source_folder
         self.file_paths: list[str] = []
@@ -40,10 +39,12 @@ class SourceSidebar(QWidget):
         toolbar = QFrame()
         toolbar.setObjectName("ToolbarFrame")
         toolbar_layout = QHBoxLayout(toolbar)
-        toolbar_layout.setContentsMargins(16, 8, 16, 8)
-        toolbar_layout.setSpacing(12)
+        toolbar_layout.setContentsMargins(10, 8, 10, 8)
+        toolbar_layout.setSpacing(6)
 
-        self.btn_source = QPushButton("📁 來源資料夾...")
+        self.btn_source = QPushButton("📁 來源...")
+        self.btn_source.setObjectName("SidebarActionButton")
+        self.btn_source.setToolTip(self.source_folder or "選擇來源資料夾")
         self.btn_source.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_source.clicked.connect(self._on_choose_folder_clicked)
         toolbar_layout.addWidget(self.btn_source)

@@ -14,7 +14,7 @@ from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG, normalize_
 from src.dialogs import CropConfirmDialog, RemoveSelectionConfirmDialog, ClearAllCropsConfirmDialog
 from src.widgets import (
     ImageDisplayLabel, ImageScrollArea, ExportSidebar, SourceSidebar,
-    RadialMenuWidget, OperationHintWidget
+    RadialMenuWidget, OperationHintWidget, SidebarToggleButton
 )
 
 
@@ -23,7 +23,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Image Cutter - 影像檢視器")
-        self.setMinimumSize(840, 480)
+        self.setMinimumSize(720, 480)
 
         # Load settings
         self.settings = SettingsManager.load_settings()
@@ -42,6 +42,11 @@ class MainWindow(QMainWindow):
         self.current_source_index = -1
         self.export_folder = self.settings["export_folder"]
         self.selected_file_path = None     # Currently active displayed source image path
+
+        # 記住左右側邊欄展開時的寬度，收合再展開時還原
+        init_sizes = self.settings["splitter_sizes"]
+        self._last_left_sidebar_width = max(180, init_sizes[0]) if len(init_sizes) >= 1 else 220
+        self._last_right_sidebar_width = max(180, init_sizes[2]) if len(init_sizes) >= 3 else 220
 
         # 集中管理的畫布編輯狀態（工具模式、選取框、遮罩草稿與已套用遮罩）
         self.state = EditorState()
@@ -78,7 +83,7 @@ class MainWindow(QMainWindow):
         # ------------------ CENTER IMAGE AREA ------------------
         center_widget = QWidget()
         center_widget.setObjectName("centerArea")
-        center_widget.setMinimumWidth(360)
+        center_widget.setMinimumWidth(340)
         center_layout = QVBoxLayout(center_widget)
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.setSpacing(0)
@@ -87,8 +92,13 @@ class MainWindow(QMainWindow):
         center_toolbar = QFrame()
         center_toolbar.setObjectName("ToolbarFrame")
         center_toolbar_layout = QHBoxLayout(center_toolbar)
-        center_toolbar_layout.setContentsMargins(16, 8, 16, 8)
-        center_toolbar_layout.setSpacing(12)
+        center_toolbar_layout.setContentsMargins(10, 8, 10, 8)
+        center_toolbar_layout.setSpacing(10)
+
+        # 左側邊欄開關按鈕
+        self.btn_toggle_source_sidebar = SidebarToggleButton(side="left")
+        self.btn_toggle_source_sidebar.toggled.connect(self.toggle_source_sidebar)
+        center_toolbar_layout.addWidget(self.btn_toggle_source_sidebar)
 
         # 動態操作提示區（滑鼠圖示＋模式狀態）
         self.op_hint = OperationHintWidget()
@@ -108,6 +118,11 @@ class MainWindow(QMainWindow):
         self.btn_crop_export.clicked.connect(self.on_crop_export_clicked)
         self.btn_crop_export.hide()
         center_toolbar_layout.addWidget(self.btn_crop_export)
+
+        # 右側邊欄開關按鈕
+        self.btn_toggle_export_sidebar = SidebarToggleButton(side="right")
+        self.btn_toggle_export_sidebar.toggled.connect(self.toggle_export_sidebar)
+        center_toolbar_layout.addWidget(self.btn_toggle_export_sidebar)
 
         center_layout.addWidget(center_toolbar, 0)
 
@@ -154,8 +169,71 @@ class MainWindow(QMainWindow):
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.setStretchFactor(2, 0)
 
-        # Set splitter sizes from settings
+        # 套用側邊欄最大寬度限制（視窗 1/4，且不小於 180）與初始尺寸
+        self.update_sidebar_max_widths()
         self.main_splitter.setSizes(self.settings["splitter_sizes"])
+
+        # 套用上次記憶的左右側邊欄開關狀態
+        show_source = bool(self.settings.get("show_source_sidebar", True))
+        show_export = bool(self.settings.get("show_export_sidebar", True))
+        self.btn_toggle_source_sidebar.blockSignals(True)
+        self.btn_toggle_source_sidebar.setChecked(show_source)
+        self.btn_toggle_source_sidebar.blockSignals(False)
+        self.source_sidebar.setVisible(show_source)
+
+        self.btn_toggle_export_sidebar.blockSignals(True)
+        self.btn_toggle_export_sidebar.setChecked(show_export)
+        self.btn_toggle_export_sidebar.blockSignals(False)
+        self.export_sidebar.setVisible(show_export)
+        self._update_sidebar_toggle_tooltips()
+
+    def _update_sidebar_toggle_tooltips(self):
+        self.btn_toggle_source_sidebar.setToolTip(
+            "隱藏左側來源欄" if self.source_sidebar.isVisible() else "顯示左側來源欄"
+        )
+        self.btn_toggle_export_sidebar.setToolTip(
+            "隱藏右側輸出欄" if self.export_sidebar.isVisible() else "顯示右側輸出欄"
+        )
+
+    def update_sidebar_max_widths(self):
+        """動態更新左右側邊欄最大寬度為視窗寬度的 1/4（且不小於最小寬度 180）。"""
+        max_w = max(180, self.width() // 4)
+        self.source_sidebar.setMaximumWidth(max_w)
+        self.export_sidebar.setMaximumWidth(max_w)
+
+    def toggle_source_sidebar(self, visible: bool):
+        if not visible:
+            if self.source_sidebar.isVisible() and self.source_sidebar.width() >= 180:
+                self._last_left_sidebar_width = self.source_sidebar.width()
+            self.source_sidebar.setVisible(False)
+        else:
+            self.update_sidebar_max_widths()
+            self.source_sidebar.setVisible(True)
+            max_w = max(180, self.width() // 4)
+            target_w = min(max_w, max(180, self._last_left_sidebar_width))
+            sizes = self.main_splitter.sizes()
+            if len(sizes) == 3:
+                right_w = sizes[2] if self.export_sidebar.isVisible() else 0
+                center_w = max(340, sum(sizes) - target_w - right_w)
+                self.main_splitter.setSizes([target_w, center_w, right_w])
+        self._update_sidebar_toggle_tooltips()
+
+    def toggle_export_sidebar(self, visible: bool):
+        if not visible:
+            if self.export_sidebar.isVisible() and self.export_sidebar.width() >= 180:
+                self._last_right_sidebar_width = self.export_sidebar.width()
+            self.export_sidebar.setVisible(False)
+        else:
+            self.update_sidebar_max_widths()
+            self.export_sidebar.setVisible(True)
+            max_w = max(180, self.width() // 4)
+            target_w = min(max_w, max(180, self._last_right_sidebar_width))
+            sizes = self.main_splitter.sizes()
+            if len(sizes) == 3:
+                left_w = sizes[0] if self.source_sidebar.isVisible() else 0
+                center_w = max(340, sum(sizes) - left_w - target_w)
+                self.main_splitter.setSizes([left_w, center_w, target_w])
+        self._update_sidebar_toggle_tooltips()
 
     def setup_stylesheet(self):
         qss_path = os.path.join(ASSETS_DIR, "style.qss")
@@ -468,6 +546,7 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.update_sidebar_max_widths()
         if not self.isMaximized():
             self.last_width = self.width()
             self.last_height = self.height()
@@ -488,13 +567,24 @@ class MainWindow(QMainWindow):
         x = self.last_x if is_maximized else self.x()
         y = self.last_y if is_maximized else self.y()
 
+        current_sizes = self.main_splitter.sizes()
+        if len(current_sizes) == 3:
+            left_w = current_sizes[0] if self.source_sidebar.isVisible() and current_sizes[0] >= 180 else self._last_left_sidebar_width
+            right_w = current_sizes[2] if self.export_sidebar.isVisible() and current_sizes[2] >= 180 else self._last_right_sidebar_width
+            center_w = max(340, current_sizes[1])
+            saved_sizes = [left_w, center_w, right_w]
+        else:
+            saved_sizes = current_sizes
+
         settings = {
             "width": width,
             "height": height,
             "x": x,
             "y": y,
             "is_maximized": is_maximized,
-            "splitter_sizes": self.main_splitter.sizes(),
+            "splitter_sizes": saved_sizes,
+            "show_source_sidebar": self.source_sidebar.isVisible(),
+            "show_export_sidebar": self.export_sidebar.isVisible(),
             "source_folder": self.source_folder,
             "export_folder": self.export_folder
         }

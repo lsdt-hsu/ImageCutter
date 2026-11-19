@@ -5,3 +5,4 @@ from .radial_menu import RadialMenuWidget
 from .toolbar_hint import OperationHintWidget
 from .export_sidebar import ExportSidebar
 from .source_sidebar import SourceSidebar
+from .sidebar_toggle import SidebarToggleButton

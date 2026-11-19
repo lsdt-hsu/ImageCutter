@@ -18,8 +18,7 @@ class ExportSidebar(QWidget):
         super().__init__(parent)
         self.setObjectName("sidebarArea")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setMinimumWidth(240)
-        self.setMaximumWidth(360)
+        self.setMinimumWidth(180)
 
         self.export_folder = export_folder
         self.selected_path = None
@@ -37,10 +36,12 @@ class ExportSidebar(QWidget):
         toolbar = QFrame()
         toolbar.setObjectName("ToolbarFrame")
         toolbar_layout = QHBoxLayout(toolbar)
-        toolbar_layout.setContentsMargins(16, 8, 16, 8)
-        toolbar_layout.setSpacing(12)
+        toolbar_layout.setContentsMargins(10, 8, 10, 8)
+        toolbar_layout.setSpacing(6)
 
-        self.btn_export = QPushButton("📤 輸出資料夾...")
+        self.btn_export = QPushButton("📤 輸出...")
+        self.btn_export.setObjectName("SidebarActionButton")
+        self.btn_export.setToolTip(self.export_folder or "選擇輸出資料夾")
         self.btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_export.clicked.connect(self._on_choose_folder_clicked)
         toolbar_layout.addWidget(self.btn_export)
@@ -93,6 +94,7 @@ class ExportSidebar(QWidget):
 
     def load_folder(self, folder_path: str):
         self.export_folder = folder_path
+        self.btn_export.setToolTip(folder_path or "選擇輸出資料夾")
         self.stop_loader()
         self.clear()
 

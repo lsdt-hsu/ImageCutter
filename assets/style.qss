@@ -94,6 +94,32 @@ QPushButton:pressed {
     border-color: #4f46e5;
 }
 
+QPushButton#SidebarActionButton {
+    padding: 6px 10px;
+}
+
+QPushButton#SidebarToggleButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0px;
+}
+QPushButton#SidebarToggleButton:hover {
+    background-color: #334155;
+    border-color: #475569;
+}
+QPushButton#SidebarToggleButton:checked {
+    background-color: rgba(99, 102, 241, 0.22);
+    border-color: rgba(99, 102, 241, 0.45);
+}
+QPushButton#SidebarToggleButton:checked:hover {
+    background-color: rgba(99, 102, 241, 0.35);
+    border-color: #6366f1;
+}
+QPushButton#SidebarToggleButton:pressed {
+    background-color: #475569;
+}
+
 QPushButton#btn_crop_export {
     background-color: #10b981;
     color: #ffffff;
