@@ -1,14 +1,29 @@
 import math
 import weakref
-from PyQt6.QtWidgets import QLabel, QScrollArea, QSizePolicy
-from PyQt6.QtGui import QPixmap, QPen, QColor, QPainter, QPolygonF
-from PyQt6.QtCore import Qt, QSize, QRectF, QPointF
+from PyQt6.QtWidgets import QLabel, QScrollArea
+from PyQt6.QtGui import QPixmap, QPen, QColor, QPainter, QPolygonF, QCursor
+from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QPoint
 
 from src.utils import get_line_abc, get_line_intersections
 
 
+HANDLE_CURSORS = {
+    'tl': Qt.CursorShape.SizeFDiagCursor,
+    'br': Qt.CursorShape.SizeFDiagCursor,
+    'tr': Qt.CursorShape.SizeBDiagCursor,
+    'bl': Qt.CursorShape.SizeBDiagCursor,
+    'left': Qt.CursorShape.SizeHorCursor,
+    'right': Qt.CursorShape.SizeHorCursor,
+    'top': Qt.CursorShape.SizeVerCursor,
+    'bottom': Qt.CursorShape.SizeVerCursor,
+}
+
+
 # Custom widget to hold and resize the main image dynamically
 class ImageDisplayLabel(QLabel):
+    PAN_DRAG_THRESHOLD = 6.0   # 左鍵位移 >= 6px 視為拖曳平移，< 6px 視為原地點擊
+    EDGE_HIT_TOLERANCE = 8.0   # 邊線／角落抓取感應寬度（螢幕像素）
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(100, 100)
@@ -18,12 +33,28 @@ class ImageDisplayLabel(QLabel):
         self.setText("請點擊「來源...」以載入影像")
         self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.drag_start_pos = None
-        # 修正 Memory Leak（問題二）：使用 weakref 儲存 main_window 參考，
-        # 避免 ImageDisplayLabel ↔ MainWindow 形成強循環參考（Strong Reference Cycle）。
-        # 強循環參考會導致兩個物件都無法被 Python 引用計數 GC 即時回收，
-        # 需等 cyclic GC 介入，期間所有大型 QPixmap buffer 全部被鎖住。
+
+        # 使用 weakref 儲存 main_window 參考，避免強循環參考造成 Memory Leak
         self._main_window_ref = None
+
+        # 一般選取框（黃框）與方塊遮罩選取框獨立儲存
+        self.crop_topleft = None
+        self.crop_bottomright = None
+        self.rect_mask_topleft = None
+        self.rect_mask_bottomright = None
+
+        # 滑鼠互動狀態
+        self._hover_img_pos = None
+        self._left_press_global_pos = None
+        self._left_press_local_pos = None
+        self._last_pan_global_pos = None
+        self._left_dragging_pan = False
+        self._resizing_handle = None
+        self._resizing_target = None  # 'crop' or 'rect_mask'
+        self._is_hovering_yellow_edge = False
+
+        self.setContentsMargins(8, 8, 8, 8)
+        self.setMouseTracking(True)
 
     # --- main_window weakref property ---
     @property
@@ -41,35 +72,27 @@ class ImageDisplayLabel(QLabel):
         else:
             self._main_window_ref = weakref.ref(value)
 
-        # 這裡的設計是為了將一般模式下的選取區域與方塊遮罩模式下的選取區域解耦。
-        # 兩者共用設定頂點的操作按鈕，但是內部使用不同的變數來儲存狀態。
-        # 一般模式選取框：使用 crop_topleft 和 crop_bottomright 儲存。
-        # 方塊遮罩模式：使用 rect_mask_topleft 和 rect_mask_bottomright 儲存。
-        self.crop_topleft = None
-        self.crop_bottomright = None
-        self.rect_mask_topleft = None
-        self.rect_mask_bottomright = None
-
-        self.setContentsMargins(8, 8, 8, 8)
-        self.setMouseTracking(True)
-
     def set_pixmap(self, pixmap):
-        # 修正 Memory Leak（問題一）：明確釋放舊的 QPixmap，不依賴 Python GC 延遲回收。
-        # 高頻切換影像時，若直接覆蓋 original_pixmap，舊的大型 QPixmap buffer 在循環參考情境下
-        # 可能需等 cyclic GC 才能釋放，造成多份高解析度 buffer 同時存活於記憶體中。
         if self.original_pixmap is not None:
             _old = self.original_pixmap
             self.original_pixmap = None
             del _old  # 強制觸發 C++ 端 pixel buffer 釋放
         self.original_pixmap = pixmap
-        # 切換影像時，清除所有選取狀態與方塊遮罩選取狀態
+
+        # 切換影像時，清除所有選取與互動狀態
         self.crop_topleft = None
         self.crop_bottomright = None
         self.rect_mask_topleft = None
         self.rect_mask_bottomright = None
-        main_window = getattr(self, 'main_window', None)
+        self._hover_img_pos = None
+        self._reset_pointer_state()
+
+        main_window = self.main_window
         if main_window:
+            main_window.set_hovering_yellow_edge(False)
             main_window.update_crop_export_button_visibility()
+            main_window.update_rect_mask_apply_button_pos()
+
         if pixmap is None or pixmap.isNull():
             self.setText("請點擊「來源...」以載入影像")
             self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
@@ -81,6 +104,15 @@ class ImageDisplayLabel(QLabel):
             self.reset_zoom()
             self.update_image()
 
+    def _reset_pointer_state(self):
+        self._left_press_global_pos = None
+        self._left_press_local_pos = None
+        self._last_pan_global_pos = None
+        self._left_dragging_pan = False
+        self._resizing_handle = None
+        self._resizing_target = None
+        self._is_hovering_yellow_edge = False
+
     def reset_zoom(self):
         if self.original_pixmap and not self.original_pixmap.isNull():
             viewport = self.parent()
@@ -91,16 +123,108 @@ class ImageDisplayLabel(QLabel):
                 I_h = self.original_pixmap.height()
                 if L_w > 0 and L_h > 0 and I_w > 0 and I_h > 0:
                     R_min = min(L_w / I_w, L_h / I_h)
-                    if R_min < 1.0:
-                        self.zoom_progress = 0.0  # Default to fit size (minimum)
-                    else:
-                        self.zoom_progress = 1.0  # Default to fit size (maximum)
+                    self.zoom_progress = 0.0 if R_min < 1.0 else 1.0
                 else:
                     self.zoom_progress = 0.0
             else:
                 self.zoom_progress = 0.0
         else:
             self.zoom_progress = 0.0
+
+    def get_current_scale(self) -> float:
+        if not self.original_pixmap or self.original_pixmap.isNull() or self.original_pixmap.width() <= 0:
+            return 1.0
+        return (self.width() - 16) / self.original_pixmap.width()
+
+    def _widget_to_image_point(self, pos: QPointF) -> QPoint:
+        scale = self.get_current_scale()
+        img_x = pos.x() - 8.0
+        img_y = pos.y() - 8.0
+        orig_x = int(round(img_x / scale))
+        orig_y = int(round(img_y / scale))
+        orig_x = max(0, min(orig_x, self.original_pixmap.width() - 1))
+        orig_y = max(0, min(orig_y, self.original_pixmap.height() - 1))
+        return QPoint(orig_x, orig_y)
+
+    def get_rect_widget_coords(self, p1: QPoint, p2: QPoint):
+        """將原始影像兩角座標轉換為 Widget 座標 (left, top, right, bottom)。"""
+        scale = self.get_current_scale()
+        left = min(p1.x(), p2.x())
+        right = max(p1.x(), p2.x())
+        top = min(p1.y(), p2.y())
+        bottom = max(p1.y(), p2.y())
+        return (
+            8.0 + left * scale,
+            8.0 + top * scale,
+            8.0 + right * scale,
+            8.0 + bottom * scale,
+        )
+
+    def _hit_test_box(self, pos: QPointF, p1: QPoint, p2: QPoint):
+        """檢測滑鼠是否落在矩形的 4 個角落或 4 條邊線上（感應寬度 ±EDGE_HIT_TOLERANCE）。"""
+        if p1 is None or p2 is None or not self.original_pixmap or self.original_pixmap.isNull():
+            return None
+
+        w_left, w_top, w_right, w_bottom = self.get_rect_widget_coords(p1, p2)
+        x, y = pos.x(), pos.y()
+        tol = self.EDGE_HIT_TOLERANCE
+
+        # 先測四個角落
+        if abs(x - w_left) <= tol and abs(y - w_top) <= tol:
+            return 'tl'
+        if abs(x - w_right) <= tol and abs(y - w_top) <= tol:
+            return 'tr'
+        if abs(x - w_left) <= tol and abs(y - w_bottom) <= tol:
+            return 'bl'
+        if abs(x - w_right) <= tol and abs(y - w_bottom) <= tol:
+            return 'br'
+
+        # 再測四條邊線
+        if abs(x - w_left) <= tol and (w_top - tol) <= y <= (w_bottom + tol):
+            return 'left'
+        if abs(x - w_right) <= tol and (w_top - tol) <= y <= (w_bottom + tol):
+            return 'right'
+        if abs(y - w_top) <= tol and (w_left - tol) <= x <= (w_right + tol):
+            return 'top'
+        if abs(y - w_bottom) <= tol and (w_left - tol) <= x <= (w_right + tol):
+            return 'bottom'
+
+        return None
+
+    def _get_adjustable_hit(self, pos: QPointF):
+        """
+        依當前模式判斷滑鼠是否落在可微調的矩形邊線／角落上。
+        回傳 (target, handle)，其中 target 為 'crop' 或 'rect_mask'，無命中回傳 (None, None)。
+        """
+        main_window = self.main_window
+        if not main_window or not self.original_pixmap or self.original_pixmap.isNull():
+            return None, None
+
+        if main_window.mode == 'normal':
+            if self.crop_topleft is not None and self.crop_bottomright is not None:
+                handle = self._hit_test_box(pos, self.crop_topleft, self.crop_bottomright)
+                if handle:
+                    return 'crop', handle
+        elif main_window.mode == 'rect_mask' and main_window.mode_phase == 2:
+            if self.rect_mask_topleft is not None and self.rect_mask_bottomright is not None:
+                handle = self._hit_test_box(pos, self.rect_mask_topleft, self.rect_mask_bottomright)
+                if handle:
+                    return 'rect_mask', handle
+
+        return None, None
+
+    def restore_default_cursor(self):
+        main_window = self.main_window
+        if not main_window:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            return
+
+        if main_window.mode == 'normal':
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        elif main_window.mode == 'rect_mask' and main_window.mode_phase == 2:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self.setCursor(main_window.get_crosshair_cursor())
 
     def update_image(self):
         if self.original_pixmap and not self.original_pixmap.isNull():
@@ -126,7 +250,6 @@ class ImageDisplayLabel(QLabel):
                 target_w = max(1, int(I_w * scale))
                 target_h = max(1, int(I_h * scale))
 
-                # Expand fixed size by 16px (contents margin 8px on all sides)
                 self.setFixedSize(target_w + 16, target_h + 16)
 
                 scaled = self.original_pixmap.scaled(
@@ -139,57 +262,55 @@ class ImageDisplayLabel(QLabel):
             else:
                 super().setPixmap(self.original_pixmap)
 
+            main_window = self.main_window
+            if main_window:
+                main_window.update_rect_mask_apply_button_pos()
+
     def paintEvent(self, event):
-        # Call the base paint event first to draw the image
         super().paintEvent(event)
 
-        # If no image or markers, do nothing
         if not self.original_pixmap or self.original_pixmap.isNull():
             return
 
-        scale = (self.width() - 16) / self.original_pixmap.width()
+        scale = self.get_current_scale()
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # 設定視口裁剪，只在圖片範圍內繪製遮罩與標記
         img_w = self.original_pixmap.width() * scale
         img_h = self.original_pixmap.height() * scale
         painter.setClipRect(QRectF(8, 8, img_w, img_h))
 
+        main_window = self.main_window
+
         # 1. 繪製已套用的遮罩 (不透明白 alpha = 255)
-        main_window = getattr(self, 'main_window', None)
         if main_window and hasattr(main_window, 'applied_masks'):
             for mask in main_window.applied_masks:
                 self.draw_mask_polygon(painter, mask, alpha=255, scale=scale, margin_offset=8)
 
         def draw_marker(cx, cy):
-            # Black outline cross (width 4px)
             pen_black = QPen(QColor("black"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
             painter.setPen(pen_black)
             painter.drawLine(cx - 10, cy, cx + 10, cy)
             painter.drawLine(cx, cy - 10, cx, cy + 10)
 
-            # Yellow cross (width 2px)
             pen_yellow = QPen(QColor("yellow"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
             painter.setPen(pen_yellow)
             painter.drawLine(cx - 10, cy, cx + 10, cy)
             painter.drawLine(cx, cy - 10, cx, cy + 10)
 
-        # 2. 繪製裁切/遮罩模式的即時指示線與預覽遮罩
-        if main_window and main_window.crop_mode_active:
-            # 繪製 Phase 2 預覽遮罩 (70% alpha)
-            if main_window.crop_phase == 2 and main_window.crop_p1 and main_window.crop_p2 and main_window.crop_mouse_pos:
+        # 2. 一刀切模式即時指示線與預覽遮罩
+        if main_window and main_window.mode == 'one_cut':
+            if main_window.mode_phase == 2 and main_window.crop_p1 and main_window.crop_p2 and main_window.crop_mouse_pos:
                 A, B, C = get_line_abc(main_window.crop_p1, main_window.crop_p2)
                 xm, ym = main_window.crop_mouse_pos.x(), main_window.crop_mouse_pos.y()
                 S = 1.0 if (A * xm + B * ym + C) >= 0 else -1.0
                 preview_mask = {'line': (A, B, C), 'side': S}
                 self.draw_mask_polygon(painter, preview_mask, alpha=178, scale=scale, margin_offset=8)
 
-            # 繪製紅色指示線 (虛線/實線)
             if main_window.crop_p1:
                 p1 = main_window.crop_p1
-                p2 = main_window.crop_mouse_pos if main_window.crop_phase == 1 else main_window.crop_p2
+                p2 = main_window.crop_mouse_pos if main_window.mode_phase == 1 else main_window.crop_p2
 
                 if p2:
                     A, B, C = get_line_abc(p1, p2)
@@ -203,12 +324,8 @@ class ImageDisplayLabel(QLabel):
                     else:
                         dx = -B
                         dy = A
-                        length = math.sqrt(dx*dx + dy*dy)
-                        if length > 0:
-                            ux = dx / length
-                            uy = dy / length
-                        else:
-                            ux, uy = 1.0, 0.0
+                        length = math.sqrt(dx * dx + dy * dy)
+                        ux, uy = (dx / length, dy / length) if length > 0 else (1.0, 0.0)
                         pt1 = QPointF(p1.x() - 100000 * ux, p1.y() - 100000 * uy)
                         pt2 = QPointF(p1.x() + 100000 * ux, p1.y() + 100000 * uy)
 
@@ -217,94 +334,80 @@ class ImageDisplayLabel(QLabel):
 
                     painter.save()
                     pen = QPen(QColor("red"), 3)
-                    if main_window.crop_phase == 1:
-                        pen.setStyle(Qt.PenStyle.DashLine)
-                    else:
-                        pen.setStyle(Qt.PenStyle.SolidLine)
+                    pen.setStyle(Qt.PenStyle.DashLine if main_window.mode_phase == 1 else Qt.PenStyle.SolidLine)
                     painter.setPen(pen)
                     painter.drawLine(s_pt1, s_pt2)
                     painter.restore()
 
-            # 繪製黃色十字起點
-            if main_window.crop_p1:
                 cx = int(round(8 + main_window.crop_p1.x() * scale))
                 cy = int(round(8 + main_window.crop_p1.y() * scale))
                 draw_marker(cx, cy)
 
-        # 3. 繪製方塊遮罩預覽 (僅在方塊遮罩模式啟用，且 `rect_mask_topleft` 與 `rect_mask_bottomright` 皆不為 None 時繪製半透明白色遮罩)
-        if main_window and getattr(main_window, 'rect_mask_mode_active', False):
+        # 3. 方塊遮罩模式預覽（半透明白色隱含白色覆蓋效果，搭配深淺雙色虛線邊框確保白底與深底皆可辨識邊界）
+        if main_window and main_window.mode == 'rect_mask':
             if self.rect_mask_topleft is not None and self.rect_mask_bottomright is not None:
-                rx1, ry1 = self.rect_mask_topleft.x(), self.rect_mask_topleft.y()
-                rx2, ry2 = self.rect_mask_bottomright.x(), self.rect_mask_bottomright.y()
-
-                r_left = min(rx1, rx2)
-                r_right = max(rx1, rx2)
-                r_top = min(ry1, ry2)
-                r_bottom = max(ry1, ry2)
-
-                rw_left = 8 + r_left * scale
-                rw_right = 8 + r_right * scale
-                rw_top = 8 + r_top * scale
-                rw_bottom = 8 + r_bottom * scale
-
+                rw_left, rw_top, rw_right, rw_bottom = self.get_rect_widget_coords(
+                    self.rect_mask_topleft, self.rect_mask_bottomright
+                )
                 rect_mask = QRectF(rw_left, rw_top, rw_right - rw_left, rw_bottom - rw_top)
                 painter.save()
                 painter.setBrush(QColor(255, 255, 255, 178))
-                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setPen(QPen(QColor("#0f172a"), 4, Qt.PenStyle.DashLine))
+                painter.drawRect(rect_mask)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor("#f59e0b"), 2, Qt.PenStyle.DashLine))
                 painter.drawRect(rect_mask)
                 painter.restore()
-            else:
-                if self.rect_mask_topleft is not None:
-                    tx = int(round(8 + self.rect_mask_topleft.x() * scale))
-                    ty = int(round(8 + self.rect_mask_topleft.y() * scale))
-                    draw_marker(tx, ty)
+            elif self.rect_mask_topleft is not None:
+                if self._hover_img_pos is not None:
+                    rw_left, rw_top, rw_right, rw_bottom = self.get_rect_widget_coords(
+                        self.rect_mask_topleft, self._hover_img_pos
+                    )
+                    rect_preview = QRectF(rw_left, rw_top, rw_right - rw_left, rw_bottom - rw_top)
+                    painter.save()
+                    painter.setBrush(QColor(255, 255, 255, 110))
+                    painter.setPen(QPen(QColor("#0f172a"), 4, Qt.PenStyle.DashLine))
+                    painter.drawRect(rect_preview)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(QPen(QColor("#f59e0b"), 2, Qt.PenStyle.DashLine))
+                    painter.drawRect(rect_preview)
+                    painter.restore()
+                tx = int(round(8 + self.rect_mask_topleft.x() * scale))
+                ty = int(round(8 + self.rect_mask_topleft.y() * scale))
+                draw_marker(tx, ty)
 
-                if self.rect_mask_bottomright is not None:
-                    bx = int(round(8 + self.rect_mask_bottomright.x() * scale))
-                    by = int(round(8 + self.rect_mask_bottomright.y() * scale))
-                    draw_marker(bx, by)
-
-        # 4. 繪製預設的一般選取框或標記 (無論是否處於遮罩模式皆顯示，且保持在最上層)
-        # 此處繪製於方塊遮罩預覽之後，以落實「在方塊遮罩模式下，一般選取區必須正常顯示，而且在最上層」之需求。
+        # 4. 一般選取框（黃框，永遠繪製在最上層）
         if self.crop_topleft is not None and self.crop_bottomright is not None:
-            x1, y1 = self.crop_topleft.x(), self.crop_topleft.y()
-            x2, y2 = self.crop_bottomright.x(), self.crop_bottomright.y()
+            w_left, w_top, w_right, w_bottom = self.get_rect_widget_coords(
+                self.crop_topleft, self.crop_bottomright
+            )
 
-            left = min(x1, x2)
-            right = max(x1, x2)
-            top = min(y1, y2)
-            bottom = max(y1, y2)
-
-            w_left = 8 + left * scale
-            w_right = 8 + right * scale
-            w_top = 8 + top * scale
-            w_bottom = 8 + bottom * scale
-
-            # Draw black outline box (width 5px)
             pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
             painter.save()
             painter.setPen(pen_black_box)
-            rect_black = QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12)
-            painter.drawRect(rect_black)
+            painter.drawRect(QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12))
             painter.restore()
 
-            # Draw yellow box (width 3px)
             pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
             painter.save()
             painter.setPen(pen_yellow_box)
-            rect_yellow = QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4)
-            painter.drawRect(rect_yellow)
+            painter.drawRect(QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4))
             painter.restore()
-        else:
-            if self.crop_topleft is not None:
-                tx = int(round(8 + self.crop_topleft.x() * scale))
-                ty = int(round(8 + self.crop_topleft.y() * scale))
-                draw_marker(tx, ty)
+        elif self.crop_topleft is not None:
+            if main_window and main_window.mode == 'select_box' and self._hover_img_pos is not None:
+                w_left, w_top, w_right, w_bottom = self.get_rect_widget_coords(
+                    self.crop_topleft, self._hover_img_pos
+                )
+                painter.save()
+                painter.setPen(QPen(QColor("black"), 4, Qt.PenStyle.DashLine))
+                painter.drawRect(QRectF(w_left, w_top, w_right - w_left, w_bottom - w_top))
+                painter.setPen(QPen(QColor("yellow"), 2, Qt.PenStyle.DashLine))
+                painter.drawRect(QRectF(w_left, w_top, w_right - w_left, w_bottom - w_top))
+                painter.restore()
 
-            if self.crop_bottomright is not None:
-                bx = int(round(8 + self.crop_bottomright.x() * scale))
-                by = int(round(8 + self.crop_bottomright.y() * scale))
-                draw_marker(bx, by)
+            tx = int(round(8 + self.crop_topleft.x() * scale))
+            ty = int(round(8 + self.crop_topleft.y() * scale))
+            draw_marker(tx, ty)
 
         painter.end()
 
@@ -325,7 +428,7 @@ class ImageDisplayLabel(QLabel):
         A, B, C = mask['line']
         S = mask['side']
 
-        length = math.sqrt(A*A + B*B)
+        length = math.sqrt(A * A + B * B)
         if length == 0:
             return
 
@@ -367,7 +470,6 @@ class ImageDisplayLabel(QLabel):
 
     def wheelEvent(self, event):
         if self.original_pixmap and not self.original_pixmap.isNull():
-            # 1. 取得 QScrollArea 視口與滾動條資訊
             viewport = self.parent()
             scroll_area = None
             if viewport:
@@ -375,16 +477,12 @@ class ImageDisplayLabel(QLabel):
                 if isinstance(parent_area, QScrollArea):
                     scroll_area = parent_area
 
-            # 2. 若存在滾動區域，計算縮放前的滑鼠相對座標
             if scroll_area:
-                from PyQt6.QtGui import QCursor
                 global_pos = QCursor.pos()
                 pos_in_viewport = scroll_area.viewport().mapFromGlobal(global_pos)
                 x_viewport = pos_in_viewport.x()
                 y_viewport = pos_in_viewport.y()
 
-                # 精確地將視口相對座標轉換為 Widget 本地座標。
-                # mapFromGlobal 能自動完美處理置中對齊（圖片小於視區）或滾動對齊（圖片大於視區）時的複合偏移量。
                 pos_global = scroll_area.viewport().mapToGlobal(pos_in_viewport)
                 pos_in_widget = self.mapFromGlobal(pos_global)
                 x_widget_before = pos_in_widget.x()
@@ -393,213 +491,253 @@ class ImageDisplayLabel(QLabel):
                 w_before = self.width()
                 h_before = self.height()
 
-            # 3. 執行縮放 progress 計算與圖片重繪
             delta = event.angleDelta().y()
             if delta > 0:
-                self.zoom_progress = min(1.0, self.zoom_progress + 0.05)  # 5% 步長
+                self.zoom_progress = min(1.0, self.zoom_progress + 0.05)
             elif delta < 0:
                 self.zoom_progress = max(0.0, self.zoom_progress - 0.05)
             self.update_image()
 
-            # 4. 根據縮放後的比例調整滾動條數值，在滿足顯示原則的前提下儘量對齊滑鼠游標
             if scroll_area and w_before > 0 and h_before > 0:
                 w_after = self.width()
                 h_after = self.height()
 
-                # 按比例縮放滑鼠在 Widget 上對應的特徵點座標
                 x_widget_after = x_widget_before * (w_after / w_before)
                 y_widget_after = y_widget_before * (h_after / h_before)
 
                 h_bar = scroll_area.horizontalScrollBar()
                 v_bar = scroll_area.verticalScrollBar()
 
-                # 計算新的滾動條數值以對齊視口滑鼠位置
-                new_h_val = int(round(x_widget_after - x_viewport))
-                new_v_val = int(round(y_widget_after - y_viewport))
+                h_bar.setValue(int(round(x_widget_after - x_viewport)))
+                v_bar.setValue(int(round(y_widget_after - y_viewport)))
 
-                # 寫入滾動條數值。
-                # Qt 的 QScrollBar 會自動將數值限制在合法範圍 [0, maximum()] 之間：
-                # - 當大於影像區時，最大值能有效防止右緣/下緣內縮，0 能防止左緣/上緣內縮 (原則 1)
-                # - 當小於影像區時，maximum() 為 0，寫入後強制為 0，且 QScrollArea 會依據 Alignment 置中 (原則 2)
-                h_bar.setValue(new_h_val)
-                v_bar.setValue(new_v_val)
+            main_window = self.main_window
+            if main_window:
+                main_window.update_rect_mask_apply_button_pos()
 
             event.accept()
         else:
             super().wheelEvent(event)
 
+    def _pan_by(self, delta: QPoint):
+        viewport = self.parent()
+        if viewport:
+            scroll_area = viewport.parent()
+            if isinstance(scroll_area, QScrollArea):
+                h_bar = scroll_area.horizontalScrollBar()
+                v_bar = scroll_area.verticalScrollBar()
+                h_bar.setValue(h_bar.value() - delta.x())
+                v_bar.setValue(v_bar.value() - delta.y())
+
+    def _normalize_box(self, target: str):
+        if target == 'crop' and self.crop_topleft and self.crop_bottomright:
+            x1, y1 = self.crop_topleft.x(), self.crop_topleft.y()
+            x2, y2 = self.crop_bottomright.x(), self.crop_bottomright.y()
+            self.crop_topleft = QPoint(min(x1, x2), min(y1, y2))
+            self.crop_bottomright = QPoint(max(x1, x2), max(y1, y2))
+        elif target == 'rect_mask' and self.rect_mask_topleft and self.rect_mask_bottomright:
+            x1, y1 = self.rect_mask_topleft.x(), self.rect_mask_topleft.y()
+            x2, y2 = self.rect_mask_bottomright.x(), self.rect_mask_bottomright.y()
+            self.rect_mask_topleft = QPoint(min(x1, x2), min(y1, y2))
+            self.rect_mask_bottomright = QPoint(max(x1, x2), max(y1, y2))
+
     def mousePressEvent(self, event):
-        main_window = getattr(self, 'main_window', None)
-        if main_window and getattr(main_window, 'rect_mask_mode_active', False):
-            if event.button() == Qt.MouseButton.RightButton:
-                main_window.exit_rect_mask_mode(abandon=True)
-                event.accept()
-                return
+        main_window = self.main_window
+        if not main_window or not self.original_pixmap or self.original_pixmap.isNull():
+            super().mousePressEvent(event)
+            return
 
-        if main_window and main_window.crop_mode_active:
-            if event.button() == Qt.MouseButton.RightButton:
-                main_window.handle_crop_mode_back_or_cancel()
-                event.accept()
-                return
-            if event.button() == Qt.MouseButton.LeftButton:
-                if self.original_pixmap and not self.original_pixmap.isNull():
-                    click_pos = event.position()
-                    scale = (self.width() - 16) / self.original_pixmap.width()
-                    img_x = click_pos.x() - 8
-                    img_y = click_pos.y() - 8
-
-                    orig_x = int(round(img_x / scale))
-                    orig_y = int(round(img_y / scale))
-                    orig_x = max(0, min(orig_x, self.original_pixmap.width() - 1))
-                    orig_y = max(0, min(orig_y, self.original_pixmap.height() - 1))
-                    from PyQt6.QtCore import QPoint
-                    click_point = QPoint(orig_x, orig_y)
-
-                    if main_window.crop_phase == 0:
-                        main_window.crop_p1 = click_point
-                        main_window.crop_phase = 1
-                        main_window.crop_mouse_pos = click_point
-                        self.update()
-                    elif main_window.crop_phase == 1:
-                        main_window.crop_p2 = click_point
-                        main_window.crop_phase = 2
-                        main_window.crop_mouse_pos = click_point
-                        self.update()
-                    elif main_window.crop_phase == 2:
-                        main_window.show_crop_confirmation_dialog()
-                event.accept()
-                return
+        if event.button() == Qt.MouseButton.RightButton:
+            if main_window.mode == 'normal':
+                target, handle = self._get_adjustable_hit(event.position())
+                if target == 'crop' and handle:
+                    main_window.confirm_remove_selection()
+                else:
+                    main_window.show_radial_menu(event.globalPosition().toPoint())
+            else:
+                main_window.handle_back_or_cancel()
+            event.accept()
+            return
 
         if event.button() == Qt.MouseButton.LeftButton:
-            if main_window and getattr(main_window, 'active_mode', 0) in (1, 2):
-                # Coordinate selection mode
-                if self.original_pixmap and not self.original_pixmap.isNull():
-                    click_pos = event.position()
-                    scale = (self.width() - 16) / self.original_pixmap.width()
-
-                    # Offset click pos by margin 8px
-                    img_x = click_pos.x() - 8
-                    img_y = click_pos.y() - 8
-
-                    orig_x = int(round(img_x / scale))
-                    orig_y = int(round(img_y / scale))
-
-                    # Clip to original image boundaries
-                    orig_x = max(0, min(orig_x, self.original_pixmap.width() - 1))
-                    orig_y = max(0, min(orig_y, self.original_pixmap.height() - 1))
-
-                    from PyQt6.QtCore import QPoint
-                    click_point = QPoint(orig_x, orig_y)
-
-                    # 一般模式與方塊遮罩模式共用設定按鈕 (active_mode 1 與 2)，但更新不同的變數以實作獨立選取。
-                    if getattr(main_window, 'rect_mask_mode_active', False):
-                        if main_window.active_mode == 1:
-                            self.rect_mask_topleft = click_point
-                            if self.rect_mask_bottomright is None:
-                                main_window.set_active_mode(2)
-                        else:
-                            self.rect_mask_bottomright = click_point
-                            if self.rect_mask_topleft is None:
-                                main_window.set_active_mode(1)
-                    else:
-                        if main_window.active_mode == 1:
-                            self.crop_topleft = click_point
-                            if self.crop_bottomright is None:
-                                main_window.set_active_mode(2)
-                        else:
-                            self.crop_bottomright = click_point
-                            if self.crop_topleft is None:
-                                main_window.set_active_mode(1)
-
-                    self.update()
-                    main_window.update_crop_export_button_visibility()
+            # 1. 優先檢查是否命中可拖曳微調的邊線或角落
+            target, handle = self._get_adjustable_hit(event.position())
+            if target and handle:
+                self._normalize_box(target)
+                self._resizing_target = target
+                self._resizing_handle = handle
+                self.setCursor(HANDLE_CURSORS[handle])
                 event.accept()
-            else:
-                # Hand/Pan mode
-                self.drag_start_pos = event.globalPosition().toPoint()
+                return
+
+            # 2. 其他區域：記錄按下位置，後續依移動距離分流（< 6px 點擊設點，>= 6px 拖曳平移）
+            self._left_press_global_pos = event.globalPosition().toPoint()
+            self._left_press_local_pos = event.position()
+            self._last_pan_global_pos = self._left_press_global_pos
+            self._left_dragging_pan = False
+            if main_window.mode == 'normal':
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
-                event.accept()
-        else:
-            super().mousePressEvent(event)
+            event.accept()
+            return
+
+        super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        main_window = getattr(self, 'main_window', None)
-        if main_window and main_window.crop_mode_active:
-            if self.original_pixmap and not self.original_pixmap.isNull():
-                click_pos = event.position()
-                scale = (self.width() - 16) / self.original_pixmap.width()
-                img_x = click_pos.x() - 8
-                img_y = click_pos.y() - 8
+        main_window = self.main_window
+        if not main_window or not self.original_pixmap or self.original_pixmap.isNull():
+            super().mouseMoveEvent(event)
+            return
 
-                orig_x = int(round(img_x / scale))
-                orig_y = int(round(img_y / scale))
-                orig_x = max(0, min(orig_x, self.original_pixmap.width() - 1))
-                orig_y = max(0, min(orig_y, self.original_pixmap.height() - 1))
-                from PyQt6.QtCore import QPoint
-                main_window.crop_mouse_pos = QPoint(orig_x, orig_y)
+        # 1. 正在拖曳微調邊線／角落
+        if self._resizing_handle and self._resizing_target:
+            pt = self._widget_to_image_point(event.position())
+            ox, oy = pt.x(), pt.y()
+
+            if self._resizing_target == 'crop':
+                tl, br = self.crop_topleft, self.crop_bottomright
+            else:
+                tl, br = self.rect_mask_topleft, self.rect_mask_bottomright
+
+            if tl is not None and br is not None:
+                left, top = tl.x(), tl.y()
+                right, bottom = br.x(), br.y()
+                h = self._resizing_handle
+
+                if h in ('left', 'tl', 'bl'):
+                    left = min(ox, right)
+                if h in ('right', 'tr', 'br'):
+                    right = max(ox, left)
+                if h in ('top', 'tl', 'tr'):
+                    top = min(oy, bottom)
+                if h in ('bottom', 'bl', 'br'):
+                    bottom = max(oy, top)
+
+                new_tl = QPoint(left, top)
+                new_br = QPoint(right, bottom)
+                if self._resizing_target == 'crop':
+                    self.crop_topleft = new_tl
+                    self.crop_bottomright = new_br
+                else:
+                    self.rect_mask_topleft = new_tl
+                    self.rect_mask_bottomright = new_br
+                    main_window.update_rect_mask_apply_button_pos()
+
                 self.update()
             event.accept()
             return
 
-        if main_window and getattr(main_window, 'active_mode', 0) in (1, 2):
-            event.accept()
-        else:
-            if self.drag_start_pos is not None:
-                current_pos = event.globalPosition().toPoint()
-                delta = current_pos - self.drag_start_pos
-                self.drag_start_pos = current_pos
-
-                viewport = self.parent()
-                if viewport:
-                    scroll_area = viewport.parent()
-                    if isinstance(scroll_area, QScrollArea):
-                        h_bar = scroll_area.horizontalScrollBar()
-                        v_bar = scroll_area.verticalScrollBar()
-                        h_bar.setValue(h_bar.value() - delta.x())
-                        v_bar.setValue(v_bar.value() - delta.y())
-                event.accept()
+        # 2. 正在按住左鍵（判斷是否超過 6px 進入平移）
+        if self._left_press_global_pos is not None:
+            current_global = event.globalPosition().toPoint()
+            if not self._left_dragging_pan:
+                dx = current_global.x() - self._left_press_global_pos.x()
+                dy = current_global.y() - self._left_press_global_pos.y()
+                threshold = 2.0 if main_window.mode == 'normal' else self.PAN_DRAG_THRESHOLD
+                if math.hypot(dx, dy) >= threshold:
+                    self._left_dragging_pan = True
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self._last_pan_global_pos = current_global
+                    # 先補上起點到目前位置的位移，手感更跟手
+                    self._pan_by(current_global - self._left_press_global_pos)
+                    main_window.update_rect_mask_apply_button_pos()
             else:
-                super().mouseMoveEvent(event)
+                delta = current_global - self._last_pan_global_pos
+                self._last_pan_global_pos = current_global
+                self._pan_by(delta)
+                main_window.update_rect_mask_apply_button_pos()
+            event.accept()
+            return
+
+        # 3. 游標懸停狀態更新
+        img_pt = self._widget_to_image_point(event.position())
+        self._hover_img_pos = img_pt
+
+        if main_window.mode == 'one_cut':
+            main_window.crop_mouse_pos = img_pt
+            self.update()
+        elif main_window.mode == 'select_box' and main_window.mode_phase == 1:
+            self.update()
+        elif main_window.mode == 'rect_mask' and main_window.mode_phase == 1:
+            self.update()
+
+        # 邊線／角落懸停偵測與游標／工具列提示更新
+        target, handle = self._get_adjustable_hit(event.position())
+        if target and handle:
+            self.setCursor(HANDLE_CURSORS[handle])
+            hovering_yellow = (target == 'crop')
+        else:
+            self.restore_default_cursor()
+            hovering_yellow = False
+
+        if hovering_yellow != self._is_hovering_yellow_edge:
+            self._is_hovering_yellow_edge = hovering_yellow
+            main_window.set_hovering_yellow_edge(hovering_yellow)
+
+        event.accept()
 
     def mouseReleaseEvent(self, event):
-        main_window = getattr(self, 'main_window', None)
-        if main_window and main_window.crop_mode_active:
-            event.accept()
-            return
-
+        main_window = self.main_window
         if event.button() == Qt.MouseButton.LeftButton:
-            if main_window and getattr(main_window, 'active_mode', 0) in (1, 2):
+            if self._resizing_handle:
+                self._resizing_handle = None
+                self._resizing_target = None
+                if main_window:
+                    main_window.update_rect_mask_apply_button_pos()
+                # 還原目前懸停游標
+                target, handle = self._get_adjustable_hit(event.position())
+                if target and handle:
+                    self.setCursor(HANDLE_CURSORS[handle])
+                else:
+                    self.restore_default_cursor()
                 event.accept()
-            else:
-                self.drag_start_pos = None
-                self.setCursor(Qt.CursorShape.OpenHandCursor)
+                return
+
+            if self._left_press_global_pos is not None:
+                was_pan = self._left_dragging_pan
+                press_local = self._left_press_local_pos
+                self._left_press_global_pos = None
+                self._left_press_local_pos = None
+                self._last_pan_global_pos = None
+                self._left_dragging_pan = False
+
+                if not was_pan and main_window and self.original_pixmap and not self.original_pixmap.isNull():
+                    # 位移 < 6px：視為原地點擊，執行當前作業模式的點擊動作
+                    if main_window.mode != 'normal':
+                        click_pt = self._widget_to_image_point(press_local)
+                        main_window.handle_tool_left_click(click_pt)
+
+                self.restore_default_cursor()
                 event.accept()
-        else:
-            super().mouseReleaseEvent(event)
+                return
+
+        super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        main_window = getattr(self, 'main_window', None)
-        if main_window and main_window.crop_mode_active:
-            event.accept()
-            return
+        # 放棄雙擊清除黃框機制；將雙擊事件轉發給 mousePressEvent，確保快速連點設兩角順暢不漏點
+        self.mousePressEvent(event)
 
-        if event.button() == Qt.MouseButton.LeftButton:
-            # 雙擊左鍵時，根據目前所處的模式清除對應的選取框變數，以免干擾到另一個獨立功能的選取區。
-            if main_window and getattr(main_window, 'rect_mask_mode_active', False):
-                self.rect_mask_topleft = None
-                self.rect_mask_bottomright = None
-            else:
-                self.crop_topleft = None
-                self.crop_bottomright = None
-            self.update()
+    def leaveEvent(self, event):
+        if self._is_hovering_yellow_edge:
+            self._is_hovering_yellow_edge = False
+            main_window = self.main_window
             if main_window:
-                main_window.update_crop_export_button_visibility()
-            event.accept()
-        else:
-            super().mouseDoubleClickEvent(event)
+                main_window.set_hovering_yellow_edge(False)
+        super().leaveEvent(event)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        main_window = self.main_window
+        if main_window:
+            main_window.update_rect_mask_apply_button_pos()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        main_window = self.main_window
+        if main_window:
+            main_window.update_rect_mask_apply_button_pos()
 
 
-# Custom QScrollArea to wrapper the image display
+# Custom QScrollArea to wrap the image display
 class ImageScrollArea(QScrollArea):
     def __init__(self, display_label, parent=None):
         super().__init__(parent)
@@ -607,13 +745,22 @@ class ImageScrollArea(QScrollArea):
         self.setWidget(self.display_label)
         self.setWidgetResizable(True)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet("background-color: transparent; border: none;")
+        self.setStyleSheet("QScrollArea { background-color: transparent; border: none; }")
+
+        self.horizontalScrollBar().valueChanged.connect(self._on_scroll_changed)
+        self.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
+
+    def _on_scroll_changed(self):
+        main_window = self.display_label.main_window
+        if main_window:
+            main_window.update_rect_mask_apply_button_pos()
 
     def wheelEvent(self, event):
-        # Redirect all scroll events to display label zoom handler
         self.display_label.wheelEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        # Update image scale bounding limits when scroll area viewport resizes
         self.display_label.update_image()
+        main_window = self.display_label.main_window
+        if main_window:
+            main_window.update_rect_mask_apply_button_pos()
