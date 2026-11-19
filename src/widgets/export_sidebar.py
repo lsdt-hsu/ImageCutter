@@ -1,16 +1,15 @@
 import os
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QScrollArea, QFrame, QFileDialog
+    QFrame, QFileDialog
 )
-from PyQt6.QtGui import QPixmap
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 
-from .thumbnail import ThumbnailCard, ThumbnailLoader
+from .thumbnail import ThumbnailListView, scan_image_files
 
 
 class ExportSidebar(QWidget):
-    """右側輸出縮圖側邊欄元件，負責輸出資料夾選擇、非同步縮圖載入與清單管理。"""
+    """右側輸出縮圖側邊欄元件，採用虛擬化縮圖清單與按需非同步載入。"""
 
     folder_changed = pyqtSignal(str)
 
@@ -21,9 +20,7 @@ class ExportSidebar(QWidget):
         self.setMinimumWidth(180)
 
         self.export_folder = export_folder
-        self.selected_path = None
-        self.thumbnail_cards = {}
-        self.loader_thread = None
+        self.selected_path: str | None = None
 
         self._setup_ui()
 
@@ -53,21 +50,10 @@ class ExportSidebar(QWidget):
 
         layout.addWidget(toolbar, 0)
 
-        # Scrollable list for thumbnails
-        self.scroll_area = QScrollArea()
-        self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-
-        self.scroll_widget = QWidget()
-        self.scroll_widget.setObjectName("ScrollContent")
-        self.scroll_layout = QVBoxLayout(self.scroll_widget)
-        self.scroll_layout.setContentsMargins(8, 8, 8, 8)
-        self.scroll_layout.setSpacing(6)
-        self.scroll_layout.addStretch(1)
-
-        self.scroll_area.setWidget(self.scroll_widget)
-        layout.addWidget(self.scroll_area, 1)
+        # Virtualized scrollable list for thumbnails
+        self.list_view = ThumbnailListView(show_filename=False, parent=self)
+        self.list_view.item_clicked.connect(self.select_image)
+        layout.addWidget(self.list_view, 1)
 
     def set_export_button_enabled(self, enabled: bool):
         self.btn_export.setEnabled(enabled)
@@ -85,78 +71,40 @@ class ExportSidebar(QWidget):
 
     def stop_loader(self):
         """安全中止並釋放背景縮圖載入執行緒。"""
-        if self.loader_thread and self.loader_thread.isRunning():
-            self.loader_thread.stop()
-            self.loader_thread.wait()
-        if self.loader_thread is not None:
-            self.loader_thread.deleteLater()
-            self.loader_thread = None
+        self.list_view.stop_loader()
 
     def load_folder(self, folder_path: str):
         self.export_folder = folder_path
         self.btn_export.setToolTip(folder_path or "選擇輸出資料夾")
-        self.stop_loader()
-        self.clear()
-
-        self.loader_thread = ThumbnailLoader(folder_path)
-        self.loader_thread.thumbnail_loaded.connect(self._on_thumbnail_loaded)
-        self.loader_thread.finished_loading.connect(self.update_count)
-        self.loader_thread.start()
-
-    def clear(self):
-        for card in list(self.thumbnail_cards.values()):
-            card.clicked.disconnect(self.select_image)
-            self.scroll_layout.removeWidget(card)
-            card.deleteLater()
-        self.thumbnail_cards.clear()
+        self.selected_path = None
+        files = scan_image_files(folder_path)
+        self.list_view.set_files(files)
         self.update_count()
 
-    def _add_card(self, file_path: str, pixmap) -> ThumbnailCard:
-        card = ThumbnailCard(file_path, pixmap)
-        card.clicked.connect(self.select_image)
-        self.thumbnail_cards[file_path] = card
-        self.scroll_layout.insertWidget(self.scroll_layout.count() - 1, card)
-        return card
-
-    def _on_thumbnail_loaded(self, file_path: str, image):
-        pixmap = QPixmap.fromImage(image)
-        if pixmap.isNull():
-            return
-        card = self._add_card(file_path, pixmap)
-        if self.selected_path == file_path:
-            card.set_selected(True)
+    def clear(self):
+        self.selected_path = None
+        self.list_view.clear_files()
         self.update_count()
 
     def append_thumbnail(self, file_path: str, pixmap):
         """將新導出的影像縮圖加入列表尾端、設為選取狀態並捲動至底部。"""
-        self._add_card(file_path, pixmap)
+        self.list_view.append_file(file_path, pixmap=pixmap)
         self.select_image(file_path)
-        QTimer.singleShot(50, self._scroll_to_bottom)
-
-    def _scroll_to_bottom(self):
-        scrollbar = self.scroll_area.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        QTimer.singleShot(0, self.list_view.scrollToBottom)
 
     def select_image(self, file_path: str):
-        if self.selected_path in self.thumbnail_cards:
-            self.thumbnail_cards[self.selected_path].set_selected(False)
-
         self.selected_path = file_path
-        if file_path in self.thumbnail_cards:
-            self.thumbnail_cards[file_path].set_selected(True)
-
+        self.list_view.select_path(file_path, scroll_into_view=False)
         self.update_count()
 
     def update_count(self):
-        total = len(self.thumbnail_cards)
+        model = self.list_view.thumbnail_model
+        total = model.rowCount()
         if total == 0:
             self.lbl_image_count.setText("0/0")
             return
-        if self.selected_path in self.thumbnail_cards:
-            try:
-                selected_index = list(self.thumbnail_cards.keys()).index(self.selected_path)
-                self.lbl_image_count.setText(f"{selected_index + 1}/{total}")
-            except ValueError:
-                self.lbl_image_count.setText(f"0/{total}")
+        selected_index = model.row_of(self.selected_path)
+        if selected_index >= 0:
+            self.lbl_image_count.setText(f"{selected_index + 1}/{total}")
         else:
             self.lbl_image_count.setText(f"0/{total}")

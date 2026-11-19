@@ -1,168 +1,612 @@
 import os
-from PyQt6.QtWidgets import QLabel, QFrame, QVBoxLayout, QSizePolicy
-from PyQt6.QtGui import QPixmap, QImage, QImageReader, QFontMetrics, QPainter
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer
+from collections import OrderedDict, deque
 
-from src.constants import VALID_IMAGE_EXTS, THUMBNAIL_SIZE
+from PyQt6.QtCore import (
+    Qt, QAbstractListModel, QModelIndex, QMutex, QMutexLocker,
+    QRect, QRectF, QSize, QThread, QTimer, QWaitCondition, pyqtSignal
+)
+from PyQt6.QtGui import (
+    QColor, QFont, QFontMetrics, QImage, QImageReader,
+    QPainter, QPainterPath, QPen, QPixmap
+)
+from PyQt6.QtWidgets import (
+    QAbstractItemView, QListView, QStyle, QStyledItemDelegate,
+    QStyleOptionViewItem, QToolTip
+)
+
+from src.constants import (
+    VALID_IMAGE_EXTS,
+    THUMBNAIL_SIZE,
+    THUMBNAIL_CACHE_MAX_ITEMS,
+    THUMBNAIL_PREFETCH_MARGIN,
+)
 from src.utils import natural_sort_key_fn
 
 
-class ElidedFilenameLabel(QLabel):
-    """單行檔名標籤：在 paintEvent 中自動中間省略，不觸發額外排版遞迴。"""
+def scan_image_files(folder_path: str) -> list[str]:
+    """使用 os.scandir 快速掃描資料夾內支援的影像檔案並自然排序。"""
+    if not folder_path or not os.path.isdir(folder_path):
+        return []
+    files: list[str] = []
+    try:
+        with os.scandir(folder_path) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_file() and entry.name.lower().endswith(VALID_IMAGE_EXTS):
+                        files.append(entry.path)
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    files.sort(key=natural_sort_key_fn)
+    return files
 
-    def __init__(self, text: str, parent=None):
-        super().__init__(parent)
-        self._full_text = text
-        self.setObjectName("ThumbnailFilenameLabel")
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(16)
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        metrics = QFontMetrics(self.font())
-        avail_w = max(0, self.width() - 4)
-        elided = metrics.elidedText(self._full_text, Qt.TextElideMode.ElideMiddle, avail_w)
-        painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, elided)
+class ThumbnailCache:
+    """固定容量的 LRU 縮圖快取，避免大量檔案導致記憶體無上限成長。"""
+
+    def __init__(self, max_items: int = THUMBNAIL_CACHE_MAX_ITEMS):
+        self.max_items = max(1, max_items)
+        self._cache: OrderedDict[str, QPixmap] = OrderedDict()
+
+    def get(self, file_path: str) -> QPixmap | None:
+        pixmap = self._cache.get(file_path)
+        if pixmap is not None:
+            self._cache.move_to_end(file_path)
+        return pixmap
+
+    def put(self, file_path: str, pixmap: QPixmap) -> None:
+        if file_path in self._cache:
+            self._cache.move_to_end(file_path)
+        self._cache[file_path] = pixmap
+        while len(self._cache) > self.max_items:
+            self._cache.popitem(last=False)
+
+    def contains(self, file_path: str) -> bool:
+        return file_path in self._cache
+
+    def clear(self) -> None:
+        self._cache.clear()
+
+    def __len__(self) -> int:
+        return len(self._cache)
 
 
-# Custom widget to hold and resize the thumbnail image dynamically inside the card
-class ThumbnailLabel(QLabel):
+class ThumbnailWorker(QThread):
+    """按需背景縮圖解碼執行緒：僅解碼可視區與緩衝區項目，空閒時休眠。"""
+
+    # 注意：QPixmap 只能在主執行緒建立，背景執行緒傳遞執行緒安全的 QImage
+    thumbnail_ready = pyqtSignal(int, str, QImage)
+    thumbnail_failed = pyqtSignal(int, str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.original_pixmap = None
+        self._mutex = QMutex()
+        self._cond = QWaitCondition()
+        self._queue: deque[tuple[int, str]] = deque()
+        self._generation = 0
+        self._stop_requested = False
 
-    def set_pixmap(self, pixmap):
-        self.original_pixmap = pixmap
-        self.update_image()
+    def request_paths(self, paths: list[str], generation: int) -> None:
+        """以最新優先順序取代待解碼佇列（可視區在前、緩衝區在後）。"""
+        with QMutexLocker(self._mutex):
+            if self._stop_requested:
+                return
+            self._generation = generation
+            self._queue.clear()
+            for p in paths:
+                self._queue.append((generation, p))
+            if self._queue:
+                self._cond.wakeOne()
 
-    def update_image(self):
-        if self.original_pixmap and not self.original_pixmap.isNull():
-            scaled = self.original_pixmap.scaled(
-                self.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation
-            )
-            super().setPixmap(scaled)
-        else:
-            super().setPixmap(QPixmap())
+    def invalidate(self, generation: int) -> None:
+        """切換資料夾或清空時，立即丟棄舊世代尚未開始的解碼任務。"""
+        with QMutexLocker(self._mutex):
+            self._generation = generation
+            self._queue.clear()
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.update_image()
+    def stop(self) -> None:
+        with QMutexLocker(self._mutex):
+            self._stop_requested = True
+            self._queue.clear()
+            self._cond.wakeAll()
 
+    def run(self) -> None:
+        while True:
+            self._mutex.lock()
+            while not self._stop_requested and not self._queue:
+                self._cond.wait(self._mutex)
 
-# Custom widget representing each card/thumbnail in the list
-class ThumbnailCard(QFrame):
-    clicked = pyqtSignal(str)  # Emits file path on click
+            if self._stop_requested:
+                self._mutex.unlock()
+                break
 
-    def __init__(self, file_path, thumbnail_pixmap, show_filename=False, parent=None):
-        super().__init__(parent)
-        self.file_path = file_path
-        self.filename = os.path.basename(file_path)
-        self.show_filename = show_filename
-        self.setProperty("selected", "false")
-        self.setObjectName("ThumbnailCard")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(self.filename)
+            gen, file_path = self._queue.popleft()
+            if gen != self._generation:
+                self._mutex.unlock()
+                continue
+            self._mutex.unlock()
 
-        # Vertical layout for square container (+ optional filename footer)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(4 if show_filename else 0)
+            qimg = self._decode_thumbnail(file_path)
 
-        # Image thumbnail preview (dynamic resizing)
-        self.img_label = ThumbnailLabel()
-        self.img_label.setStyleSheet("border-radius: 4px; background-color: #0b0f19;")
-        self.img_label.set_pixmap(thumbnail_pixmap)
-        layout.addWidget(self.img_label, 1)
-
-        self.name_label = None
-        if show_filename:
-            self.name_label = ElidedFilenameLabel(self.filename)
-            layout.addWidget(self.name_label, 0)
-
-        self._height_sync_pending = False
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.file_path)
-
-    def set_selected(self, selected):
-        self.setProperty("selected", "true" if selected else "false")
-        self.style().polish(self)
-        self.update()
-
-    def _sync_aspect_height(self):
-        self._height_sync_pending = False
-        w = self.width()
-        target_h = w + 20 if self.show_filename else w
-        if w > 0 and self.height() != target_h:
-            self.setFixedHeight(target_h)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        w = self.width()
-        target_h = w + 20 if self.show_filename else w
-        if w > 0 and self.height() != target_h and not self._height_sync_pending:
-            self._height_sync_pending = True
-            QTimer.singleShot(0, self._sync_aspect_height)
-
-
-# Background thread worker for loading folder images and generating thumbnails
-class ThumbnailLoader(QThread):
-    # 注意：QPixmap 只能在主執行緒（GUI 執行緒）建立，背景執行緒必須傳遞執行緒安全的 QImage
-    thumbnail_loaded = pyqtSignal(str, QImage)
-    finished_loading = pyqtSignal()
-
-    def __init__(self, folder_path, files=None):
-        super().__init__()
-        self.folder_path = folder_path
-        self.files = list(files) if files is not None else None
-        self.is_running = True
-
-    def run(self):
-        try:
-            if self.files is not None:
-                files = self.files
-            else:
-                if not self.folder_path or not os.path.exists(self.folder_path):
-                    return
-                # Scan and filter images
-                files = [
-                    os.path.join(self.folder_path, f)
-                    for f in os.listdir(self.folder_path)
-                    if f.lower().endswith(VALID_IMAGE_EXTS)
-                ]
-                # Sort naturally
-                files.sort(key=natural_sort_key_fn)
-
-            for file_path in files:
-                if not self.is_running:
-                    break
-
-                if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+            with QMutexLocker(self._mutex):
+                if self._stop_requested or gen != self._generation:
                     continue
 
-                # Read image dynamically with scaling
-                reader = QImageReader(file_path)
-                reader.setAutoTransform(True)
-                orig_size = reader.size()
-                if orig_size.isValid():
-                    # Generate larger thumbnail size to ensure crisp display on up to 360px sidebar
-                    thumb_size = orig_size.scaled(THUMBNAIL_SIZE, THUMBNAIL_SIZE, Qt.AspectRatioMode.KeepAspectRatio)
+            if qimg is not None and not qimg.isNull():
+                self.thumbnail_ready.emit(gen, file_path, qimg)
+            else:
+                self.thumbnail_failed.emit(gen, file_path)
+
+    @staticmethod
+    def _decode_thumbnail(file_path: str) -> QImage | None:
+        try:
+            if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+                return None
+
+            reader = QImageReader(file_path)
+            reader.setAutoTransform(True)
+            orig_size = reader.size()
+            if orig_size.isValid():
+                if orig_size.width() > THUMBNAIL_SIZE or orig_size.height() > THUMBNAIL_SIZE:
+                    thumb_size = orig_size.scaled(
+                        THUMBNAIL_SIZE,
+                        THUMBNAIL_SIZE,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                    )
                     reader.setScaledSize(thumb_size)
-                    qimg = reader.read()
-                    if not qimg.isNull():
-                        self.thumbnail_loaded.emit(file_path, qimg)
+                return reader.read()
+        except Exception:
+            return None
+        return None
 
-                # Small sleep to keep UI highly responsive
-                self.msleep(15)
-        except Exception as e:
-            print(f"Error loading images: {e}")
-        self.finished_loading.emit()
 
-    def stop(self):
-        self.is_running = False
+class ThumbnailListModel(QAbstractListModel):
+    """虛擬化縮圖清單資料模型，搭配 LRU 快取與 O(1) 路徑索引查詢。"""
+
+    FilePathRole = Qt.ItemDataRole.UserRole + 1
+    FilenameRole = Qt.ItemDataRole.UserRole + 2
+    PixmapRole = Qt.ItemDataRole.UserRole + 3
+
+    def __init__(self, cache_max_items: int = THUMBNAIL_CACHE_MAX_ITEMS, parent=None):
+        super().__init__(parent)
+        self._files: list[str] = []
+        self._path_to_row: dict[str, int] = {}
+        self._cache = ThumbnailCache(max_items=cache_max_items)
+        self._failed: set[str] = set()
+        self._generation = 0
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    @property
+    def files(self) -> list[str]:
+        return self._files
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._files)
+
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        row = index.row()
+        if row < 0 or row >= len(self._files):
+            return None
+
+        file_path = self._files[row]
+        if role == self.FilePathRole:
+            return file_path
+        if role in (self.FilenameRole, Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return os.path.basename(file_path)
+        if role == self.PixmapRole:
+            return self._cache.get(file_path)
+        return None
+
+    def set_files(self, files: list[str]) -> int:
+        self.beginResetModel()
+        self._generation += 1
+        self._files = list(files)
+        self._path_to_row = {p: i for i, p in enumerate(self._files)}
+        self._cache.clear()
+        self._failed.clear()
+        self.endResetModel()
+        return self._generation
+
+    def append_file(self, file_path: str, pixmap: QPixmap | None = None) -> int:
+        """於清單尾端加入單一圖檔並可選擇預填縮圖快取。"""
+        cached_pm = self._prepare_pixmap(pixmap)
+        existing_row = self._path_to_row.get(file_path, -1)
+        if existing_row >= 0:
+            if cached_pm is not None:
+                self._cache.put(file_path, cached_pm)
+                self._failed.discard(file_path)
+                idx = self.index(existing_row, 0)
+                self.dataChanged.emit(idx, idx, [self.PixmapRole])
+            return existing_row
+
+        row = len(self._files)
+        self.beginInsertRows(QModelIndex(), row, row)
+        self._files.append(file_path)
+        self._path_to_row[file_path] = row
+        if cached_pm is not None:
+            self._cache.put(file_path, cached_pm)
+        self._failed.discard(file_path)
+        self.endInsertRows()
+        return row
+
+    def clear(self) -> int:
+        return self.set_files([])
+
+    def row_of(self, file_path: str | None) -> int:
+        if not file_path:
+            return -1
+        return self._path_to_row.get(file_path, -1)
+
+    def file_at(self, row: int) -> str | None:
+        if 0 <= row < len(self._files):
+            return self._files[row]
+        return None
+
+    def needs_loading(self, file_path: str) -> bool:
+        return not self._cache.contains(file_path) and file_path not in self._failed
+
+    def on_thumbnail_ready(self, generation: int, file_path: str, image: QImage) -> None:
+        if generation != self._generation:
+            return
+        row = self._path_to_row.get(file_path, -1)
+        if row < 0:
+            return
+        pixmap = QPixmap.fromImage(image)
+        if pixmap.isNull():
+            self._failed.add(file_path)
+            return
+        self._cache.put(file_path, pixmap)
+        idx = self.index(row, 0)
+        self.dataChanged.emit(idx, idx, [self.PixmapRole])
+
+    def on_thumbnail_failed(self, generation: int, file_path: str) -> None:
+        if generation != self._generation:
+            return
+        self._failed.add(file_path)
+
+    @staticmethod
+    def _prepare_pixmap(pixmap: QPixmap | None) -> QPixmap | None:
+        if pixmap is None or pixmap.isNull():
+            return None
+        if pixmap.width() > THUMBNAIL_SIZE or pixmap.height() > THUMBNAIL_SIZE:
+            return pixmap.scaled(
+                THUMBNAIL_SIZE,
+                THUMBNAIL_SIZE,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        return pixmap
+
+
+class ThumbnailDelegate(QStyledItemDelegate):
+    """自訂縮圖卡片繪製器：還原卡片圓角、Hover/選取高亮、圖片比例置中與中間省略檔名。"""
+
+    OUTER_H_MARGIN = 8
+    OUTER_V_MARGIN = 3
+    INNER_PADDING = 6
+    FILENAME_HEIGHT = 16
+    FILENAME_SPACING = 4
+
+    COLOR_CARD_BG = QColor("#1e293b")
+    COLOR_CARD_BORDER = QColor("#334155")
+    COLOR_HOVER_BG = QColor("#334155")
+    COLOR_HOVER_BORDER = QColor("#475569")
+    COLOR_SELECTED_BG = QColor("#1e1b4b")
+    COLOR_SELECTED_BORDER = QColor("#6366f1")
+    COLOR_IMG_BG = QColor("#0b0f19")
+    COLOR_PLACEHOLDER_BORDER = QColor("#1e293b")
+    COLOR_TEXT = QColor("#94a3b8")
+    COLOR_TEXT_SELECTED = QColor("#e2e8f0")
+
+    def __init__(self, show_filename: bool = False, parent=None):
+        super().__init__(parent)
+        self.show_filename = show_filename
+
+    def item_height_for_width(self, viewport_width: int) -> int:
+        card_w = max(80, viewport_width - self.OUTER_H_MARGIN * 2)
+        card_h = card_w + 20 if self.show_filename else card_w
+        return card_h + self.OUTER_V_MARGIN * 2
+
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
+        widget = option.widget
+        viewport_w = widget.viewport().width() if widget is not None else 180
+        if viewport_w <= 0:
+            viewport_w = 180
+        return QSize(viewport_w, self.item_height_for_width(viewport_w))
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex,
+    ) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        is_hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        card_rect = option.rect.adjusted(
+            self.OUTER_H_MARGIN,
+            self.OUTER_V_MARGIN,
+            -self.OUTER_H_MARGIN,
+            -self.OUTER_V_MARGIN,
+        )
+
+        # 卡片背景與邊框
+        if is_selected:
+            bg_color = self.COLOR_SELECTED_BG
+            border_color = self.COLOR_SELECTED_BORDER
+        elif is_hovered:
+            bg_color = self.COLOR_HOVER_BG
+            border_color = self.COLOR_HOVER_BORDER
+        else:
+            bg_color = self.COLOR_CARD_BG
+            border_color = self.COLOR_CARD_BORDER
+
+        card_rect_f = QRectF(card_rect).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setBrush(bg_color)
+        painter.setPen(QPen(border_color, 1.0))
+        painter.drawRoundedRect(card_rect_f, 8.0, 8.0)
+
+        # 計算圖片區與檔名區
+        pad = self.INNER_PADDING
+        if self.show_filename:
+            img_h = max(1, card_rect.height() - pad * 2 - self.FILENAME_HEIGHT - self.FILENAME_SPACING)
+            img_rect = QRect(
+                card_rect.left() + pad,
+                card_rect.top() + pad,
+                max(1, card_rect.width() - pad * 2),
+                img_h,
+            )
+            text_rect = QRect(
+                card_rect.left() + pad,
+                img_rect.bottom() + 1 + self.FILENAME_SPACING,
+                max(1, card_rect.width() - pad * 2),
+                self.FILENAME_HEIGHT,
+            )
+        else:
+            img_rect = card_rect.adjusted(pad, pad, -pad, -pad)
+            text_rect = QRect()
+
+        # 圖片容器圓角背景
+        img_path = QPainterPath()
+        img_path.addRoundedRect(QRectF(img_rect), 4.0, 4.0)
+        painter.fillPath(img_path, self.COLOR_IMG_BG)
+
+        pixmap = index.data(ThumbnailListModel.PixmapRole)
+        if isinstance(pixmap, QPixmap) and not pixmap.isNull():
+            scaled_size = pixmap.size().scaled(
+                img_rect.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+            )
+            x = img_rect.left() + (img_rect.width() - scaled_size.width()) // 2
+            y = img_rect.top() + (img_rect.height() - scaled_size.height()) // 2
+            target_rect = QRect(x, y, scaled_size.width(), scaled_size.height())
+
+            painter.save()
+            painter.setClipPath(img_path)
+            painter.drawPixmap(target_rect, pixmap)
+            painter.restore()
+        else:
+            painter.setPen(QPen(self.COLOR_PLACEHOLDER_BORDER, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(img_rect).adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0)
+
+        # 底部單行省略檔名
+        if self.show_filename and text_rect.isValid():
+            filename = index.data(ThumbnailListModel.FilenameRole) or ""
+            font = QFont(option.font)
+            font.setPixelSize(11)
+            font.setWeight(QFont.Weight.DemiBold if is_selected else QFont.Weight.Normal)
+            painter.setFont(font)
+            painter.setPen(self.COLOR_TEXT_SELECTED if is_selected else self.COLOR_TEXT)
+
+            metrics = QFontMetrics(font)
+            avail_w = max(0, text_rect.width() - 4)
+            elided = metrics.elidedText(filename, Qt.TextElideMode.ElideMiddle, avail_w)
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, elided)
+
+        painter.restore()
+
+
+class ThumbnailListView(QListView):
+    """虛擬化縮圖清單視圖：整合可視區按需載入、寬度自適應、Tooltip 與互動鎖定。"""
+
+    item_clicked = pyqtSignal(str)
+
+    def __init__(
+        self,
+        show_filename: bool = False,
+        cache_max_items: int = THUMBNAIL_CACHE_MAX_ITEMS,
+        prefetch_margin: int = THUMBNAIL_PREFETCH_MARGIN,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("ThumbnailListView")
+        self._prefetch_margin = max(0, prefetch_margin)
+        self._interaction_enabled = True
+
+        self._model = ThumbnailListModel(cache_max_items=cache_max_items, parent=self)
+        self._delegate = ThumbnailDelegate(show_filename=show_filename, parent=self)
+        self.setModel(self._model)
+        self.setItemDelegate(self._delegate)
+
+        # 虛擬化與捲動設定
+        self.setUniformItemSizes(True)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setMouseTracking(True)
+        self.setViewportMargins(0, 5, 0, 5)
+        self.verticalScrollBar().setSingleStep(24)
+
+        # 背景按需解碼器
+        self._worker: ThumbnailWorker | None = None
+
+        # 可視區載入排程 debounce
+        self._load_timer = QTimer(self)
+        self._load_timer.setSingleShot(True)
+        self._load_timer.setInterval(20)
+        self._load_timer.timeout.connect(self._dispatch_visible_load)
+
+        self.verticalScrollBar().valueChanged.connect(self.schedule_visible_load)
+        self._model.modelReset.connect(self.schedule_visible_load)
+
+    @property
+    def thumbnail_model(self) -> ThumbnailListModel:
+        return self._model
+
+    def _ensure_worker(self) -> ThumbnailWorker:
+        if self._worker is None:
+            self._worker = ThumbnailWorker(self)
+            self._worker.thumbnail_ready.connect(self._model.on_thumbnail_ready)
+            self._worker.thumbnail_failed.connect(self._model.on_thumbnail_failed)
+            self._worker.start()
+        elif not self._worker.isRunning():
+            self._worker.start()
+        return self._worker
+
+    def stop_loader(self) -> None:
+        """安全中止並釋放背景縮圖解碼執行緒。"""
+        self._load_timer.stop()
+        if self._worker is not None:
+            if self._worker.isRunning():
+                self._worker.stop()
+                self._worker.wait()
+            self._worker.deleteLater()
+            self._worker = None
+
+    def set_interaction_enabled(self, enabled: bool) -> None:
+        self._interaction_enabled = enabled
+        if not enabled:
+            self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+
+    def set_files(self, files: list[str]) -> None:
+        gen = self._model.set_files(files)
+        if self._worker is not None:
+            self._worker.invalidate(gen)
+        self.clearSelection()
+        self.verticalScrollBar().setValue(0)
+        self.schedule_visible_load()
+
+    def append_file(self, file_path: str, pixmap: QPixmap | None = None) -> int:
+        row = self._model.append_file(file_path, pixmap=pixmap)
+        self.schedule_visible_load()
+        return row
+
+    def clear_files(self) -> None:
+        gen = self._model.clear()
+        if self._worker is not None:
+            self._worker.invalidate(gen)
+        self.clearSelection()
+
+    def select_path(self, file_path: str | None, scroll_into_view: bool = True) -> int:
+        row = self._model.row_of(file_path)
+        if row < 0:
+            self.clearSelection()
+            return -1
+        idx = self._model.index(row, 0)
+        self.setCurrentIndex(idx)
+        if scroll_into_view:
+            self.scrollTo(idx, QAbstractItemView.ScrollHint.EnsureVisible)
+            self.schedule_visible_load()
+        return row
+
+    def schedule_visible_load(self) -> None:
+        if not self.isVisible() or self._model.rowCount() == 0:
+            return
+        self._load_timer.start()
+
+    def _dispatch_visible_load(self) -> None:
+        if not self.isVisible():
+            return
+        count = self._model.rowCount()
+        if count == 0:
+            return
+
+        viewport_w = self.viewport().width()
+        viewport_h = self.viewport().height()
+        if viewport_w <= 0 or viewport_h <= 0:
+            return
+
+        item_h = max(1, self._delegate.item_height_for_width(viewport_w))
+        scroll_y = self.verticalScrollBar().value()
+
+        first_row = max(0, scroll_y // item_h)
+        last_row = min(count - 1, (scroll_y + viewport_h) // item_h + 1)
+
+        # 建立優先清單：可視區最優先，接著往上下兩側交錯擴展預載
+        ordered_rows: list[int] = list(range(first_row, last_row + 1))
+        for offset in range(1, self._prefetch_margin + 1):
+            below = last_row + offset
+            above = first_row - offset
+            if below < count:
+                ordered_rows.append(below)
+            if above >= 0:
+                ordered_rows.append(above)
+
+        paths_to_load: list[str] = []
+        for row in ordered_rows:
+            path = self._model.file_at(row)
+            if path and self._model.needs_loading(path):
+                paths_to_load.append(path)
+
+        if paths_to_load:
+            worker = self._ensure_worker()
+            worker.request_paths(paths_to_load, self._model.generation)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.scheduleDelayedItemsLayout()
+        self.schedule_visible_load()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.scheduleDelayedItemsLayout()
+        self.schedule_visible_load()
+
+    def mouseMoveEvent(self, event) -> None:
+        index = self.indexAt(event.pos())
+        if self._interaction_enabled and index.isValid():
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if not self._interaction_enabled:
+            event.ignore()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            index = self.indexAt(event.pos())
+            if index.isValid():
+                file_path = index.data(ThumbnailListModel.FilePathRole)
+                if file_path:
+                    self.item_clicked.emit(file_path)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def viewportEvent(self, event) -> bool:
+        if event.type() == event.Type.ToolTip:
+            index = self.indexAt(event.pos())
+            if index.isValid():
+                filename = index.data(ThumbnailListModel.FilenameRole)
+                if filename:
+                    QToolTip.showText(event.globalPos(), filename, self.viewport())
+                    return True
+            QToolTip.hideText()
+            return True
+        return super().viewportEvent(event)

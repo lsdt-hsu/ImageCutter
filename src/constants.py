@@ -12,6 +12,10 @@ VALID_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif')
 # 縮圖最大尺寸 (px)
 THUMBNAIL_SIZE = 320
 
+# 側邊欄縮圖虛擬化參數（每側 LRU 快取上限、可視區上下預載張數）
+THUMBNAIL_CACHE_MAX_ITEMS = 250
+THUMBNAIL_PREFETCH_MARGIN = 8
+
 # 遮罩上限
 MAX_MASKS = 10
 
