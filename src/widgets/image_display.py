@@ -1,10 +1,11 @@
 import math
 import weakref
 from PyQt6.QtWidgets import QLabel, QScrollArea
-from PyQt6.QtGui import QPixmap, QPen, QColor, QPainter, QPolygonF, QCursor
+from PyQt6.QtGui import QPixmap, QPen, QColor, QPainter, QCursor
 from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QPoint
 
 from src.utils import get_line_abc, get_line_intersections
+from src.mask_renderer import draw_mask_polygon
 
 
 HANDLE_CURSORS = {
@@ -286,7 +287,7 @@ class ImageDisplayLabel(QLabel):
         # 1. 繪製已套用的遮罩 (不透明白 alpha = 255)
         if main_window and hasattr(main_window, 'applied_masks'):
             for mask in main_window.applied_masks:
-                self.draw_mask_polygon(painter, mask, alpha=255, scale=scale, margin_offset=8)
+                draw_mask_polygon(painter, mask, alpha=255, scale=scale, margin_offset=8)
 
         def draw_marker(cx, cy):
             pen_black = QPen(QColor("black"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
@@ -306,7 +307,7 @@ class ImageDisplayLabel(QLabel):
                 xm, ym = main_window.crop_mouse_pos.x(), main_window.crop_mouse_pos.y()
                 S = 1.0 if (A * xm + B * ym + C) >= 0 else -1.0
                 preview_mask = {'line': (A, B, C), 'side': S}
-                self.draw_mask_polygon(painter, preview_mask, alpha=178, scale=scale, margin_offset=8)
+                draw_mask_polygon(painter, preview_mask, alpha=178, scale=scale, margin_offset=8)
 
             if main_window.crop_p1:
                 p1 = main_window.crop_p1
@@ -410,63 +411,6 @@ class ImageDisplayLabel(QLabel):
             draw_marker(tx, ty)
 
         painter.end()
-
-    def draw_mask_polygon(self, painter, mask, alpha, scale, margin_offset=8):
-        if 'rect' in mask:
-            left, top, w, h = mask['rect']
-            r_left = margin_offset + left * scale
-            r_top = margin_offset + top * scale
-            r_w = w * scale
-            r_h = h * scale
-            painter.save()
-            painter.setBrush(QColor(255, 255, 255, alpha))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRect(QRectF(r_left, r_top, r_w, r_h))
-            painter.restore()
-            return
-
-        A, B, C = mask['line']
-        S = mask['side']
-
-        length = math.sqrt(A * A + B * B)
-        if length == 0:
-            return
-
-        nx = (A / length) * S
-        ny = (B / length) * S
-
-        ux = -ny
-        uy = nx
-
-        if abs(A) > abs(B):
-            ref_x = -C / A
-            ref_y = 0.0
-        else:
-            ref_x = 0.0
-            ref_y = -C / B
-
-        L = 1000000.0
-        v1_x = ref_x - L * ux
-        v1_y = ref_y - L * uy
-        v2_x = ref_x + L * ux
-        v2_y = ref_y + L * uy
-        v3_x = v2_x + L * nx
-        v3_y = v2_y + L * ny
-        v4_x = v1_x + L * nx
-        v4_y = v1_y + L * ny
-
-        p1 = QPointF(margin_offset + v1_x * scale, margin_offset + v1_y * scale)
-        p2 = QPointF(margin_offset + v2_x * scale, margin_offset + v2_y * scale)
-        p3 = QPointF(margin_offset + v3_x * scale, margin_offset + v3_y * scale)
-        p4 = QPointF(margin_offset + v4_x * scale, margin_offset + v4_y * scale)
-
-        poly = QPolygonF([p1, p2, p3, p4])
-
-        painter.save()
-        painter.setBrush(QColor(255, 255, 255, alpha))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawPolygon(poly)
-        painter.restore()
 
     def wheelEvent(self, event):
         if self.original_pixmap and not self.original_pixmap.isNull():

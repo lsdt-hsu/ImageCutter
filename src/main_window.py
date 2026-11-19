@@ -1,16 +1,16 @@
 import os
-import re
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QFileDialog, QSplitter,
     QFrame, QMessageBox
 )
-from PyQt6.QtGui import QPixmap, QKeySequence, QPen, QColor, QPainter, QCursor, QImage, QIcon, QShortcut
+from PyQt6.QtGui import QPixmap, QKeySequence, QPen, QColor, QPainter, QCursor, QIcon, QShortcut
 from PyQt6.QtCore import Qt, QSize, QPoint, QRect, QTimer, QDateTime
 
-from src.constants import ASSETS_DIR, VALID_IMAGE_EXTS, THUMBNAIL_SIZE, MAX_MASKS
+from src.constants import ASSETS_DIR, VALID_IMAGE_EXTS, MAX_MASKS
 from src.utils import natural_sort_key_fn, get_line_abc
 from src.settings_manager import SettingsManager
+from src.exporter import ExportError, export_cropped_image
 from src.dialogs import CropConfirmDialog, RemoveSelectionConfirmDialog, ClearAllCropsConfirmDialog
 from src.widgets import (
     ImageDisplayLabel, ImageScrollArea, ExportSidebar,
@@ -659,77 +659,25 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            x1, y1 = self.image_display.crop_topleft.x(), self.image_display.crop_topleft.y()
-            x2, y2 = self.image_display.crop_bottomright.x(), self.image_display.crop_bottomright.y()
+            new_file_path, pixmap = export_cropped_image(
+                source_path=self.selected_file_path,
+                p1=self.image_display.crop_topleft,
+                p2=self.image_display.crop_bottomright,
+                applied_masks=self.applied_masks,
+                export_folder=self.export_folder,
+            )
+            self.export_sidebar.append_thumbnail(new_file_path, pixmap)
 
-            left, right = min(x1, x2), max(x1, x2)
-            top, bottom = min(y1, y2), max(y1, y2)
-            w = right - left + 1
-            h = bottom - top + 1
-
-            if w <= 0 or h <= 0:
-                return
-
-            files = [
-                f for f in os.listdir(self.export_folder)
-                if f.lower().endswith(VALID_IMAGE_EXTS)
-            ]
-
-            if files:
-                files.sort(key=natural_sort_key_fn)
-                last_file = files[-1]
-                stem, _ = os.path.splitext(last_file)
-
-                match = re.search(r'(\d+)$', stem)
-                if match:
-                    num_str = match.group(1)
-                    num_val = int(num_str)
-                    prefix = stem[:-len(num_str)]
-                    new_val = num_val + 1
-                    width = max(len(num_str), 3)
-                    new_stem = f"{prefix}{new_val:0{width}d}"
-                else:
-                    new_stem = f"{stem}001"
-            else:
-                new_stem = "001"
-
-            original_image = QImage(self.selected_file_path)
-            if original_image.isNull():
-                QMessageBox.critical(self, "錯誤", "無法讀取原始影像。")
-                return
-
-            if self.applied_masks:
-                original_image = original_image.convertToFormat(QImage.Format.Format_ARGB32)
-                image_painter = QPainter(original_image)
-                image_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                for mask in self.applied_masks:
-                    self.image_display.draw_mask_polygon(image_painter, mask, alpha=255, scale=1.0, margin_offset=0)
-                image_painter.end()
-
-            cropped_image = original_image.copy(left, top, w, h)
-            original_image = None
-            new_file_path = os.path.join(self.export_folder, f"{new_stem}.png")
-
-            if cropped_image.save(new_file_path, "PNG"):
-                thumb_size = cropped_image.size().scaled(THUMBNAIL_SIZE, THUMBNAIL_SIZE, Qt.AspectRatioMode.KeepAspectRatio)
-                scaled_qimg = cropped_image.scaled(
-                    thumb_size,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation
-                )
-                pixmap = QPixmap.fromImage(scaled_qimg)
-                scaled_qimg = None
-
-                self.export_sidebar.append_thumbnail(new_file_path, pixmap)
-
-                self.image_display.crop_topleft = None
-                self.image_display.crop_bottomright = None
-                self._hovering_yellow_edge = False
-                self.image_display.update()
-                self.update_crop_export_button_visibility()
-                self.update_operation_hint()
-            else:
-                QMessageBox.critical(self, "錯誤", "儲存剪裁影像失敗。")
+            self.image_display.crop_topleft = None
+            self.image_display.crop_bottomright = None
+            self._hovering_yellow_edge = False
+            self.image_display.update()
+            self.update_crop_export_button_visibility()
+            self.update_operation_hint()
+        except ValueError:
+            return
+        except ExportError as e:
+            QMessageBox.critical(self, "錯誤", str(e))
         except Exception as e:
             QMessageBox.critical(self, "錯誤", f"導出發生錯誤：\n{str(e)}")
 
