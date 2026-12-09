@@ -16,7 +16,13 @@ from src.constants import (
     EXPORT_FORMAT_PNG,
     MAX_MASKS,
 )
-from src.cutters import OneCutMaskItem, PolygonMaskItem, RectMaskItem, create_default_cutter_registry
+from src.cutters import (
+    OneCutMaskItem,
+    PolygonMaskItem,
+    RectMaskItem,
+    RegionMaskItem,
+    create_default_cutter_registry,
+)
 from src.editor_state import EditorState, ToolMode
 from src.exporter import export_cropped_image
 from src.main_window import MainWindow
@@ -111,37 +117,46 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertGreater(c.blue(), c.red() + 20)
 
     def test_radial_menu_dynamic_sectors_and_hit_test(self):
-        # 預設 3 種裁切器 + 框選 + Redo + Undo -> 6 格各 60°
+        # 預設 4 種裁切器 + 框選 + Redo + Undo -> 7 格各 360/7°
         menu = RadialMenuWidget()
-        self.assertEqual(len(menu.sectors), 6)
+        self.assertEqual(len(menu.sectors), 7)
         self.assertEqual(
             [s['id'] for s in menu.sectors],
-            ['select_box', 'one_cut', 'polygon_cutter', 'rect_cutter', 'redo', 'undo'],
+            ['select_box', 'one_cut', 'polygon_cutter', 'rect_cutter', 'magic_wand', 'redo', 'undo'],
         )
-        self.assertAlmostEqual(menu.sectors[0]['span_deg'], 60.0)
+        span_7 = 360.0 / 7.0
+        self.assertAlmostEqual(menu.sectors[0]['span_deg'], span_7)
         cx = menu.width() / 2.0
         cy = menu.height() / 2.0
         r = 55.0
         self.assertEqual(menu._hit_test(QPointF(cx, cy - r)), 'select_box')
+        magic_deg = (90.0 - 4 * span_7) % 360.0
+        redo_deg = (90.0 - 5 * span_7) % 360.0
+        undo_deg = (90.0 - 6 * span_7) % 360.0
         self.assertEqual(
-            menu._hit_test(QPointF(cx + r * math.cos(math.radians(150.0)), cy - r * math.sin(math.radians(150.0)))),
-            'undo',
+            menu._hit_test(QPointF(cx + r * math.cos(math.radians(magic_deg)), cy - r * math.sin(math.radians(magic_deg)))),
+            'magic_wand',
         )
         self.assertEqual(
-            menu._hit_test(QPointF(cx + r * math.cos(math.radians(210.0)), cy - r * math.sin(math.radians(210.0)))),
+            menu._hit_test(QPointF(cx + r * math.cos(math.radians(redo_deg)), cy - r * math.sin(math.radians(redo_deg)))),
             'redo',
+        )
+        self.assertEqual(
+            menu._hit_test(QPointF(cx + r * math.cos(math.radians(undo_deg)), cy - r * math.sin(math.radians(undo_deg)))),
+            'undo',
         )
         self.assertEqual(menu._hit_test(QPointF(cx, cy)), 'center')
         self.assertIsNone(menu._hit_test(QPointF(cx, cy - 100)))
 
-        # 動態加入第 4 種假裁切器 -> 7 格各 360/7°
+        # 動態加入第 5 種假裁切器 -> 8 格各 45°
         registry = create_default_cutter_registry()
         registry.register(DummyCircleCutter())
         menu.set_cutters(registry.all_cutters())
-        self.assertEqual(len(menu.sectors), 7)
-        self.assertAlmostEqual(menu.sectors[0]['span_deg'], 360.0 / 7.0)
+        self.assertEqual(len(menu.sectors), 8)
+        self.assertAlmostEqual(menu.sectors[0]['span_deg'], 45.0)
         sector_ids = [s['id'] for s in menu.sectors]
         self.assertIn('dummy_circle', sector_ids)
+        self.assertIn('magic_wand', sector_ids)
         self.assertIn('redo', sector_ids)
 
         pm = QPixmap(menu.size())
@@ -677,6 +692,149 @@ class TestCutterIntegration(unittest.TestCase):
                     self.assertFalse(win.state.can_redo)
                 finally:
                     win.close()
+
+    def test_main_window_magic_wand_flow_draggable_panel_persistence_and_export(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_dir = os.path.join(tmpdir, "src")
+            export_dir = os.path.join(tmpdir, "out")
+            os.makedirs(src_dir, exist_ok=True)
+            os.makedirs(export_dir, exist_ok=True)
+
+            img_path = os.path.join(src_dir, "01.png")
+            src_img = create_solid_image(120, 120, "#ff0000")
+            # 右側半塊塗為藍色區塊 (60..119, 0..119)
+            for y in range(120):
+                for x in range(60, 120):
+                    src_img.setPixelColor(x, y, QColor("#2060e0"))
+            self.assertTrue(src_img.save(img_path, "PNG"))
+
+            saved_payloads: list[dict] = []
+            dummy_settings = {
+                "width": DEFAULT_WIN_WIDTH,
+                "height": DEFAULT_WIN_HEIGHT,
+                "x": DEFAULT_WIN_X,
+                "y": DEFAULT_WIN_Y,
+                "is_maximized": False,
+                "splitter_sizes": [220, 660, 220],
+                "show_source_sidebar": True,
+                "show_export_sidebar": True,
+                "source_folder": "",
+                "export_folder": "",
+                "export_format": EXPORT_FORMAT_PNG,
+                "mask_transparent": True,
+                "mask_color": "#ffffff",
+                "magic_wand_tolerance": 15,
+                "magic_wand_consider_alpha": True,
+            }
+            with patch("src.main_window.SettingsManager.load_settings", return_value=dict(dummy_settings)), \
+                 patch("src.main_window.SettingsManager.save_settings", side_effect=lambda s: saved_payloads.append(dict(s))):
+                win = MainWindow()
+                try:
+                    win.resize(900, 700)
+                    win.show()
+                    win.image_scroll_area.viewport().resize(500, 500)
+                    win.load_folder(src_dir, show_empty_warning=False)
+                    win.on_export_folder_changed(export_dir)
+
+                    # 先用 RectMaskItem 切一條縱線隔開藍色區右半 (90..94, 0..119)，驗證所見即所得取樣
+                    win.state.set_mask_style("#00ff00", False)
+                    self.assertTrue(win.commit_mask(RectMaskItem(rect=(90, 0, 5, 120))))
+
+                    # 進入近似色裁切器（應載入設定記憶 tolerance=15, consider_alpha=True）
+                    win.on_radial_action("magic_wand")
+                    wand = win.state.active_cutter
+                    self.assertEqual(wand.cutter_id, "magic_wand")
+                    self.assertEqual(wand.tolerance, 15)
+                    self.assertTrue(wand.consider_alpha)
+
+                    # 點擊左側藍色區域 (75, 40) -> 浮動面板顯示於點擊點旁，且僅選中 (60..89, 0..119)
+                    wand.on_left_click(win._canvas_context, QPointF(83, 48), QPoint(75, 40))
+                    panel = win.image_scroll_area.floating_panel
+                    self.assertTrue(panel.isVisible())
+                    self.assertEqual(wand.build_mask(win._canvas_context).bbox, (60, 0, 30, 120))
+
+                    # 模擬使用者拖曳浮動面板到自訂位置
+                    header = panel._header
+                    start_pos = panel.pos()
+                    g0 = panel.mapToGlobal(QPoint(10, 8))
+                    press = QMouseEvent(
+                        QEvent.Type.MouseButtonPress, QPointF(10, 8), QPointF(g0),
+                        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                    )
+                    move = QMouseEvent(
+                        QEvent.Type.MouseMove, QPointF(60, 48), QPointF(g0 + QPoint(50, 40)),
+                        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                    )
+                    release = QMouseEvent(
+                        QEvent.Type.MouseButtonRelease, QPointF(60, 48), QPointF(g0 + QPoint(50, 40)),
+                        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                    )
+                    panel.mousePressEvent(press)
+                    panel.mouseMoveEvent(move)
+                    panel.mouseReleaseEvent(release)
+                    self.assertTrue(panel.has_user_moved)
+                    dragged_pos = panel.pos()
+                    self.assertNotEqual(dragged_pos, start_pos)
+                    self.assertIsNotNone(header)
+
+                    # 調整門檻與 Alpha 後，連點其他藍區點不跳回原位
+                    opt_widget = wand._option_widget
+                    opt_widget.spin_tolerance.setValue(42)
+                    opt_widget.chk_consider_alpha.setChecked(False)
+                    self.assertEqual(wand.tolerance, 42)
+                    self.assertFalse(wand.consider_alpha)
+                    wand.on_left_click(win._canvas_context, QPointF(80, 70), QPoint(72, 62))
+                    self.assertEqual(panel.pos(), dragged_pos)
+
+                    # 套用為透明遮罩並回到 Normal 模式
+                    win.state.set_mask_style("#ffffff", True)
+                    opt_widget.btn_apply.click()
+                    self.assertTrue(win.state.is_normal)
+                    self.assertFalse(panel.isVisible())
+                    self.assertIsInstance(win.state.applied_masks[-1], RegionMaskItem)
+
+                    # 驗證合成圖結果、Undo 與 Redo（依目前畫布縮放比例對應像素座標）
+                    scale = win.image_display.get_current_scale()
+                    comp = win.image_display._get_composited_image(scale)
+                    self.assertEqual(comp.pixelColor(int(75 * scale), int(40 * scale)).alpha(), 0)
+                    self.assertEqual(comp.pixelColor(int(92 * scale), int(40 * scale)).name(), "#00ff00")
+                    self.assertEqual(comp.pixelColor(int(105 * scale), int(40 * scale)).name(), "#2060e0")
+                    self.assertEqual(comp.pixelColor(int(20 * scale), int(40 * scale)).name(), "#ff0000")
+
+                    win.undo_last_mask()
+                    comp_undo = win.image_display._get_composited_image(scale)
+                    self.assertEqual(comp_undo.pixelColor(int(75 * scale), int(40 * scale)).name(), "#2060e0")
+                    win.redo_last_mask()
+                    comp_redo = win.image_display._get_composited_image(scale)
+                    self.assertEqual(comp_redo.pixelColor(int(75 * scale), int(40 * scale)).alpha(), 0)
+
+                    # 導出 PNG 應保留透明區域
+                    win.state.crop_topleft = QPoint(0, 0)
+                    win.state.crop_bottomright = QPoint(119, 119)
+                    win.on_crop_export_clicked()
+                    exported_files = os.listdir(export_dir)
+                    self.assertEqual(len(exported_files), 1)
+                    exported_img = QImage(os.path.join(export_dir, exported_files[0]))
+                    self.assertEqual(exported_img.pixelColor(75, 40).alpha(), 0)
+                    self.assertEqual(exported_img.pixelColor(105, 40).name(), "#2060e0")
+                finally:
+                    win.close()
+
+            # 驗證 settings.json 持久化內容與重啟還原
+            self.assertTrue(saved_payloads)
+            last_saved = saved_payloads[-1]
+            self.assertEqual(last_saved["magic_wand_tolerance"], 42)
+            self.assertFalse(last_saved["magic_wand_consider_alpha"])
+
+            with patch("src.main_window.SettingsManager.load_settings", return_value=dict(last_saved)), \
+                 patch("src.main_window.SettingsManager.save_settings"):
+                win2 = MainWindow()
+                try:
+                    wand2 = win2.cutter_registry.get("magic_wand")
+                    self.assertEqual(wand2.tolerance, 42)
+                    self.assertFalse(wand2.consider_alpha)
+                finally:
+                    win2.close()
 
 
 if __name__ == "__main__":

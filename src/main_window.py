@@ -12,10 +12,12 @@ from src.constants import (
     VALID_IMAGE_EXTS,
     MAX_MASKS,
     EXPORT_FORMAT_PNG,
+    DEFAULT_MAGIC_WAND_TOLERANCE,
+    DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
 )
 from src.utils import natural_sort_key_fn
 from src.settings_manager import SettingsManager
-from src.exporter import ExportError, export_cropped_image
+from src.exporter import ExportError, _apply_masks_to_image, export_cropped_image
 from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG
 from src.cutters import create_default_cutter_registry
 from src.cutters.base import Cutter, MaskItem
@@ -80,6 +82,38 @@ class _MainWindowCanvasContext:
     def hide_floating_action(self) -> None:
         self._mw.image_scroll_area.hide_floating_action()
 
+    def sample_composited_image(self) -> Optional[QImage]:
+        state = self._mw.state
+        if state.has_temp_image:
+            base = state.temp_image.copy()
+        else:
+            pm = self._mw.image_display.original_pixmap
+            if pm is None or pm.isNull():
+                return None
+            base = pm.toImage()
+
+        if state.applied_masks:
+            base = _apply_masks_to_image(base, state.applied_masks)
+        return base
+
+    def show_floating_panel(
+        self,
+        widget: QWidget,
+        anchor_img_pt: QPoint,
+        *,
+        title: str = "",
+        preserve_user_pos: bool = True,
+    ) -> None:
+        self._mw.image_scroll_area.show_floating_panel(
+            widget,
+            anchor_img_pt,
+            title=title,
+            preserve_user_pos=preserve_user_pos,
+        )
+
+    def hide_floating_panel(self) -> None:
+        self._mw.image_scroll_area.hide_floating_panel()
+
 
 # Main Window application
 class MainWindow(QMainWindow):
@@ -110,6 +144,12 @@ class MainWindow(QMainWindow):
         self.export_format = self.settings["export_format"]
         self.mask_transparent = self.settings["mask_transparent"]
         self.mask_color = self.settings["mask_color"]
+        self.magic_wand_tolerance = self.settings.get(
+            "magic_wand_tolerance", DEFAULT_MAGIC_WAND_TOLERANCE
+        )
+        self.magic_wand_consider_alpha = self.settings.get(
+            "magic_wand_consider_alpha", DEFAULT_MAGIC_WAND_CONSIDER_ALPHA
+        )
 
         # GIF 提示狀態（僅於本次執行期間有效）
         self._has_shown_gif_open_notice = False
@@ -122,6 +162,13 @@ class MainWindow(QMainWindow):
 
         # 集中管理的畫布編輯狀態與裁切器註冊表
         self.cutter_registry = create_default_cutter_registry()
+        magic_wand = self.cutter_registry.get("magic_wand")
+        if magic_wand is not None and hasattr(magic_wand, "configure_settings"):
+            magic_wand.configure_settings(
+                tolerance=self.magic_wand_tolerance,
+                consider_alpha=self.magic_wand_consider_alpha,
+                on_settings_changed=self._on_magic_wand_settings_changed,
+            )
         self.state = EditorState()
         self.state.set_mask_style(self.mask_color, self.mask_transparent)
         self.last_esc_time = 0
@@ -361,6 +408,10 @@ class MainWindow(QMainWindow):
         self.shortcut_left.setEnabled(enabled)
         self.shortcut_right.setEnabled(enabled)
 
+    def _on_magic_wand_settings_changed(self, tolerance: int, consider_alpha: bool) -> None:
+        self.magic_wand_tolerance = int(tolerance)
+        self.magic_wand_consider_alpha = bool(consider_alpha)
+
     def _update_settings_button_tooltip(self):
         fmt_label = "PNG" if self.export_format == EXPORT_FORMAT_PNG else "原格式"
         color_label = "透明底色" if self.mask_transparent else self.mask_color.upper()
@@ -460,6 +511,7 @@ class MainWindow(QMainWindow):
             self.state.active_cutter.exit(self._canvas_context)
         self.state.exit_to_normal()
         self.image_scroll_area.hide_floating_action()
+        self.image_scroll_area.hide_floating_panel()
         self._sync_ui_for_mode_change(enabled=True)
 
     def handle_tool_left_click(self, click_pt: QPoint):
@@ -690,6 +742,8 @@ class MainWindow(QMainWindow):
             "export_format": self.export_format,
             "mask_transparent": self.mask_transparent,
             "mask_color": self.mask_color,
+            "magic_wand_tolerance": self.magic_wand_tolerance,
+            "magic_wand_consider_alpha": self.magic_wand_consider_alpha,
         }
         self.settings = settings
         SettingsManager.save_settings(settings)

@@ -1,0 +1,891 @@
+from __future__ import annotations
+
+import hashlib
+import math
+from collections.abc import Callable, Hashable
+from dataclasses import dataclass, field
+from typing import Optional
+
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QImage, QPainter, QPen, qRgba
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.constants import (
+    DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+    DEFAULT_MAGIC_WAND_TOLERANCE,
+    DEFAULT_MASK_COLOR,
+    MAGIC_WAND_MAX_TOLERANCE,
+    MAGIC_WAND_MIN_TOLERANCE,
+)
+from src.cutters.base import CanvasContext, Cutter, MaskItem
+from src.cutters.helpers import draw_cross_marker
+
+try:
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+
+    HAS_CV2_ACCEL = True
+except ImportError:  # pragma: no cover - 依環境是否安裝加速套件而定
+    cv2 = None
+    np = None
+    HAS_CV2_ACCEL = False
+
+
+_DEBOUNCE_PIXEL_THRESHOLD = 500_000
+_DEBOUNCE_DELAY_MS = 60
+
+
+def _clamp_tolerance(value: int) -> int:
+    return max(MAGIC_WAND_MIN_TOLERANCE, min(MAGIC_WAND_MAX_TOLERANCE, int(value)))
+
+
+def qimage_to_rgba8888(image: QImage) -> QImage:
+    """將任意 QImage 轉為非 Premultiplied 的 Format_RGBA8888 格式。"""
+    if image.format() == QImage.Format.Format_RGBA8888:
+        return image
+    return image.convertToFormat(QImage.Format.Format_RGBA8888)
+
+
+def qimage_rgba_to_numpy(rgba_img: QImage) -> "np.ndarray":
+    """將 Format_RGBA8888 QImage 轉為唯讀或複製的 (H, W, 4) uint8 ndarray。"""
+    w = rgba_img.width()
+    h = rgba_img.height()
+    bpl = rgba_img.bytesPerLine()
+    ptr = rgba_img.constBits()
+    ptr.setsize(h * bpl)
+    arr = np.frombuffer(ptr, dtype=np.uint8).reshape((h, bpl))
+    return arr[:, : w * 4].reshape((h, w, 4)).copy()
+
+
+def compute_distance_map_np(
+    rgba_arr: "np.ndarray",
+    sx: int,
+    sy: int,
+    *,
+    consider_alpha: bool,
+) -> "np.ndarray":
+    """計算整張 RGBA 影像各像素相對於種子點 (sx, sy) 的色彩距離圖（uint8, 0..255）。"""
+    sr = int(rgba_arr[sy, sx, 0])
+    sg = int(rgba_arr[sy, sx, 1])
+    sb = int(rgba_arr[sy, sx, 2])
+    sa = int(rgba_arr[sy, sx, 3])
+
+    if consider_alpha and sa == 0:
+        return rgba_arr[:, :, 3].copy()
+
+    dr = rgba_arr[:, :, 0].astype(np.int32) - sr
+    dg = rgba_arr[:, :, 1].astype(np.int32) - sg
+    db = rgba_arr[:, :, 2].astype(np.int32) - sb
+    sq_sum = dr * dr + dg * dg + db * db
+    d_rgb = np.ceil(np.sqrt(sq_sum / 3.0)).astype(np.uint8)
+
+    if consider_alpha:
+        da = np.abs(rgba_arr[:, :, 3].astype(np.int16) - sa).astype(np.uint8)
+        return np.maximum(d_rgb, da)
+    return d_rgb
+
+
+def flood_fill_from_dist_map_cv2(
+    dist_map: "np.ndarray",
+    sx: int,
+    sy: int,
+    tolerance: int,
+) -> Optional[tuple[tuple[int, int, int, int], bytes]]:
+    """依預計算距離圖使用 OpenCV 4-連通 Flood Fill 並回傳緊密 (bbox, mask_bytes)。"""
+    h, w = dist_map.shape
+    if not (0 <= sx < w and 0 <= sy < h):
+        return None
+    tol = _clamp_tolerance(tolerance)
+
+    within = (dist_map <= tol).astype(np.uint8)
+    ff_mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
+    cv2.floodFill(
+        within,
+        ff_mask,
+        (sx, sy),
+        2,
+        0,
+        0,
+        4 | (1 << 8) | cv2.FLOODFILL_MASK_ONLY,
+    )
+    selected = ff_mask[1:-1, 1:-1]
+    ys, xs = np.nonzero(selected)
+    if ys.size == 0:
+        return None
+
+    left = int(xs.min())
+    right = int(xs.max())
+    top = int(ys.min())
+    bottom = int(ys.max())
+    cropped = np.ascontiguousarray(selected[top : bottom + 1, left : right + 1])
+    bbox = (left, top, right - left + 1, bottom - top + 1)
+    return bbox, cropped.tobytes()
+
+
+def flood_fill_rgba_python(
+    rgba_img: QImage,
+    sx: int,
+    sy: int,
+    tolerance: int,
+    *,
+    consider_alpha: bool,
+) -> Optional[tuple[tuple[int, int, int, int], bytes]]:
+    """純 Python Scanline 4-連通 Flood Fill Fallback，數學條件與加速引擎完全一致。"""
+    w = rgba_img.width()
+    h = rgba_img.height()
+    if w <= 0 or h <= 0 or not (0 <= sx < w and 0 <= sy < h):
+        return None
+
+    tol = _clamp_tolerance(tolerance)
+    bpl = rgba_img.bytesPerLine()
+    ptr = rgba_img.constBits()
+    ptr.setsize(h * bpl)
+    buf = memoryview(ptr)
+
+    off0 = sy * bpl + sx * 4
+    sr, sg, sb, sa = buf[off0], buf[off0 + 1], buf[off0 + 2], buf[off0 + 3]
+    transparent_seed = consider_alpha and (sa == 0)
+    max_sq = 3 * tol * tol
+
+    def _matches(offset: int) -> bool:
+        a = buf[offset + 3]
+        if transparent_seed:
+            return a <= tol
+        if consider_alpha and abs(a - sa) > tol:
+            return False
+        dr = buf[offset] - sr
+        dg = buf[offset + 1] - sg
+        db = buf[offset + 2] - sb
+        return (dr * dr + dg * dg + db * db) <= max_sq
+
+    visited = bytearray(w * h)
+    stack = [(sx, sy)]
+    min_x = sx
+    max_x = sx
+    min_y = sy
+    max_y = sy
+    has_any = False
+
+    while stack:
+        x, y = stack.pop()
+        row_v = y * w
+        if visited[row_v + x]:
+            continue
+        row_b = y * bpl
+        if not _matches(row_b + x * 4):
+            continue
+
+        lx = x
+        while lx > 0:
+            nx = lx - 1
+            if visited[row_v + nx] or not _matches(row_b + nx * 4):
+                break
+            lx = nx
+
+        rx = x
+        while rx < w - 1:
+            nx = rx + 1
+            if visited[row_v + nx] or not _matches(row_b + nx * 4):
+                break
+            rx = nx
+
+        span_len = rx - lx + 1
+        visited[row_v + lx : row_v + rx + 1] = b"\x01" * span_len
+        has_any = True
+        if lx < min_x:
+            min_x = lx
+        if rx > max_x:
+            max_x = rx
+        if y < min_y:
+            min_y = y
+        if y > max_y:
+            max_y = y
+
+        for ny in (y - 1, y + 1):
+            if 0 <= ny < h:
+                nrow_v = ny * w
+                nrow_b = ny * bpl
+                in_span = False
+                for cx in range(lx, rx + 1):
+                    if visited[nrow_v + cx]:
+                        in_span = False
+                        continue
+                    if _matches(nrow_b + cx * 4):
+                        if not in_span:
+                            stack.append((cx, ny))
+                            in_span = True
+                    else:
+                        in_span = False
+
+    if not has_any:
+        return None
+
+    bw = max_x - min_x + 1
+    bh = max_y - min_y + 1
+    cropped = bytearray(bw * bh)
+    for row in range(bh):
+        src_start = (min_y + row) * w + min_x
+        dst_start = row * bw
+        cropped[dst_start : dst_start + bw] = visited[src_start : src_start + bw]
+
+    return (min_x, min_y, bw, bh), bytes(cropped)
+
+
+def flood_fill_region(
+    image: QImage,
+    seed: QPoint | tuple[int, int],
+    tolerance: int,
+    *,
+    consider_alpha: bool = True,
+    engine: str = "auto",
+) -> Optional[tuple[tuple[int, int, int, int], bytes]]:
+    """執行 4-連通近似色區域選取，回傳緊密 (bbox, mask_data) 或 None。"""
+    if image is None or image.isNull():
+        return None
+    sx, sy = (seed.x(), seed.y()) if isinstance(seed, QPoint) else (int(seed[0]), int(seed[1]))
+    w, h = image.width(), image.height()
+    if not (0 <= sx < w and 0 <= sy < h):
+        return None
+
+    rgba_img = qimage_to_rgba8888(image)
+    use_cv2 = (engine == "cv2") or (engine == "auto" and HAS_CV2_ACCEL)
+    if use_cv2:
+        if not HAS_CV2_ACCEL:
+            raise RuntimeError("cv2/numpy 尚未安裝，無法使用 cv2 Flood Fill 引擎。")
+        rgba_arr = qimage_rgba_to_numpy(rgba_img)
+        dist_map = compute_distance_map_np(rgba_arr, sx, sy, consider_alpha=consider_alpha)
+        return flood_fill_from_dist_map_cv2(dist_map, sx, sy, tolerance)
+
+    return flood_fill_rgba_python(
+        rgba_img,
+        sx,
+        sy,
+        tolerance,
+        consider_alpha=consider_alpha,
+    )
+
+
+def build_outline_image(bbox: tuple[int, int, int, int], mask_data: bytes) -> Optional[QImage]:
+    """依選取區域遮罩建立外擴 1px 高對比輪廓圖（0=透明, 1=深底, 2=琥珀色邊線）。"""
+    _, _, w, h = bbox
+    if w <= 0 or h <= 0 or len(mask_data) < w * h:
+        return None
+
+    out_w = w + 2
+    out_h = h + 2
+
+    if HAS_CV2_ACCEL:
+        mask_arr = np.frombuffer(mask_data[: w * h], dtype=np.uint8).reshape((h, w)) > 0
+        padded = np.zeros((out_h, out_w), dtype=bool)
+        padded[1 : h + 1, 1 : w + 1] = mask_arr
+
+        # 內邊界：本身為 1 且 4-鄰居有 0
+        inner_edge = mask_arr & (
+            (~padded[0:h, 1 : w + 1])
+            | (~padded[2 : h + 2, 1 : w + 1])
+            | (~padded[1 : h + 1, 0:w])
+            | (~padded[1 : h + 1, 2 : w + 2])
+        )
+        # 外框深底：本身為 0 且 4-鄰居有 1
+        outer_halo = (~padded) & (
+            np.pad(padded, 1, mode="constant")[0:out_h, 1 : out_w + 1]
+            | np.pad(padded, 1, mode="constant")[2 : out_h + 2, 1 : out_w + 1]
+            | np.pad(padded, 1, mode="constant")[1 : out_h + 1, 0:out_w]
+            | np.pad(padded, 1, mode="constant")[1 : out_h + 1, 2 : out_w + 2]
+        )
+        out_arr = np.zeros((out_h, out_w), dtype=np.uint8)
+        out_arr[outer_halo] = 1
+        out_arr[1 : h + 1, 1 : w + 1][inner_edge] = 2
+        raw = out_arr.tobytes()
+    else:
+        out_buf = bytearray(out_w * out_h)
+        # 標記外圍 1px 深底（0 的像素只要有任一 4-鄰居為 1）
+        # 並標記內側 1px 亮邊（1 的像素只要有任一 4-鄰居為 0）
+        for y in range(h):
+            row_off = y * w
+            for x in range(w):
+                if mask_data[row_off + x]:
+                    up = y > 0 and mask_data[(y - 1) * w + x]
+                    down = y < h - 1 and mask_data[(y + 1) * w + x]
+                    left = x > 0 and mask_data[row_off + x - 1]
+                    right = x < w - 1 and mask_data[row_off + x + 1]
+                    if not (up and down and left and right):
+                        out_buf[(y + 1) * out_w + (x + 1)] = 2
+                        if not up:
+                            out_buf[y * out_w + (x + 1)] = 1
+                        if not down:
+                            out_buf[(y + 2) * out_w + (x + 1)] = 1
+                        if not left:
+                            out_buf[(y + 1) * out_w + x] = 1
+                        if not right:
+                            out_buf[(y + 1) * out_w + (x + 2)] = 1
+        raw = bytes(out_buf)
+
+    img = QImage(raw, out_w, out_h, out_w, QImage.Format.Format_Indexed8)
+    img.setColorTable(
+        [
+            qRgba(0, 0, 0, 0),
+            qRgba(15, 23, 42, 230),
+            qRgba(245, 158, 11, 255),
+        ]
+    )
+    return img.copy()
+
+
+@dataclass(frozen=True)
+class RegionMaskItem(MaskItem):
+    """像素級區域影像遮罩資料與繪製實作（精準貼合單像素並支援孔洞）。"""
+
+    bbox: tuple[int, int, int, int]  # (left, top, width, height)
+    mask_data: bytes
+    mask_digest: bytes = field(default=b"", repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.mask_digest:
+            digest = hashlib.blake2b(self.mask_data, digest_size=16).digest()
+            object.__setattr__(self, "mask_digest", digest)
+
+    def cache_key(self) -> Hashable:
+        return ("region_mask", self.bbox, self.mask_digest, self.transparent, self.color)
+
+    def draw(
+        self,
+        painter: QPainter,
+        *,
+        alpha: int = 255,
+        scale: float = 1.0,
+        margin_offset: float = 0.0,
+        color: QColor | str | None = None,
+        transparent: bool | None = None,
+    ) -> None:
+        left, top, w, h = self.bbox
+        if w <= 0 or h <= 0 or len(self.mask_data) < w * h:
+            return
+
+        clamped_alpha = max(0, min(255, int(alpha)))
+        is_transparent = self.transparent if transparent is None else bool(transparent)
+        mask_color = self.color if color is None else color
+
+        mask_img = QImage(self.mask_data, w, h, w, QImage.Format.Format_Indexed8)
+        painter.save()
+        if is_transparent:
+            mask_img.setColorTable([qRgba(0, 0, 0, 0), qRgba(0, 0, 0, clamped_alpha)])
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+        else:
+            c = QColor(mask_color) if mask_color is not None else QColor(DEFAULT_MASK_COLOR)
+            if not c.isValid():
+                c = QColor(DEFAULT_MASK_COLOR)
+            mask_img.setColorTable(
+                [qRgba(0, 0, 0, 0), qRgba(c.red(), c.green(), c.blue(), clamped_alpha)]
+            )
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+
+        target_rect = QRectF(
+            margin_offset + left * scale,
+            margin_offset + top * scale,
+            w * scale,
+            h * scale,
+        )
+        painter.drawImage(target_rect, mask_img)
+        painter.restore()
+
+
+class _ToleranceSpinBox(QSpinBox):
+    """支援於數字框內直接按 Enter 套用與 Esc 返回的數值框。"""
+
+    apply_requested = pyqtSignal()
+    cancel_requested = pyqtSignal()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.interpretText()
+            self.apply_requested.emit()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Escape:
+            self.cancel_requested.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class _MagicWandOptionWidget(QWidget):
+    """近似色裁切器浮動參數面板內容（門檻滑桿／數值框、Alpha 切換、套用按鈕）。"""
+
+    tolerance_changed = pyqtSignal(int, bool)  # (value, immediate)
+    consider_alpha_changed = pyqtSignal(bool)
+    apply_requested = pyqtSignal()
+    cancel_requested = pyqtSignal()
+
+    def __init__(self, tolerance: int, consider_alpha: bool, parent=None):
+        super().__init__(parent)
+        self._syncing = False
+        self._slider_pressed = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        # 第一列：門檻滑桿 + SpinBox
+        tol_row = QHBoxLayout()
+        tol_row.setContentsMargins(0, 0, 0, 0)
+        tol_row.setSpacing(8)
+
+        lbl_tol = QLabel("門檻", self)
+        lbl_tol.setObjectName("MagicWandLabel")
+        tol_row.addWidget(lbl_tol)
+
+        self.slider_tolerance = QSlider(Qt.Orientation.Horizontal, self)
+        self.slider_tolerance.setObjectName("MagicWandSlider")
+        self.slider_tolerance.setRange(MAGIC_WAND_MIN_TOLERANCE, MAGIC_WAND_MAX_TOLERANCE)
+        self.slider_tolerance.setFixedWidth(120)
+        self.slider_tolerance.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        tol_row.addWidget(self.slider_tolerance)
+
+        self.spin_tolerance = _ToleranceSpinBox(self)
+        self.spin_tolerance.setObjectName("MagicWandSpinBox")
+        self.spin_tolerance.setRange(MAGIC_WAND_MIN_TOLERANCE, MAGIC_WAND_MAX_TOLERANCE)
+        self.spin_tolerance.setFixedSize(74, 26)
+        tol_row.addWidget(self.spin_tolerance)
+
+        layout.addLayout(tol_row)
+
+        # 第二列：考量透明度 + ✓ 套用
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(0, 0, 0, 0)
+        action_row.setSpacing(10)
+
+        self.chk_consider_alpha = QCheckBox("考量透明度", self)
+        self.chk_consider_alpha.setObjectName("MagicWandCheckBox")
+        self.chk_consider_alpha.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        action_row.addWidget(self.chk_consider_alpha)
+
+        action_row.addStretch()
+
+        self.btn_apply = QPushButton("✓ 套用", self)
+        self.btn_apply.setObjectName("MagicWandApplyButton")
+        self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_apply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        action_row.addWidget(self.btn_apply)
+
+        layout.addLayout(action_row)
+
+        self.sync_values(tolerance, consider_alpha)
+
+        self.slider_tolerance.sliderPressed.connect(self._on_slider_pressed)
+        self.slider_tolerance.sliderReleased.connect(self._on_slider_released)
+        self.slider_tolerance.valueChanged.connect(self._on_slider_value_changed)
+        self.spin_tolerance.valueChanged.connect(self._on_spin_value_changed)
+        self.spin_tolerance.apply_requested.connect(self.apply_requested)
+        self.spin_tolerance.cancel_requested.connect(self.cancel_requested)
+        self.chk_consider_alpha.toggled.connect(self._on_alpha_toggled)
+        self.btn_apply.clicked.connect(self.apply_requested)
+
+    def sync_values(self, tolerance: int, consider_alpha: bool) -> None:
+        self._syncing = True
+        try:
+            tol = _clamp_tolerance(tolerance)
+            self.slider_tolerance.setValue(tol)
+            self.spin_tolerance.setValue(tol)
+            self.chk_consider_alpha.setChecked(bool(consider_alpha))
+        finally:
+            self._syncing = False
+
+    def _on_slider_pressed(self) -> None:
+        self._slider_pressed = True
+
+    def _on_slider_released(self) -> None:
+        self._slider_pressed = False
+        if not self._syncing:
+            self.tolerance_changed.emit(self.slider_tolerance.value(), True)
+
+    def _on_slider_value_changed(self, value: int) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            self.spin_tolerance.setValue(value)
+        finally:
+            self._syncing = False
+        self.tolerance_changed.emit(value, not self._slider_pressed)
+
+    def _on_spin_value_changed(self, value: int) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            self.slider_tolerance.setValue(value)
+        finally:
+            self._syncing = False
+        self.tolerance_changed.emit(value, True)
+
+    def _on_alpha_toggled(self, checked: bool) -> None:
+        if not self._syncing:
+            self.consider_alpha_changed.emit(bool(checked))
+
+
+class MagicWandCutter(Cutter):
+    """近似色裁切器：點擊取樣 -> 旁側浮動列調整門檻與 Alpha -> Enter 或套用確認。"""
+
+    cutter_id = "magic_wand"
+    display_name = "近似色裁切"
+    accent = "amber"
+    menu_accent_hex = "#d97706"
+
+    _HINTS: dict[int, tuple[str, str, str]] = {
+        0: ("近似色裁切", "點擊欲選取的近似色區域", "amber"),
+        1: ("近似色裁切", "調整門檻或改點其他位置，按 Enter／套用確認", "amber"),
+    }
+
+    def __init__(
+        self,
+        *,
+        tolerance: int = DEFAULT_MAGIC_WAND_TOLERANCE,
+        consider_alpha: bool = DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+        on_settings_changed: Optional[Callable[[int, bool], None]] = None,
+        engine: str = "auto",
+    ):
+        self.tolerance: int = _clamp_tolerance(tolerance)
+        self.consider_alpha: bool = bool(consider_alpha)
+        self._on_settings_changed = on_settings_changed
+        self._engine: str = engine
+
+        self.phase: int = 0
+        self.seed_point: Optional[QPoint] = None
+        self._sampled_rgba: Optional[QImage] = None
+        self._cached_rgba_arr = None
+        self._cached_dist_map = None
+        self._cached_dist_key: Optional[tuple[int, int, bool]] = None
+        self._draft_mask: Optional[RegionMaskItem] = None
+        self._outline_image: Optional[QImage] = None
+
+        self._active_ctx: Optional[CanvasContext] = None
+        self._option_widget: Optional[_MagicWandOptionWidget] = None
+        self._debounce_timer: Optional[QTimer] = None
+        self._pending_recompute: bool = False
+
+    def configure_settings(
+        self,
+        *,
+        tolerance: Optional[int] = None,
+        consider_alpha: Optional[bool] = None,
+        on_settings_changed: Optional[Callable[[int, bool], None]] = None,
+    ) -> None:
+        """從主程式設定注入記憶的門檻／Alpha 開關與持久化 Callback。"""
+        if tolerance is not None:
+            self.tolerance = _clamp_tolerance(tolerance)
+        if consider_alpha is not None:
+            self.consider_alpha = bool(consider_alpha)
+        if on_settings_changed is not None:
+            self._on_settings_changed = on_settings_changed
+        if self._option_widget is not None:
+            self._option_widget.sync_values(self.tolerance, self.consider_alpha)
+
+    def _clear_draft(self) -> None:
+        self._draft_mask = None
+        self._outline_image = None
+        self._cached_dist_map = None
+        self._cached_dist_key = None
+        self._pending_recompute = False
+        if self._debounce_timer is not None:
+            self._debounce_timer.stop()
+
+    def reset(self) -> None:
+        self.phase = 0
+        self.seed_point = None
+        self._sampled_rgba = None
+        self._cached_rgba_arr = None
+        self._clear_draft()
+
+    def enter(self, ctx: CanvasContext) -> None:
+        super().enter(ctx)
+        self._active_ctx = ctx
+
+    def exit(self, ctx: CanvasContext) -> None:
+        self._active_ctx = None
+        super().exit(ctx)
+
+    def get_hint(self) -> tuple[str, str, str]:
+        return self._HINTS.get(self.phase, self._HINTS[0])
+
+    def _notify_settings_changed(self) -> None:
+        if self._on_settings_changed is not None:
+            self._on_settings_changed(self.tolerance, self.consider_alpha)
+
+    def _ensure_option_widget(self) -> _MagicWandOptionWidget:
+        if self._option_widget is None:
+            widget = _MagicWandOptionWidget(self.tolerance, self.consider_alpha)
+            widget.tolerance_changed.connect(self._on_panel_tolerance_changed)
+            widget.consider_alpha_changed.connect(self._on_panel_alpha_changed)
+            widget.apply_requested.connect(self._on_panel_apply_requested)
+            widget.cancel_requested.connect(self._on_panel_cancel_requested)
+            self._option_widget = widget
+        else:
+            self._option_widget.sync_values(self.tolerance, self.consider_alpha)
+        return self._option_widget
+
+    def _on_panel_tolerance_changed(self, value: int, immediate: bool) -> None:
+        if self._active_ctx is not None:
+            self.set_tolerance(self._active_ctx, value, immediate=immediate)
+
+    def _on_panel_alpha_changed(self, checked: bool) -> None:
+        if self._active_ctx is not None:
+            self.set_consider_alpha(self._active_ctx, checked)
+
+    def _on_panel_apply_requested(self) -> None:
+        if self._active_ctx is not None:
+            self.apply_cut(self._active_ctx)
+
+    def _on_panel_cancel_requested(self) -> None:
+        if self._active_ctx is not None:
+            if not self.on_back_or_cancel(self._active_ctx):
+                self._active_ctx.cancel_cutter()
+
+    def _ensure_sampled_image(self, ctx: CanvasContext) -> Optional[QImage]:
+        if self._sampled_rgba is not None and not self._sampled_rgba.isNull():
+            return self._sampled_rgba
+        sampled = ctx.sample_composited_image()
+        if sampled is None or sampled.isNull():
+            return None
+        self._sampled_rgba = qimage_to_rgba8888(sampled)
+        self._cached_rgba_arr = None
+        self._cached_dist_map = None
+        self._cached_dist_key = None
+        return self._sampled_rgba
+
+    def _use_cv2_engine(self) -> bool:
+        return (self._engine == "cv2") or (self._engine == "auto" and HAS_CV2_ACCEL)
+
+    def _should_debounce(self) -> bool:
+        if self._use_cv2_engine() or self._sampled_rgba is None:
+            return False
+        return (self._sampled_rgba.width() * self._sampled_rgba.height()) > _DEBOUNCE_PIXEL_THRESHOLD
+
+    def _recompute_selection(self) -> None:
+        self._pending_recompute = False
+        if self.seed_point is None or self._sampled_rgba is None or self._sampled_rgba.isNull():
+            self._draft_mask = None
+            self._outline_image = None
+            return
+
+        sx, sy = self.seed_point.x(), self.seed_point.y()
+        w, h = self._sampled_rgba.width(), self._sampled_rgba.height()
+        if not (0 <= sx < w and 0 <= sy < h):
+            self._draft_mask = None
+            self._outline_image = None
+            return
+
+        if self._use_cv2_engine():
+            if not HAS_CV2_ACCEL:
+                raise RuntimeError("cv2/numpy 尚未安裝，無法使用 cv2 Flood Fill 引擎。")
+            if self._cached_rgba_arr is None:
+                self._cached_rgba_arr = qimage_rgba_to_numpy(self._sampled_rgba)
+            dist_key = (sx, sy, self.consider_alpha)
+            if self._cached_dist_map is None or self._cached_dist_key != dist_key:
+                self._cached_dist_map = compute_distance_map_np(
+                    self._cached_rgba_arr,
+                    sx,
+                    sy,
+                    consider_alpha=self.consider_alpha,
+                )
+                self._cached_dist_key = dist_key
+            result = flood_fill_from_dist_map_cv2(
+                self._cached_dist_map, sx, sy, self.tolerance
+            )
+        else:
+            result = flood_fill_rgba_python(
+                self._sampled_rgba,
+                sx,
+                sy,
+                self.tolerance,
+                consider_alpha=self.consider_alpha,
+            )
+
+        if result is None:
+            self._draft_mask = None
+            self._outline_image = None
+            return
+
+        bbox, mask_data = result
+        self._draft_mask = RegionMaskItem(bbox=bbox, mask_data=mask_data)
+        self._outline_image = build_outline_image(bbox, mask_data)
+
+    def _on_debounce_timeout(self) -> None:
+        if not self._pending_recompute:
+            return
+        self._recompute_selection()
+        if self._active_ctx is not None:
+            self._active_ctx.request_repaint()
+
+    def set_tolerance(
+        self,
+        ctx: CanvasContext,
+        value: int,
+        *,
+        immediate: bool = True,
+    ) -> None:
+        new_tol = _clamp_tolerance(value)
+        changed = (new_tol != self.tolerance)
+        self.tolerance = new_tol
+        if self._option_widget is not None:
+            self._option_widget.sync_values(self.tolerance, self.consider_alpha)
+        if changed:
+            self._notify_settings_changed()
+
+        if self.phase == 1 and self.seed_point is not None:
+            if not immediate and self._should_debounce():
+                self._pending_recompute = True
+                if self._debounce_timer is None:
+                    self._debounce_timer = QTimer()
+                    self._debounce_timer.setSingleShot(True)
+                    self._debounce_timer.timeout.connect(self._on_debounce_timeout)
+                self._debounce_timer.start(_DEBOUNCE_DELAY_MS)
+            else:
+                if self._debounce_timer is not None:
+                    self._debounce_timer.stop()
+                self._recompute_selection()
+                ctx.request_repaint()
+
+    def set_consider_alpha(self, ctx: CanvasContext, consider_alpha: bool) -> None:
+        new_val = bool(consider_alpha)
+        changed = (new_val != self.consider_alpha)
+        self.consider_alpha = new_val
+        self._cached_dist_map = None
+        self._cached_dist_key = None
+        if self._option_widget is not None:
+            self._option_widget.sync_values(self.tolerance, self.consider_alpha)
+        if changed:
+            self._notify_settings_changed()
+
+        if self.phase == 1 and self.seed_point is not None:
+            if self._debounce_timer is not None:
+                self._debounce_timer.stop()
+            self._recompute_selection()
+            ctx.request_repaint()
+
+    def build_mask(self, ctx: CanvasContext) -> Optional[MaskItem]:
+        """根據裁切器生成遮罩。"""
+        if self.phase != 1:
+            return None
+        if self._pending_recompute:
+            self._recompute_selection()
+        return self._draft_mask
+
+    def apply_cut(self, ctx: CanvasContext) -> bool:
+        """提交近似色選取區域遮罩至編輯狀態。"""
+        mask = self.build_mask(ctx)
+        if mask is None:
+            return False
+        return ctx.commit_mask(mask)
+
+    def get_preview_mask(self, ctx: CanvasContext) -> tuple[Optional[MaskItem], int]:
+        """根據裁切器生成遮罩（供畫布即時預覽使用）。"""
+        if self.phase != 1 or self._draft_mask is None:
+            return None, 0
+        return self._draft_mask, 178
+
+    def paint_overlay(self, painter: QPainter, ctx: CanvasContext) -> None:
+        if self.phase != 1 or self.seed_point is None:
+            return
+
+        scale = ctx.scale()
+        if self._outline_image is not None and self._draft_mask is not None:
+            left, top, w, h = self._draft_mask.bbox
+            target = QRectF(
+                8.0 + (left - 1) * scale,
+                8.0 + (top - 1) * scale,
+                (w + 2) * scale,
+                (h + 2) * scale,
+            )
+            painter.save()
+            painter.drawImage(target, self._outline_image)
+            painter.restore()
+
+        w_seed = ctx.image_to_widget(self.seed_point)
+        draw_cross_marker(painter, int(round(w_seed.x())), int(round(w_seed.y())))
+
+    def on_left_click(self, ctx: CanvasContext, local_pos: QPointF, img_pt: QPoint) -> None:
+        sampled = self._ensure_sampled_image(ctx)
+        if sampled is None:
+            return
+        self._active_ctx = ctx
+        self.seed_point = QPoint(img_pt)
+        self._recompute_selection()
+        self.phase = 1
+
+        opt_widget = self._ensure_option_widget()
+        ctx.show_floating_panel(
+            opt_widget,
+            self.seed_point,
+            title=self.display_name,
+            preserve_user_pos=True,
+        )
+        ctx.sync_hint()
+        ctx.request_repaint()
+
+    def on_back_or_cancel(self, ctx: CanvasContext) -> bool:
+        if self.phase == 1:
+            self.phase = 0
+            self.seed_point = None
+            self._clear_draft()
+            ctx.hide_floating_panel()
+            ctx.sync_hint()
+            ctx.request_repaint()
+            return True
+        return False
+
+    def on_key_press(self, ctx: CanvasContext, key: int) -> bool:
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.phase == 1:
+            self.apply_cut(ctx)
+            return True
+        if key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_Minus):
+            self.set_tolerance(ctx, self.tolerance - 2, immediate=True)
+            return True
+        if key in (Qt.Key.Key_BracketRight, Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.set_tolerance(ctx, self.tolerance + 2, immediate=True)
+            return True
+        return False
+
+    def draw_menu_icon(
+        self,
+        painter: QPainter,
+        cx: float,
+        cy: float,
+        color: QColor,
+    ) -> None:
+        painter.save()
+        # 斜向魔術棒棒身（左下至右上）
+        shaft_pen = QPen(
+            color,
+            2.4,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(shaft_pen)
+        painter.drawLine(QPointF(cx - 9.0, cy + 9.0), QPointF(cx + 2.0, cy - 2.0))
+
+        # 頂端高光星芒（四角星）
+        sx, sy = cx + 5.0, cy - 5.0
+        spark_pen = QPen(color, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(spark_pen)
+        painter.drawLine(QPointF(sx - 5.5, sy), QPointF(sx + 5.5, sy))
+        painter.drawLine(QPointF(sx, sy - 5.5), QPointF(sx, sy + 5.5))
+        painter.drawLine(QPointF(sx - 3.2, sy - 3.2), QPointF(sx + 3.2, sy + 3.2))
+        painter.drawLine(QPointF(sx - 3.2, sy + 3.2), QPointF(sx + 3.2, sy - 3.2))
+
+        # 周圍點綴小星點
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(color))
+        painter.drawEllipse(QPointF(cx - 3.5, cy - 7.5), 1.4, 1.4)
+        painter.drawEllipse(QPointF(cx + 8.5, cy + 3.0), 1.4, 1.4)
+        painter.restore()

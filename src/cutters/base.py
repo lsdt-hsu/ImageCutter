@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 from typing import Optional, Protocol, TYPE_CHECKING
 
 from PyQt6.QtCore import QPoint, QPointF, Qt
-from PyQt6.QtGui import QColor, QCursor, QPainter
+from PyQt6.QtGui import QColor, QCursor, QImage, QPainter
 
 from src.constants import DEFAULT_MASK_COLOR
 
@@ -109,6 +109,25 @@ class CanvasContext(Protocol):
         """隱藏浮動操作按鈕。"""
         ...
 
+    def sample_composited_image(self) -> Optional[QImage]:
+        """取得目前原始解析度且已套用所有遮罩的合成影像（供像素分析型裁切器取樣）。"""
+        ...
+
+    def show_floating_panel(
+        self,
+        widget: "QWidget",
+        anchor_img_pt: QPoint,
+        *,
+        title: str = "",
+        preserve_user_pos: bool = True,
+    ) -> None:
+        """在指定影像座標旁顯示可拖曳的浮動參數面板。"""
+        ...
+
+    def hide_floating_panel(self) -> None:
+        """隱藏浮動參數面板並重置手動拖曳狀態。"""
+        ...
+
 
 class Cutter(ABC):
     """裁切器操作流程抽象介面（由各裁切器模組各自實作階段狀態、預覽與輔助線繪製）。"""
@@ -152,11 +171,13 @@ class Cutter(ABC):
         """進入此裁切器模式。"""
         self.reset()
         ctx.hide_floating_action()
+        ctx.hide_floating_panel()
 
     def exit(self, ctx: CanvasContext) -> None:
         """離開此裁切器模式。"""
         self.reset()
         ctx.hide_floating_action()
+        ctx.hide_floating_panel()
 
     def uses_hand_cursor(self) -> bool:
         """目前階段預設游標是否為手掌游標（False 表示十字準星）。"""

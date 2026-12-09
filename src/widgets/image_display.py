@@ -2,7 +2,7 @@ import math
 from collections.abc import Callable
 from typing import Optional
 
-from PyQt6.QtWidgets import QLabel, QScrollArea, QPushButton
+from PyQt6.QtWidgets import QFrame, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 from PyQt6.QtGui import QBrush, QImage, QPixmap, QPen, QColor, QPainter, QCursor
 from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QPoint, pyqtSignal
 
@@ -675,6 +675,105 @@ class ImageDisplayLabel(QLabel):
         self.overlay_layout_changed.emit()
 
 
+class DraggableFloatingPanel(QFrame):
+    """可拖曳的畫布浮動參數面板容器（事件隔離，不穿透觸發底層畫布）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("FloatingOptionPanel")
+        self.has_user_moved: bool = False
+        self._dragging: bool = False
+        self._drag_offset: QPoint = QPoint()
+        self._content_widget: Optional[QWidget] = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self._header = QFrame(self)
+        self._header.setObjectName("FloatingPanelHeader")
+        self._header.setCursor(Qt.CursorShape.OpenHandCursor)
+        header_layout = QVBoxLayout(self._header)
+        header_layout.setContentsMargins(10, 4, 10, 4)
+        header_layout.setSpacing(0)
+
+        self.lbl_title = QLabel("⋮⋮ 參數設定", self._header)
+        self.lbl_title.setObjectName("FloatingPanelTitle")
+        header_layout.addWidget(self.lbl_title)
+        root.addWidget(self._header)
+
+        body = QWidget(self)
+        self._body_layout = QVBoxLayout(body)
+        self._body_layout.setContentsMargins(10, 8, 10, 10)
+        self._body_layout.setSpacing(6)
+        root.addWidget(body)
+
+    def set_title(self, title: str) -> None:
+        text = f"⋮⋮ {title}" if title else "⋮⋮ 參數設定"
+        self.lbl_title.setText(text)
+
+    def set_content_widget(self, widget: QWidget) -> None:
+        if self._content_widget is widget:
+            widget.show()
+            return
+        self.clear_content()
+        self._content_widget = widget
+        self._body_layout.addWidget(widget)
+        widget.show()
+
+    def clear_content(self) -> None:
+        if self._content_widget is not None:
+            self._body_layout.removeWidget(self._content_widget)
+            self._content_widget.hide()
+            self._content_widget.setParent(None)
+            self._content_widget = None
+
+    def clamp_to_viewport(self, margin: int = 8) -> None:
+        parent = self.parentWidget()
+        if parent is None or not self.isVisible():
+            return
+        max_x = max(margin, parent.width() - self.width() - margin)
+        max_y = max(margin, parent.height() - self.height() - margin)
+        clamped_x = max(margin, min(self.x(), max_x))
+        clamped_y = max(margin, min(self.y(), max_y))
+        if clamped_x != self.x() or clamped_y != self.y():
+            self.move(clamped_x, clamped_y)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._drag_offset = event.globalPosition().toPoint() - self.pos()
+            self._header.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._dragging:
+            target = event.globalPosition().toPoint() - self._drag_offset
+            parent = self.parentWidget()
+            margin = 8
+            if parent is not None:
+                max_x = max(margin, parent.width() - self.width() - margin)
+                max_y = max(margin, parent.height() - self.height() - margin)
+                target = QPoint(
+                    max(margin, min(target.x(), max_x)),
+                    max(margin, min(target.y(), max_y)),
+                )
+            self.move(target)
+            self.has_user_moved = True
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            self._header.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.unsetCursor()
+        event.accept()
+
+    def wheelEvent(self, event):
+        event.accept()
+
+
 # Custom QScrollArea to wrap the image display
 class ImageScrollArea(QScrollArea):
     def __init__(self, display_label: ImageDisplayLabel, parent=None):
@@ -694,6 +793,10 @@ class ImageScrollArea(QScrollArea):
 
         self._floating_anchor: Optional[tuple[QPoint, QPoint]] = None
         self._floating_callback: Optional[Callable[[], None]] = None
+
+        # 裁切器通用可拖曳浮動參數面板
+        self.floating_panel = DraggableFloatingPanel(self.viewport())
+        self.floating_panel.hide()
 
         self.horizontalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
         self.verticalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
@@ -722,8 +825,57 @@ class ImageScrollArea(QScrollArea):
         self._floating_callback = None
         self.btn_floating_action.hide()
 
+    def show_floating_panel(
+        self,
+        widget: QWidget,
+        anchor_img_pt: QPoint,
+        *,
+        title: str = "",
+        preserve_user_pos: bool = True,
+    ) -> None:
+        """在指定影像座標旁顯示可拖曳浮動參數面板。"""
+        self.floating_panel.set_title(title)
+        self.floating_panel.set_content_widget(widget)
+        self.floating_panel.adjustSize()
+
+        if not (preserve_user_pos and self.floating_panel.has_user_moved):
+            viewport = self.viewport()
+            w_pt = self.display_label._image_to_widget_point(anchor_img_pt)
+            vp_pt = self.display_label.mapTo(
+                viewport, QPoint(int(round(w_pt.x())), int(round(w_pt.y())))
+            )
+            pw = self.floating_panel.width()
+            ph = self.floating_panel.height()
+            vp_w = viewport.width()
+            vp_h = viewport.height()
+            margin = 8
+            offset = 18
+
+            x = vp_pt.x() + offset
+            if x + pw > vp_w - margin:
+                x = vp_pt.x() - offset - pw
+            y = vp_pt.y() + offset
+            if y + ph > vp_h - margin:
+                y = vp_pt.y() - offset - ph
+
+            max_x = max(margin, vp_w - pw - margin)
+            max_y = max(margin, vp_h - ph - margin)
+            x = max(margin, min(x, max_x))
+            y = max(margin, min(y, max_y))
+            self.floating_panel.move(x, y)
+
+        self.floating_panel.show()
+        self.floating_panel.clamp_to_viewport()
+        self.floating_panel.raise_()
+
+    def hide_floating_panel(self) -> None:
+        self.floating_panel.hide()
+        self.floating_panel.clear_content()
+        self.floating_panel.has_user_moved = False
+
     def _on_viewport_layout_changed(self):
         self._update_floating_action_pos()
+        self.floating_panel.clamp_to_viewport()
         cutter = self.display_label.state.active_cutter
         ctx = self.display_label.canvas_context
         if self.display_label.state.is_cutter_mode and cutter is not None and ctx is not None:
@@ -784,3 +936,4 @@ class ImageScrollArea(QScrollArea):
         super().resizeEvent(event)
         self.display_label.update_image()
         self._update_floating_action_pos()
+        self.floating_panel.clamp_to_viewport()

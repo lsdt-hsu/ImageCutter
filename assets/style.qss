@@ -216,6 +216,141 @@ QPushButton#btn_floating_apply:pressed {
     border-color: #34d399;
 }
 
+/* Draggable Floating Parameter Panel for Cutters */
+QFrame#FloatingOptionPanel {
+    background-color: rgba(15, 23, 42, 232);
+    border: 1.5px solid #475569;
+    border-radius: 10px;
+}
+QFrame#FloatingPanelHeader {
+    background-color: rgba(30, 41, 59, 235);
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+    border-bottom: 1px solid #334155;
+}
+QLabel#FloatingPanelTitle {
+    font-size: 11px;
+    font-weight: 700;
+    color: #fbbf24;
+    background-color: transparent;
+}
+QLabel#MagicWandLabel {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e2e8f0;
+    background-color: transparent;
+}
+QSlider#MagicWandSlider::groove:horizontal {
+    height: 5px;
+    background: #334155;
+    border-radius: 2px;
+}
+QSlider#MagicWandSlider::sub-page:horizontal {
+    background: #f59e0b;
+    border-radius: 2px;
+}
+QSlider#MagicWandSlider::handle:horizontal {
+    background: #f8fafc;
+    border: 1.5px solid #d97706;
+    width: 13px;
+    height: 13px;
+    margin: -5px 0;
+    border-radius: 7px;
+}
+QSlider#MagicWandSlider::handle:horizontal:hover {
+    background: #fef3c7;
+    border-color: #f59e0b;
+}
+QSpinBox#MagicWandSpinBox {
+    background-color: #1e293b;
+    color: #f8fafc;
+    border: 1px solid #475569;
+    border-radius: 5px;
+    padding: 2px 4px 2px 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QSpinBox#MagicWandSpinBox:focus {
+    border-color: #f59e0b;
+}
+QSpinBox#MagicWandSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 18px;
+    margin-top: 1px;
+    margin-right: 1px;
+    border-left: 1px solid #334155;
+    border-bottom: 1px solid #334155;
+    border-top-right-radius: 4px;
+    background-color: #273449;
+}
+QSpinBox#MagicWandSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 18px;
+    margin-bottom: 1px;
+    margin-right: 1px;
+    border-left: 1px solid #334155;
+    border-bottom-right-radius: 4px;
+    background-color: #273449;
+}
+QSpinBox#MagicWandSpinBox::up-button:hover,
+QSpinBox#MagicWandSpinBox::down-button:hover {
+    background-color: #334155;
+}
+QSpinBox#MagicWandSpinBox::up-button:pressed,
+QSpinBox#MagicWandSpinBox::down-button:pressed {
+    background-color: #475569;
+}
+QSpinBox#MagicWandSpinBox::up-arrow {
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 4px solid #cbd5e1;
+}
+QSpinBox#MagicWandSpinBox::down-arrow {
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 4px solid #cbd5e1;
+}
+QCheckBox#MagicWandCheckBox {
+    font-size: 12px;
+    color: #e2e8f0;
+    spacing: 6px;
+    background-color: transparent;
+}
+QCheckBox#MagicWandCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    border: 1.5px solid #64748b;
+    background-color: #1e293b;
+}
+QCheckBox#MagicWandCheckBox::indicator:checked {
+    background-color: #d97706;
+    border-color: #fbbf24;
+}
+QPushButton#MagicWandApplyButton {
+    background-color: #10b981;
+    color: #ffffff;
+    border: 1px solid #34d399;
+    border-radius: 6px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#MagicWandApplyButton:hover {
+    background-color: #059669;
+    border-color: #10b981;
+}
+QPushButton#MagicWandApplyButton:pressed {
+    background-color: #047857;
+    border-color: #059669;
+}
+
 /* Universal Disabled Button Style */
 QPushButton:disabled {
     background-color: #0f172a !important;

@@ -12,6 +12,10 @@ from src.constants import (
     DEFAULT_EXPORT_FORMAT,
     DEFAULT_MASK_TRANSPARENT,
     DEFAULT_MASK_COLOR,
+    MAGIC_WAND_MIN_TOLERANCE,
+    MAGIC_WAND_MAX_TOLERANCE,
+    DEFAULT_MAGIC_WAND_TOLERANCE,
+    DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
 )
 
 
@@ -35,6 +39,18 @@ class SettingsManager:
         if export_format != EXPORT_FORMAT_PNG:
             return False
         return bool(transparent)
+
+    @staticmethod
+    def _normalize_magic_wand_tolerance(val) -> int:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return max(MAGIC_WAND_MIN_TOLERANCE, min(MAGIC_WAND_MAX_TOLERANCE, int(val)))
+        return DEFAULT_MAGIC_WAND_TOLERANCE
+
+    @staticmethod
+    def _normalize_magic_wand_consider_alpha(val) -> bool:
+        if isinstance(val, bool):
+            return val
+        return DEFAULT_MAGIC_WAND_CONSIDER_ALPHA
 
     @staticmethod
     def _normalize_splitter_sizes(sizes):
@@ -66,6 +82,8 @@ class SettingsManager:
             "export_format": DEFAULT_EXPORT_FORMAT,
             "mask_transparent": DEFAULT_MASK_TRANSPARENT,
             "mask_color": DEFAULT_MASK_COLOR,
+            "magic_wand_tolerance": DEFAULT_MAGIC_WAND_TOLERANCE,
+            "magic_wand_consider_alpha": DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
         }
         if os.path.exists(SETTINGS_FILE):
             try:
@@ -86,6 +104,12 @@ class SettingsManager:
         defaults["mask_transparent"] = SettingsManager._normalize_mask_transparent(
             defaults.get("mask_transparent"),
             defaults["export_format"],
+        )
+        defaults["magic_wand_tolerance"] = SettingsManager._normalize_magic_wand_tolerance(
+            defaults.get("magic_wand_tolerance")
+        )
+        defaults["magic_wand_consider_alpha"] = SettingsManager._normalize_magic_wand_consider_alpha(
+            defaults.get("magic_wand_consider_alpha")
         )
         return defaults
 

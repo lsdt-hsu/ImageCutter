@@ -42,6 +42,7 @@ class FakeCanvasContext:
         self._scale = scale_factor
         self._margin = margin
         self._hover_img_pos: Optional[QPoint] = None
+        self._sample_image: Optional[QImage] = None
 
         self.committed_masks: list[MaskItem] = []
         self.commit_result: bool = True
@@ -55,6 +56,11 @@ class FakeCanvasContext:
         self.floating_text: Optional[str] = None
         self.floating_anchors: Optional[tuple[QPoint, QPoint]] = None
         self.floating_callback: Optional[Callable[[], None]] = None
+
+        self.floating_panel_visible: bool = False
+        self.floating_panel_widget: Optional[QWidget] = None
+        self.floating_panel_anchor: Optional[QPoint] = None
+        self.floating_panel_title: str = ""
 
     @property
     def parent_widget(self) -> Optional[QWidget]:
@@ -121,3 +127,28 @@ class FakeCanvasContext:
         self.floating_text = None
         self.floating_anchors = None
         self.floating_callback = None
+
+    def set_sample_image(self, image: Optional[QImage]) -> None:
+        self._sample_image = image
+
+    def sample_composited_image(self) -> Optional[QImage]:
+        return self._sample_image
+
+    def show_floating_panel(
+        self,
+        widget: QWidget,
+        anchor_img_pt: QPoint,
+        *,
+        title: str = "",
+        preserve_user_pos: bool = True,
+    ) -> None:
+        self.floating_panel_visible = True
+        self.floating_panel_widget = widget
+        self.floating_panel_anchor = QPoint(anchor_img_pt)
+        self.floating_panel_title = title
+
+    def hide_floating_panel(self) -> None:
+        self.floating_panel_visible = False
+        self.floating_panel_widget = None
+        self.floating_panel_anchor = None
+        self.floating_panel_title = ""
