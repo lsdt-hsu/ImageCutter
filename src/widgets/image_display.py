@@ -52,6 +52,7 @@ class ImageDisplayLabel(QLabel):
         # 與 MainWindow 共用的集中編輯狀態與畫布能力介面
         self.state = editor_state if editor_state is not None else EditorState()
         self.canvas_context: Optional[CanvasContext] = None
+        self._synced_temp_image_version: int = self.state.temp_image_version
 
         # 滑鼠互動狀態
         self._hover_img_pos: Optional[QPoint] = None
@@ -69,7 +70,7 @@ class ImageDisplayLabel(QLabel):
     def set_canvas_context(self, ctx: Optional[CanvasContext]) -> None:
         self.canvas_context = ctx
 
-    def set_pixmap(self, pixmap):
+    def set_pixmap(self, pixmap, *, sync_temp_image: bool = True):
         if self.original_pixmap is not None:
             _old = self.original_pixmap
             self.original_pixmap = None
@@ -78,6 +79,13 @@ class ImageDisplayLabel(QLabel):
         self._composited_cache = None
         self._composited_cache_key = None
         self.original_pixmap = pixmap
+
+        if sync_temp_image:
+            if pixmap is None or pixmap.isNull():
+                self.state.set_temp_image(None)
+            else:
+                self.state.set_temp_image(pixmap.toImage())
+        self._synced_temp_image_version = self.state.temp_image_version
 
         # 切換影像時，清除所有選取與互動狀態
         if self.state.active_cutter is not None and self.canvas_context is not None:
@@ -245,6 +253,44 @@ class ImageDisplayLabel(QLabel):
             self.update()
             self.overlay_layout_changed.emit()
 
+    def _sync_base_pixmap_from_temp_image(self) -> None:
+        """從暫存圖片同步底圖與縮放快取（不重置縮放、捲動與選取框，亦不觸發 Layout 變更）。"""
+        if not self.state.has_temp_image:
+            return
+
+        new_pm = QPixmap.fromImage(self.state.temp_image)
+        if self.original_pixmap is not None:
+            _old = self.original_pixmap
+            self.original_pixmap = None
+            del _old
+        self.original_pixmap = new_pm
+
+        if self._scaled_pixmap is not None and not self._scaled_pixmap.isNull():
+            target_w = self._scaled_pixmap.width()
+            target_h = self._scaled_pixmap.height()
+            if target_w == new_pm.width() and target_h == new_pm.height():
+                self._scaled_pixmap = new_pm
+            elif target_w > 0 and target_h > 0:
+                self._scaled_pixmap = new_pm.scaled(
+                    target_w,
+                    target_h,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            else:
+                self._scaled_pixmap = new_pm
+        else:
+            self._scaled_pixmap = new_pm
+
+        self._composited_cache = None
+        self._composited_cache_key = None
+        self._synced_temp_image_version = self.state.temp_image_version
+
+    def refresh_base_from_temp_image(self) -> None:
+        """從記憶體暫存圖片刷新畫布底圖並請求重繪（保留縮放與黃色選取框）。"""
+        self._sync_base_pixmap_from_temp_image()
+        self.update()
+
     def _get_checkerboard_brush(self) -> QBrush:
         if self._checkerboard_brush is None:
             tile = CHECKERBOARD_TILE_SIZE
@@ -262,9 +308,12 @@ class ImageDisplayLabel(QLabel):
 
     def _get_composited_image(self, scale: float) -> QImage:
         """取得離屏合成（縮放原圖 + 所有已套用遮罩）的快取 QImage，確保透明遮罩可正確透出下方棋盤格。"""
+        if self.state.has_temp_image and self._synced_temp_image_version != self.state.temp_image_version:
+            self._sync_base_pixmap_from_temp_image()
+
         base_pm = self._scaled_pixmap
         mask_sig = tuple(m.cache_key() for m in self.state.applied_masks)
-        cache_key = (id(base_pm), base_pm.width(), base_pm.height(), mask_sig)
+        cache_key = (id(base_pm), self._synced_temp_image_version, base_pm.width(), base_pm.height(), mask_sig)
 
         if self._composited_cache is not None and self._composited_cache_key == cache_key:
             return self._composited_cache

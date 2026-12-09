@@ -20,7 +20,7 @@ from src.editor_state import EditorState, ToolMode
 from src.exporter import export_cropped_image
 from src.main_window import MainWindow
 from src.widgets.radial_menu import RadialMenuWidget
-from tests.helpers import ensure_qapp
+from tests.helpers import create_solid_image, ensure_qapp
 from tests.test_cutter_interface import DummyCircleCutter
 
 
@@ -229,6 +229,283 @@ class TestCutterIntegration(unittest.TestCase):
                 self.assertEqual(win.state.crop_bottomright, QPoint(55, 55))
             finally:
                 win.close()
+
+    def test_editor_state_temp_image_baking_and_undo_boundary(self):
+        state = EditorState()
+        state.set_temp_image(create_solid_image(100, 100, "#ff0000"))
+        self.assertTrue(state.has_temp_image)
+        self.assertTrue(state.can_add_mask)
+        initial_version = state.temp_image_version
+
+        # 前 MAX_MASKS (10) 層應只進 applied_masks，不觸發合併
+        # 第 1 層：實色 #00ff00 於 (0,0)~(9,9)
+        state.set_mask_style("#00ff00", False)
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(0, 0, 10, 10))))
+        # 第 2 層：透明於 (10,0)~(19,9)
+        state.set_mask_style("#ffffff", True)
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(10, 0, 10, 10))))
+        # 第 3 層：實色多邊形於 (20,0)~(29,9)
+        state.set_mask_style("#0000ff", False)
+        self.assertTrue(
+            state.add_mask(
+                PolygonMaskItem(points=((20, 0), (29, 0), (29, 9), (20, 9)), invert=False)
+            )
+        )
+        # 第 4 層：透明於 (30,0)~(39,9)
+        state.set_mask_style("#ffffff", True)
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(30, 0, 10, 10))))
+        # 第 5 層：實色一刀切於 y >= 90
+        state.set_mask_style("#ffff00", False)
+        self.assertTrue(
+            state.add_mask(OneCutMaskItem(line=(0.0, 1.0, -90.0), side=1.0))
+        )
+        # 第 6~10 層：實色 #112233 於 (0, 20+i*5)~(9, 24+i*5)
+        state.set_mask_style("#112233", False)
+        for i in range(5):
+            self.assertTrue(state.add_mask(RectMaskItem(rect=(0, 20 + i * 5, 10, 5))))
+
+        self.assertEqual(len(state.applied_masks), MAX_MASKS)
+        self.assertEqual(state.baked_mask_count, 0)
+        self.assertEqual(state.temp_image_version, initial_version)
+        self.assertEqual(state.temp_image.pixelColor(5, 5).name(), "#ff0000")
+
+        # 新增第 11~15 層（涵蓋 Rect、Polygon、OneCut 與透明/實色混合）
+        state.set_mask_style("#00ffff", False)
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(50, 0, 10, 10))))  # 第 11 層（擠出第 1 層）
+        state.set_mask_style("#ffffff", True)
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(60, 0, 10, 10))))  # 第 12 層（擠出第 2 層）
+        state.set_mask_style("#ff00ff", False)
+        self.assertTrue(
+            state.add_mask(
+                PolygonMaskItem(points=((70, 0), (79, 0), (79, 9), (70, 9)), invert=False)
+            )
+        )  # 第 13 層（擠出第 3 層）
+        state.set_mask_style("#ffffff", True)
+        self.assertTrue(
+            state.add_mask(OneCutMaskItem(line=(1.0, 0.0, -95.0), side=1.0))
+        )  # 第 14 層（擠出第 4 層，x >= 95）
+        state.set_mask_style("#224466", False)
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(80, 0, 10, 10))))  # 第 15 層（擠出第 5 層）
+
+        self.assertEqual(len(state.applied_masks), MAX_MASKS)
+        self.assertEqual(state.baked_mask_count, 5)
+        self.assertTrue(state.can_add_mask)
+        self.assertTrue(state.has_baked_masks)
+        self.assertTrue(state.has_any_masks)
+
+        # 驗證最舊第 1~5 層已合併進 temp_image，第 6~15 層尚未合併
+        self.assertEqual(state.temp_image.pixelColor(5, 5).name(), "#00ff00")
+        self.assertEqual(state.temp_image.pixelColor(15, 5).alpha(), 0)
+        self.assertEqual(state.temp_image.pixelColor(25, 5).name(), "#0000ff")
+        self.assertEqual(state.temp_image.pixelColor(35, 5).alpha(), 0)
+        self.assertEqual(state.temp_image.pixelColor(5, 95).name(), "#ffff00")
+        self.assertEqual(state.temp_image.pixelColor(55, 5).name(), "#ff0000")
+        self.assertEqual(state.temp_image.pixelColor(85, 5).name(), "#ff0000")
+
+        # 連續 Undo 10 次退到暫存圖片
+        for _ in range(MAX_MASKS):
+            self.assertTrue(state.undo_last_mask())
+        self.assertEqual(len(state.applied_masks), 0)
+        self.assertFalse(state.can_undo)
+        # 第 11 次 Undo 應回傳 False（最多退到暫存圖片）
+        self.assertFalse(state.undo_last_mask())
+        self.assertEqual(state.baked_mask_count, 5)
+        self.assertEqual(state.temp_image.pixelColor(5, 5).name(), "#00ff00")
+        self.assertEqual(state.temp_image.pixelColor(15, 5).alpha(), 0)
+        self.assertEqual(state.temp_image.pixelColor(5, 95).name(), "#ffff00")
+
+        # Undo 清空後再新增 1 層，baked_mask_count 與 temp_image 內容維持不變
+        version_before_add = state.temp_image_version
+        state.set_mask_style("#abcdef", False)
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(40, 40, 10, 10))))
+        self.assertEqual(len(state.applied_masks), 1)
+        self.assertEqual(state.baked_mask_count, 5)
+        self.assertEqual(state.temp_image_version, version_before_add)
+        self.assertEqual(state.temp_image.pixelColor(45, 45).name(), "#ff0000")
+
+    def test_exporter_with_base_image_preserves_baked_and_does_not_mutate(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_path = os.path.join(tmpdir, "source.png")
+            jpg_src = os.path.join(tmpdir, "source.jpg")
+            export_dir = os.path.join(tmpdir, "out")
+            os.makedirs(export_dir, exist_ok=True)
+
+            base = create_solid_image(60, 60, "#ff0000")
+            self.assertTrue(base.save(src_path, "PNG"))
+            self.assertTrue(base.save(jpg_src, "JPEG", 100))
+
+            state = EditorState()
+            state.set_temp_image(base)
+            # 先透過 add_mask 加入 1 層實色與 1 層透明遮罩，再補滿並擠出這 2 層合併進 temp_image
+            state.set_mask_style("#00ff00", False)
+            self.assertTrue(state.add_mask(RectMaskItem(rect=(5, 5, 10, 10))))
+            state.set_mask_style("#ffffff", True)
+            self.assertTrue(state.add_mask(RectMaskItem(rect=(20, 5, 10, 10))))
+
+            state.set_mask_style("#112233", False)
+            for i in range(MAX_MASKS - 1):
+                self.assertTrue(state.add_mask(RectMaskItem(rect=(0, 30 + i * 2, 5, 1))))
+
+            # 新增第 MAX_MASKS + 2 層未合併遮罩，同時確保前 2 層皆已合併至 temp_image
+            state.set_mask_style("#0000ff", False)
+            self.assertTrue(state.add_mask(RectMaskItem(rect=(35, 5, 10, 10))))
+            self.assertEqual(state.baked_mask_count, 2)
+
+            out_png, thumb = export_cropped_image(
+                source_path=src_path,
+                p1=QPoint(0, 0),
+                p2=QPoint(59, 59),
+                applied_masks=state.applied_masks,
+                export_folder=export_dir,
+                export_format=EXPORT_FORMAT_PNG,
+                base_image=state.temp_image,
+            )
+            self.assertFalse(thumb.isNull())
+            loaded_png = QImage(out_png)
+            self.assertEqual(loaded_png.pixelColor(10, 10).name(), "#00ff00")
+            self.assertEqual(loaded_png.pixelColor(25, 10).alpha(), 0)
+            self.assertEqual(loaded_png.pixelColor(40, 10).name(), "#0000ff")
+            self.assertEqual(loaded_png.pixelColor(55, 55).name(), "#ff0000")
+
+            # 驗證導出不修改 state.temp_image
+            self.assertEqual(state.temp_image.pixelColor(40, 10).name(), "#ff0000")
+
+            # JPEG 原格式導出應將已合併的透明區域合成 fallback_bg_color
+            out_jpg, _ = export_cropped_image(
+                source_path=jpg_src,
+                p1=QPoint(0, 0),
+                p2=QPoint(59, 59),
+                applied_masks=state.applied_masks,
+                export_folder=export_dir,
+                export_format=EXPORT_FORMAT_ORIGINAL,
+                fallback_bg_color="#123456",
+                base_image=state.temp_image,
+            )
+            loaded_jpg = QImage(out_jpg)
+            c = loaded_jpg.pixelColor(25, 10)
+            self.assertGreater(c.blue(), c.red() + 20)
+            # 再次確認 temp_image 未被污染
+            self.assertEqual(state.temp_image.pixelColor(25, 10).alpha(), 0)
+            self.assertEqual(state.temp_image.pixelColor(40, 10).name(), "#ff0000")
+
+    def test_main_window_unlimited_layers_baking_undo_export_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_dir = os.path.join(tmpdir, "src")
+            export_dir = os.path.join(tmpdir, "out")
+            os.makedirs(src_dir, exist_ok=True)
+            os.makedirs(export_dir, exist_ok=True)
+
+            img1_path = os.path.join(src_dir, "01.png")
+            img2_path = os.path.join(src_dir, "02.png")
+            self.assertTrue(create_solid_image(100, 100, "#ff0000").save(img1_path, "PNG"))
+            self.assertTrue(create_solid_image(100, 100, "#00ff00").save(img2_path, "PNG"))
+
+            dummy_settings = {
+                "width": DEFAULT_WIN_WIDTH,
+                "height": DEFAULT_WIN_HEIGHT,
+                "x": DEFAULT_WIN_X,
+                "y": DEFAULT_WIN_Y,
+                "is_maximized": False,
+                "splitter_sizes": [220, 660, 220],
+                "show_source_sidebar": True,
+                "show_export_sidebar": True,
+                "source_folder": "",
+                "export_folder": "",
+                "export_format": EXPORT_FORMAT_PNG,
+                "mask_transparent": True,
+                "mask_color": "#ffffff",
+            }
+            with patch("src.main_window.SettingsManager.load_settings", return_value=dummy_settings), \
+                 patch("src.main_window.SettingsManager.save_settings"):
+                win = MainWindow()
+                try:
+                    # 調整 viewport 尺寸讓 100x100 圖以 1:1 顯示，確保 _get_composited_image(1.0) 對應原圖座標
+                    win.image_scroll_area.viewport().resize(116, 116)
+                    win.load_folder(src_dir, show_empty_warning=False)
+                    win.on_export_folder_changed(export_dir)
+                    self.assertEqual(win.selected_file_path, img1_path)
+
+                    # 設定自訂 zoom_progress 與黃色選取框 (0, 0) ~ (99, 99)
+                    win.image_display.zoom_progress = 0.45
+                    win.state.crop_topleft = QPoint(0, 0)
+                    win.state.crop_bottomright = QPoint(99, 99)
+                    win.update_crop_export_button_visibility()
+
+                    # 連續套用 12 層遮罩：第 1 層實色、第 2 層透明、第 3~12 層其他區域
+                    win.state.set_mask_style("#0000ff", False)
+                    self.assertTrue(win.commit_mask(RectMaskItem(rect=(0, 0, 10, 10))))
+                    win.state.set_mask_style("#ffffff", True)
+                    self.assertTrue(win.commit_mask(RectMaskItem(rect=(15, 0, 10, 10))))
+                    win.state.set_mask_style("#00ffff", False)
+                    for i in range(10):
+                        y = 20 + i * 7
+                        self.assertTrue(win.commit_mask(RectMaskItem(rect=(0, y, 20, 5))))
+
+                    self.assertEqual(len(win.state.applied_masks), MAX_MASKS)
+                    self.assertEqual(win.state.baked_mask_count, 2)
+                    self.assertTrue(win.state.can_add_mask)
+                    # 合併觸發時保留縮放與黃框
+                    self.assertAlmostEqual(win.image_display.zoom_progress, 0.45)
+                    self.assertEqual(win.state.crop_topleft, QPoint(0, 0))
+                    self.assertEqual(win.state.crop_bottomright, QPoint(99, 99))
+
+                    # 畫布合成應同時呈現第 1、2 層已合併遮罩與第 12 層未合併遮罩
+                    comp = win.image_display._get_composited_image(1.0)
+                    self.assertEqual(comp.pixelColor(5, 5).name(), "#0000ff")
+                    self.assertEqual(comp.pixelColor(20, 5).alpha(), 0)
+                    self.assertEqual(comp.pixelColor(10, 85).name(), "#00ffff")
+
+                    # 環形選單不應停用任何裁切器
+                    with patch.object(win.radial_menu, "show_at") as mock_show_at:
+                        win.show_radial_menu(QPoint(100, 100))
+                        mock_show_at.assert_called_once()
+                        disabled_ids = mock_show_at.call_args.kwargs["disabled_ids"]
+                        for cid in win.cutter_registry.cutter_ids():
+                            self.assertNotIn(cid, disabled_ids)
+                        self.assertNotIn("undo", disabled_ids)
+
+                    # 連續 Undo 10 次並多按 1 次，應退到暫存圖片
+                    for _ in range(MAX_MASKS):
+                        win.undo_last_mask()
+                    win.undo_last_mask()
+                    self.assertEqual(len(win.state.applied_masks), 0)
+                    comp_after_undo = win.image_display._get_composited_image(1.0)
+                    self.assertEqual(comp_after_undo.pixelColor(5, 5).name(), "#0000ff")
+                    self.assertEqual(comp_after_undo.pixelColor(20, 5).alpha(), 0)
+                    self.assertEqual(comp_after_undo.pixelColor(10, 85).name(), "#ff0000")
+
+                    with patch.object(win.radial_menu, "show_at") as mock_show_at:
+                        win.show_radial_menu(QPoint(100, 100))
+                        disabled_ids = mock_show_at.call_args.kwargs["disabled_ids"]
+                        self.assertEqual(disabled_ids["undo"], "已退至暫存圖片，無法再復原")
+
+                    # 導出應保有已合併的第 1、2 層遮罩
+                    win.on_crop_export_clicked()
+                    exported_files = os.listdir(export_dir)
+                    self.assertEqual(len(exported_files), 1)
+                    exported_img = QImage(os.path.join(export_dir, exported_files[0]))
+                    self.assertEqual(exported_img.pixelColor(5, 5).name(), "#0000ff")
+                    self.assertEqual(exported_img.pixelColor(20, 5).alpha(), 0)
+                    self.assertEqual(exported_img.pixelColor(10, 85).name(), "#ff0000")
+
+                    # 清除所有遮罩應重置暫存圖片回原圖紅底
+                    with patch("src.main_window.ClearAllCropsConfirmDialog") as mock_dlg:
+                        mock_dlg.return_value.result_code = "yes"
+                        win.confirm_clear_all_masks()
+                    self.assertEqual(len(win.state.applied_masks), 0)
+                    self.assertEqual(win.state.baked_mask_count, 0)
+                    self.assertEqual(win.state.temp_image.pixelColor(5, 5).name(), "#ff0000")
+                    self.assertEqual(win.state.temp_image.pixelColor(20, 5).alpha(), 255)
+                    comp_cleared = win.image_display._get_composited_image(1.0)
+                    self.assertEqual(comp_cleared.pixelColor(5, 5).name(), "#ff0000")
+
+                    # 切換至第 2 張圖應重置為第 2 張圖的暫存圖片
+                    win.select_source_image(1)
+                    self.assertEqual(win.selected_file_path, img2_path)
+                    self.assertEqual(win.state.baked_mask_count, 0)
+                    self.assertEqual(win.state.temp_image.pixelColor(5, 5).name(), "#00ff00")
+                finally:
+                    win.close()
 
 
 if __name__ == "__main__":

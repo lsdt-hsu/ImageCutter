@@ -1,5 +1,6 @@
 import os
 import re
+from typing import Optional
 from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
 from PyQt6.QtCore import Qt, QPoint
 
@@ -69,6 +70,18 @@ def get_next_export_filename(export_folder: str, ext: str = ".png") -> str:
     return f"{new_stem}{ext}"
 
 
+def _apply_masks_to_image(image: QImage, applied_masks: list[MaskItem]) -> QImage:
+    """將已套用遮罩依序繪製到指定 QImage 上（必要時轉為 ARGB32_Premultiplied）。"""
+    if image.format() != QImage.Format.Format_ARGB32_Premultiplied:
+        image = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    image_painter = QPainter(image)
+    image_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    for mask in applied_masks:
+        mask.draw(image_painter, alpha=255, scale=1.0, margin_offset=0.0)
+    image_painter.end()
+    return image
+
+
 def export_cropped_image(
     source_path: str,
     p1: QPoint,
@@ -77,9 +90,10 @@ def export_cropped_image(
     export_folder: str,
     export_format: str = DEFAULT_EXPORT_FORMAT,
     fallback_bg_color: str = DEFAULT_MASK_COLOR,
+    base_image: Optional[QImage] = None,
 ) -> tuple[str, QPixmap]:
     """
-    讀取原圖、依序套用各遮罩（依每筆遮罩獨立記錄的實色或全透明）、裁切指定區域並以自動編號儲存，同時回傳縮圖。
+    讀取原圖（或使用記憶體暫存圖片）、依序套用各遮罩（依每筆遮罩獨立記錄的實色或全透明）、裁切指定區域並以自動編號儲存，同時回傳縮圖。
 
     Returns:
         (output_file_path, thumbnail_pixmap)
@@ -91,22 +105,23 @@ def export_cropped_image(
     if w <= 0 or h <= 0:
         raise ValueError("裁切區域尺寸無效。")
 
-    original_image = QImage(source_path)
-    if original_image.isNull():
-        raise ExportError("無法讀取原始影像。")
+    if base_image is not None and not base_image.isNull():
+        if applied_masks:
+            working_image = _apply_masks_to_image(base_image.copy(), applied_masks)
+            cropped_image = working_image.copy(left, top, w, h)
+            working_image = None
+        else:
+            cropped_image = base_image.copy(left, top, w, h)
+    else:
+        original_image = QImage(source_path)
+        if original_image.isNull():
+            raise ExportError("無法讀取原始影像。")
 
-    if applied_masks:
-        original_image = original_image.convertToFormat(
-            QImage.Format.Format_ARGB32_Premultiplied
-        )
-        image_painter = QPainter(original_image)
-        image_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        for mask in applied_masks:
-            mask.draw(image_painter, alpha=255, scale=1.0, margin_offset=0.0)
-        image_painter.end()
+        if applied_masks:
+            original_image = _apply_masks_to_image(original_image, applied_masks)
 
-    cropped_image = original_image.copy(left, top, w, h)
-    original_image = None
+        cropped_image = original_image.copy(left, top, w, h)
+        original_image = None
 
     target_ext, qt_format, quality = resolve_export_target(source_path, export_format)
 

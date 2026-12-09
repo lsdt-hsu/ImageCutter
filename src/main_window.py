@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QSplitter, QFrame, QMessageBox, QDialog
 )
-from PyQt6.QtGui import QPixmap, QKeySequence, QIcon, QShortcut, QImageReader, QCursor
+from PyQt6.QtGui import QImage, QPixmap, QKeySequence, QIcon, QShortcut, QImageReader, QCursor
 from PyQt6.QtCore import Qt, QSize, QPoint, QPointF, QRect, QTimer, QDateTime
 
 from src.constants import (
@@ -389,8 +389,12 @@ class MainWindow(QMainWindow):
             return
 
         disabled_ids = {}
-        if not self.state.applied_masks:
-            disabled_ids['undo'] = "無可復原的遮罩"
+        if not self.state.can_undo:
+            disabled_ids['undo'] = (
+                "已退至暫存圖片，無法再復原"
+                if self.state.has_baked_masks
+                else "無可復原的遮罩"
+            )
         if not self.state.can_add_mask:
             limit_msg = f"已達遮罩上限 ({MAX_MASKS})"
             for cutter_id in self.cutter_registry.cutter_ids():
@@ -439,7 +443,10 @@ class MainWindow(QMainWindow):
         self._sync_ui_for_mode_change(enabled=False)
 
     def commit_mask(self, mask: MaskItem) -> bool:
+        prev_version = self.state.temp_image_version
         if self.state.add_mask(mask):
+            if self.state.temp_image_version != prev_version:
+                self.image_display.refresh_base_from_temp_image()
             self.exit_to_normal_mode()
             return True
         return False
@@ -527,7 +534,8 @@ class MainWindow(QMainWindow):
             self.current_source_index = -1
             self.selected_file_path = None
             self.state.clear_all_masks()
-            self.image_display.set_pixmap(None)
+            self.state.set_temp_image(None)
+            self.image_display.set_pixmap(None, sync_temp_image=False)
             self.source_sidebar.select_image(None, scroll_into_view=False)
             if show_empty_warning:
                 QMessageBox.information(self, "提示", "所選資料夾中未找到支援的影像檔案。")
@@ -582,8 +590,15 @@ class MainWindow(QMainWindow):
             self._has_shown_gif_save_notice_for_current = False
             self.state.clear_all_masks()
 
-            pixmap = QPixmap(self.selected_file_path)
-            self.image_display.set_pixmap(pixmap)
+            source_image = QImage(self.selected_file_path)
+            if source_image.isNull():
+                self.state.set_temp_image(None)
+                pixmap = QPixmap()
+            else:
+                self.state.set_temp_image(source_image)
+                pixmap = QPixmap.fromImage(source_image)
+
+            self.image_display.set_pixmap(pixmap, sync_temp_image=False)
             self.source_sidebar.select_image(
                 self.selected_file_path,
                 scroll_into_view=scroll_sidebar
@@ -664,6 +679,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self.source_sidebar.stop_loader()
         self.export_sidebar.stop_loader()
+        self.state.set_temp_image(None)
         self._persist_settings()
         event.accept()
 
@@ -702,6 +718,7 @@ class MainWindow(QMainWindow):
                 export_folder=self.export_folder,
                 export_format=self.export_format,
                 fallback_bg_color=self.mask_color,
+                base_image=self.state.temp_image,
             )
             self.export_sidebar.append_thumbnail(new_file_path, pixmap)
             self._clear_crop_selection_and_sync()
@@ -736,7 +753,7 @@ class MainWindow(QMainWindow):
         if not self.state.is_normal:
             self.handle_back_or_cancel()
         else:
-            if self.state.applied_masks:
+            if self.state.has_any_masks:
                 current_time = QDateTime.currentMSecsSinceEpoch()
                 if current_time - self.last_esc_time < 500:
                     self.confirm_clear_all_masks()
@@ -748,5 +765,22 @@ class MainWindow(QMainWindow):
         dialog = ClearAllCropsConfirmDialog(self)
         dialog.exec()
         if dialog.result_code == 'yes':
+            had_baked = self.state.has_baked_masks
             self.state.clear_all_masks()
-            self.image_display.update()
+            if had_baked:
+                if self.selected_file_path:
+                    clean_image = QImage(self.selected_file_path)
+                    if not clean_image.isNull():
+                        self.state.set_temp_image(clean_image)
+                        self.image_display.refresh_base_from_temp_image()
+                    else:
+                        QMessageBox.warning(
+                            self,
+                            "提示",
+                            "無法重新讀取原始影像，暫存圖片保留已合併的遮罩。",
+                        )
+                        self.image_display.update()
+                else:
+                    self.image_display.update()
+            else:
+                self.image_display.update()

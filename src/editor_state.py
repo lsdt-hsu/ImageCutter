@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 from PyQt6.QtCore import QPoint
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QImage, QPainter
 
 from src.constants import (
     MAX_MASKS,
@@ -41,6 +41,11 @@ class EditorState:
     # 已套用的影像遮罩清單（每筆遮罩獨立記錄建立當下的 transparent 與 color）
     applied_masks: list[MaskItem] = field(default_factory=list)
 
+    # 記憶體中保留的暫存圖片（原始解析度 QImage，作為遮罩合併與 Undo 的基準圖）
+    temp_image: Optional[QImage] = None
+    baked_mask_count: int = 0
+    temp_image_version: int = 0
+
     # 當前新建遮罩使用的底色設定（變更設定不影響已套用的遮罩）
     mask_color: QColor = field(default_factory=lambda: QColor(DEFAULT_MASK_COLOR))
     mask_transparent: bool = DEFAULT_MASK_TRANSPARENT
@@ -63,8 +68,24 @@ class EditorState:
         return self.crop_topleft is not None and self.crop_bottomright is not None
 
     @property
+    def has_temp_image(self) -> bool:
+        return self.temp_image is not None and not self.temp_image.isNull()
+
+    @property
+    def has_baked_masks(self) -> bool:
+        return self.baked_mask_count > 0
+
+    @property
+    def has_any_masks(self) -> bool:
+        return bool(self.applied_masks) or self.baked_mask_count > 0
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self.applied_masks)
+
+    @property
     def can_add_mask(self) -> bool:
-        return len(self.applied_masks) < MAX_MASKS
+        return self.has_temp_image or len(self.applied_masks) < MAX_MASKS
 
     def clear_crop_selection(self):
         self.crop_topleft = None
@@ -118,14 +139,49 @@ class EditorState:
         self.mask_color = c
         self.mask_transparent = bool(transparent)
 
+    def set_temp_image(self, image: Optional[QImage]) -> None:
+        """設定或重置記憶體中的暫存圖片，並歸零已合併遮罩計數。"""
+        if self.temp_image is not None:
+            _old = self.temp_image
+            self.temp_image = None
+            del _old
+
+        if image is not None and not image.isNull():
+            self.temp_image = QImage(image)
+
+        self.baked_mask_count = 0
+        self.temp_image_version += 1
+
+    def _bake_mask_to_temp_image(self, mask: MaskItem) -> None:
+        """將單一遮罩合併繪製至記憶體暫存圖片中。"""
+        if self.temp_image is None or self.temp_image.isNull():
+            return
+
+        if self.temp_image.format() != QImage.Format.Format_ARGB32_Premultiplied:
+            self.temp_image = self.temp_image.convertToFormat(
+                QImage.Format.Format_ARGB32_Premultiplied
+            )
+
+        painter = QPainter(self.temp_image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        mask.draw(painter, alpha=255, scale=1.0, margin_offset=0.0)
+        painter.end()
+
+        self.baked_mask_count += 1
+        self.temp_image_version += 1
+
     def add_mask(self, mask: MaskItem) -> bool:
-        """將遮罩套用目前底色設定並加入已套用清單，若已達上限回傳 False。"""
-        if not self.can_add_mask:
-            return False
+        """將遮罩套用目前底色設定並加入已套用清單；達上限時將最舊遮罩合併至暫存圖片。"""
         styled = mask.with_style(
             transparent=self.mask_transparent,
             color=self.mask_color.name(QColor.NameFormat.HexRgb),
         )
+        if len(self.applied_masks) >= MAX_MASKS:
+            if not self.has_temp_image:
+                return False
+            oldest = self.applied_masks.pop(0)
+            self._bake_mask_to_temp_image(oldest)
+
         self.applied_masks.append(styled)
         return True
 
