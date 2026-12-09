@@ -166,6 +166,42 @@ class TestUIModes(unittest.TestCase):
                     win.state.active_cutter.on_left_click(win._canvas_context, QPointF(28, 28), QPoint(20, 20)),
                 ),
             ),
+            ("arc_0", lambda: win.on_radial_action("arc_cutter")),
+            (
+                "arc_1",
+                lambda: (
+                    win.on_radial_action("arc_cutter"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 28), QPoint(10, 20)),
+                ),
+            ),
+            (
+                "arc_2",
+                lambda: (
+                    win.on_radial_action("arc_cutter"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 28), QPoint(10, 20)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(68, 28), QPoint(60, 20)),
+                ),
+            ),
+            (
+                "arc_3_cursor",
+                lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_CURSOR, persist=False),
+                    win.on_radial_action("arc_cutter"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 28), QPoint(10, 20)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(68, 28), QPoint(60, 20)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(43, 53), QPoint(35, 45)),
+                ),
+            ),
+            (
+                "arc_3_panel",
+                lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_PANEL, persist=False),
+                    win.on_radial_action("arc_cutter"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 28), QPoint(10, 20)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(68, 28), QPoint(60, 20)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(43, 53), QPoint(35, 45)),
+                ),
+            ),
         ]
 
         for name, action in hint_actions:
@@ -330,6 +366,20 @@ class TestUIModes(unittest.TestCase):
                 self.assertLess(panel.width(), 200)
                 rect_panel_ratio = (panel.width() * panel.height()) / vp_area
                 self.assertLess(rect_panel_ratio, 0.15)
+                win.exit_to_normal_mode()
+
+                # 弧形裁切控制列面板在 720x480 亦應切換為 mini 密度、寬度 < 200 且佔比 < 15%
+                win.on_radial_action("arc_cutter")
+                arc = win.state.active_cutter
+                arc.on_left_click(win._canvas_context, QPointF(20, 28), QPoint(12, 20))
+                arc.on_left_click(win._canvas_context, QPointF(80, 28), QPoint(72, 20))
+                arc.on_left_click(win._canvas_context, QPointF(50, 58), QPoint(42, 50))
+                self.app.processEvents()
+                self.assertTrue(panel.isVisible())
+                self.assertEqual(panel.density, "mini")
+                self.assertLess(panel.width(), 200)
+                arc_panel_ratio = (panel.width() * panel.height()) / vp_area
+                self.assertLess(arc_panel_ratio, 0.15)
             finally:
                 win.close()
 

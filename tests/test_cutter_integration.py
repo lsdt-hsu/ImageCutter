@@ -22,6 +22,7 @@ from src.constants import (
 )
 from src.settings_manager import SettingsManager
 from src.cutters import (
+    ArcMaskItem,
     EllipseMaskItem,
     OneCutMaskItem,
     PolygonMaskItem,
@@ -89,6 +90,7 @@ class TestCutterIntegration(unittest.TestCase):
                 RectMaskItem(rect=(5, 5, 10, 10), transparent=True, color="#ffffff"),
                 PolygonMaskItem(points=((35, 35), (50, 35), (50, 50), (35, 50)), invert=False, transparent=False, color="#00ff00"),
                 OneCutMaskItem(line=(0.0, -10.0, 550.0), side=-1.0, transparent=False, color="#0000ff"),  # y > 55
+                ArcMaskItem(p1=(18.0, 10.0), p2=(38.0, 10.0), arc1_ratio=(0.5, 0.5), transparent=True, color="#ffffff"),
             ]
 
             # 1. PNG 輸出：應保留透明遮罩 Alpha=0 與實色遮罩
@@ -103,17 +105,22 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertFalse(thumb.isNull())
             loaded_png = QImage(out_png)
             self.assertEqual(loaded_png.pixelColor(8, 8).alpha(), 0)
+            self.assertEqual(loaded_png.pixelColor(28, 15).alpha(), 0)  # ArcMaskItem 弓型內部透明
+            self.assertEqual(loaded_png.pixelColor(28, 5).name(), "#ff0000")  # 弦線上方不受影響
             self.assertEqual(loaded_png.pixelColor(40, 40).name(), "#00ff00")
             self.assertEqual(loaded_png.pixelColor(10, 58).name(), "#0000ff")
 
-            # 2. JPEG 照原格式輸出：透明區應合成 fallback_bg_color
+            # 2. JPEG 照原格式輸出：透明區（含 ArcMaskItem）應合成 fallback_bg_color
             jpg_src = os.path.join(tmpdir, "source_photo.jpg")
             self.assertTrue(src_img.save(jpg_src, "JPEG", 100))
             out_jpg, _ = export_cropped_image(
                 source_path=jpg_src,
                 p1=QPoint(0, 0),
                 p2=QPoint(59, 59),
-                applied_masks=[RectMaskItem(rect=(5, 5, 15, 15), transparent=True, color="#ffffff")],
+                applied_masks=[
+                    RectMaskItem(rect=(5, 5, 15, 15), transparent=True, color="#ffffff"),
+                    ArcMaskItem(p1=(25.0, 20.0), p2=(55.0, 20.0), arc1_ratio=(0.5, 0.5), transparent=True),
+                ],
                 export_folder=export_dir,
                 export_format=EXPORT_FORMAT_ORIGINAL,
                 fallback_bg_color="#123456",
@@ -121,9 +128,11 @@ class TestCutterIntegration(unittest.TestCase):
             loaded_jpg = QImage(out_jpg)
             c = loaded_jpg.pixelColor(12, 12)
             self.assertGreater(c.blue(), c.red() + 20)
+            c_arc = loaded_jpg.pixelColor(40, 28)
+            self.assertGreater(c_arc.blue(), c_arc.red() + 20)
 
     def test_radial_menu_dynamic_sectors_and_hit_test(self):
-        # 預設 5 種裁切器：內圈固定 3 鍵（120°）+ 外圈固定 8 格（45°，5 工具 + 2 空位 + 1 換頁鍵）
+        # 預設 6 種裁切器：內圈固定 3 鍵（120°）+ 外圈固定 8 格（45°，6 工具 + 1 空位 + 1 換頁鍵）
         menu = RadialMenuWidget()
         self.assertFalse(menu.is_toolbar_mode)
         self.assertEqual(menu.width(), 240)
@@ -148,15 +157,15 @@ class TestCutterIntegration(unittest.TestCase):
                 'rect_cutter',
                 'ellipse_cutter',
                 'magic_wand',
-                '__empty_5',
+                'arc_cutter',
                 '__empty_6',
                 'next_page',
             ],
         )
         self.assertAlmostEqual(menu.outer_sectors[0]['span_deg'], 45.0)
         self.assertAlmostEqual(menu.outer_sectors[7]['mid_deg'], 112.5)
-        self.assertTrue(menu._is_empty_target('__empty_5'))
-        self.assertTrue(menu._is_disabled_target('__empty_5'))
+        self.assertTrue(menu._is_empty_target('__empty_6'))
+        self.assertTrue(menu._is_disabled_target('__empty_6'))
         self.assertTrue(menu._is_disabled_target('next_page'))
 
         cx = menu.width() / 2.0
@@ -173,7 +182,7 @@ class TestCutterIntegration(unittest.TestCase):
         self.assertEqual(menu._hit_test(pt_at(67.5, 87.0)), 'one_cut')
         self.assertEqual(menu._hit_test(pt_at(292.5, 87.0)), 'ellipse_cutter')
         self.assertEqual(menu._hit_test(pt_at(247.5, 87.0)), 'magic_wand')
-        self.assertEqual(menu._hit_test(pt_at(202.5, 87.0)), '__empty_5')
+        self.assertEqual(menu._hit_test(pt_at(202.5, 87.0)), 'arc_cutter')
         self.assertEqual(menu._hit_test(pt_at(157.5, 87.0)), '__empty_6')
         self.assertEqual(menu._hit_test(pt_at(112.5, 87.0)), 'next_page')
         self.assertIsNone(menu._hit_test(QPointF(cx, cy - 115.0)))
@@ -185,12 +194,12 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertTrue(menu._tooltip_timer.isActive())
             self.assertEqual(menu.cursor().shape(), Qt.CursorShape.PointingHandCursor)
 
-            menu._update_hover(pt_at(202.5, 87.0))
+            menu._update_hover(pt_at(157.5, 87.0))
             self.assertFalse(menu._tooltip_timer.isActive())
-            self.assertEqual(menu._get_tooltip_for('__empty_5'), '')
+            self.assertEqual(menu._get_tooltip_for('__empty_6'), '')
             self.assertEqual(menu.cursor().shape(), Qt.CursorShape.ArrowCursor)
 
-        # 擴充至 8 個裁切器 -> 啟用分頁（2 頁），支援換頁鍵與 Space 換頁
+        # 擴充至 9 個裁切器 -> 啟用分頁（2 頁），支援換頁鍵與 Space 換頁
         class ExtraDummyCutter(DummyCircleCutter):
             def __init__(self, cid: str, name: str):
                 super().__init__()
@@ -213,8 +222,8 @@ class TestCutterIntegration(unittest.TestCase):
                 'rect_cutter',
                 'ellipse_cutter',
                 'magic_wand',
+                'arc_cutter',
                 'dummy_circle',
-                'dummy_hex',
                 'next_page',
             ],
         )
@@ -234,8 +243,8 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertEqual(
                 [s['id'] for s in menu.outer_sectors],
                 [
+                    'dummy_hex',
                     'dummy_star',
-                    '__empty_1',
                     '__empty_2',
                     '__empty_3',
                     '__empty_4',
@@ -1182,6 +1191,26 @@ class TestCutterIntegration(unittest.TestCase):
                     self.assertTrue(win.state.is_normal)
                     self.assertIsInstance(win.state.applied_masks[-1], EllipseMaskItem)
                     self.assertTrue(win.state.applied_masks[-1].invert)
+                    # 進入弧形裁切 Phase 3 亦應沿用 panel 模式、可切換並套用輸出
+                    win.on_radial_action("arc_cutter")
+                    arc_active = win.state.active_cutter
+                    self.assertFalse(win.btn_cutter_control_mode.isVisible())
+                    arc_active.on_left_click(win._canvas_context, QPointF(28, 38), QPoint(20, 30))
+                    arc_active.on_left_click(win._canvas_context, QPointF(88, 38), QPoint(80, 30))
+                    arc_active.on_left_click(win._canvas_context, QPointF(58, 68), QPoint(50, 60))
+                    self.assertTrue(win.btn_cutter_control_mode.isVisible())
+                    self.assertTrue(win.image_scroll_area.floating_panel.isVisible())
+                    arc_active._control_widget.btn_outside.click()
+                    arc_active._control_widget.btn_apply.click()
+                    self.assertTrue(win.state.is_normal)
+                    self.assertIsInstance(win.state.applied_masks[-1], ArcMaskItem)
+                    self.assertTrue(win.state.applied_masks[-1].invert)
+
+                    # 驗證 ArcMaskItem 在 Undo / Redo 後狀態一致
+                    win.undo_last_mask()
+                    self.assertNotIsInstance(win.state.applied_masks[-1], ArcMaskItem)
+                    win.redo_last_mask()
+                    self.assertIsInstance(win.state.applied_masks[-1], ArcMaskItem)
                 finally:
                     win.close()
 
@@ -1198,6 +1227,7 @@ class TestCutterIntegration(unittest.TestCase):
                     self.assertEqual(win2.cutter_registry.get("rect_cutter").get_control_mode(), CUTTER_CONTROL_PANEL)
                     self.assertEqual(win2.cutter_registry.get("ellipse_cutter").get_control_mode(), CUTTER_CONTROL_PANEL)
                     self.assertEqual(win2.cutter_registry.get("polygon_cutter").get_control_mode(), CUTTER_CONTROL_PANEL)
+                    self.assertEqual(win2.cutter_registry.get("arc_cutter").get_control_mode(), CUTTER_CONTROL_PANEL)
                 finally:
                     win2.close()
 
