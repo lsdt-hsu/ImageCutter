@@ -152,18 +152,19 @@ class TestCutterIntegration(unittest.TestCase):
         self.assertEqual(
             [s['id'] for s in menu.outer_sectors],
             [
+                'magic_wand',
                 'one_cut',
                 'polygon_cutter',
                 'rect_cutter',
                 'ellipse_cutter',
-                'magic_wand',
                 'arc_cutter',
                 '__empty_6',
                 'next_page',
             ],
         )
         self.assertAlmostEqual(menu.outer_sectors[0]['span_deg'], 45.0)
-        self.assertAlmostEqual(menu.outer_sectors[7]['mid_deg'], 112.5)
+        self.assertAlmostEqual(menu.outer_sectors[0]['mid_deg'], 157.5)
+        self.assertAlmostEqual(menu.outer_sectors[7]['mid_deg'], 202.5)
         self.assertTrue(menu._is_empty_target('__empty_6'))
         self.assertTrue(menu._is_disabled_target('__empty_6'))
         self.assertTrue(menu._is_disabled_target('next_page'))
@@ -178,13 +179,15 @@ class TestCutterIntegration(unittest.TestCase):
         self.assertEqual(menu._hit_test(pt_at(210.0, 40.0)), 'undo')
         self.assertEqual(menu._hit_test(pt_at(330.0, 40.0)), 'redo')
         self.assertEqual(menu._hit_test(pt_at(90.0, 61.5)), 'select_box')
-        self.assertEqual(menu._hit_test(pt_at(67.5, 62.5)), 'one_cut')
-        self.assertEqual(menu._hit_test(pt_at(67.5, 87.0)), 'one_cut')
-        self.assertEqual(menu._hit_test(pt_at(292.5, 87.0)), 'ellipse_cutter')
-        self.assertEqual(menu._hit_test(pt_at(247.5, 87.0)), 'magic_wand')
-        self.assertEqual(menu._hit_test(pt_at(202.5, 87.0)), 'arc_cutter')
-        self.assertEqual(menu._hit_test(pt_at(157.5, 87.0)), '__empty_6')
-        self.assertEqual(menu._hit_test(pt_at(112.5, 87.0)), 'next_page')
+        self.assertEqual(menu._hit_test(pt_at(112.5, 62.5)), 'one_cut')
+        self.assertEqual(menu._hit_test(pt_at(157.5, 87.0)), 'magic_wand')
+        self.assertEqual(menu._hit_test(pt_at(112.5, 87.0)), 'one_cut')
+        self.assertEqual(menu._hit_test(pt_at(67.5, 87.0)), 'polygon_cutter')
+        self.assertEqual(menu._hit_test(pt_at(22.5, 87.0)), 'rect_cutter')
+        self.assertEqual(menu._hit_test(pt_at(337.5, 87.0)), 'ellipse_cutter')
+        self.assertEqual(menu._hit_test(pt_at(292.5, 87.0)), 'arc_cutter')
+        self.assertEqual(menu._hit_test(pt_at(247.5, 87.0)), '__empty_6')
+        self.assertEqual(menu._hit_test(pt_at(202.5, 87.0)), 'next_page')
         self.assertIsNone(menu._hit_test(QPointF(cx, cy - 115.0)))
 
         # Hover 延遲 Tooltip 與游標行為驗證（不即時彈出、空位不啟動計時器）
@@ -194,7 +197,7 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertTrue(menu._tooltip_timer.isActive())
             self.assertEqual(menu.cursor().shape(), Qt.CursorShape.PointingHandCursor)
 
-            menu._update_hover(pt_at(157.5, 87.0))
+            menu._update_hover(pt_at(247.5, 87.0))
             self.assertFalse(menu._tooltip_timer.isActive())
             self.assertEqual(menu._get_tooltip_for('__empty_6'), '')
             self.assertEqual(menu.cursor().shape(), Qt.CursorShape.ArrowCursor)
@@ -217,11 +220,11 @@ class TestCutterIntegration(unittest.TestCase):
         self.assertEqual(
             [s['id'] for s in menu.outer_sectors],
             [
+                'magic_wand',
                 'one_cut',
                 'polygon_cutter',
                 'rect_cutter',
                 'ellipse_cutter',
-                'magic_wand',
                 'arc_cutter',
                 'dummy_circle',
                 'next_page',
@@ -233,7 +236,7 @@ class TestCutterIntegration(unittest.TestCase):
         menu.action_selected.connect(emitted.append)
         menu.show_at(QPoint(300, 300), disabled_ids={'redo': '無可重做'})
         try:
-            next_pt = pt_at(112.5, 87.0)
+            next_pt = pt_at(202.5, 87.0)
             menu.mousePressEvent(QMouseEvent(
                 QEvent.Type.MouseButtonPress, next_pt, next_pt, Qt.MouseButton.LeftButton,
                 Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
@@ -261,7 +264,7 @@ class TestCutterIntegration(unittest.TestCase):
             menu.render(pm_p2)
 
             # 第 2 頁點擊空位不觸發訊號也不關閉
-            empty_pt = pt_at(202.5, 87.0)
+            empty_pt = pt_at(247.5, 87.0)
             menu.mousePressEvent(QMouseEvent(
                 QEvent.Type.MouseButtonPress, empty_pt, empty_pt, Qt.MouseButton.LeftButton,
                 Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
@@ -296,7 +299,7 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertFalse(menu._is_disabled_target('redo'))
 
             # 點擊裁切器會發射訊號並關閉選單
-            cutter_pt = pt_at(67.5, 87.0)
+            cutter_pt = pt_at(112.5, 87.0)
             menu.mousePressEvent(QMouseEvent(
                 QEvent.Type.MouseButtonPress, cutter_pt, cutter_pt, Qt.MouseButton.LeftButton,
                 Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,

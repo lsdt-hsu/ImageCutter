@@ -474,7 +474,19 @@ class RectCutter(Cutter):
         color: QColor,
     ) -> None:
         painter.save()
-        painter.setPen(QPen(color, 1.5))
+        rect = QRectF(cx - 9.0, cy - 7.5, 18.0, 15.0)
+        pen = QPen(color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(rect)
+
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(color))
-        painter.drawRoundedRect(QRectF(cx - 10, cy - 10, 20, 20), 2.5, 2.5)
+        for pt in (
+            QPointF(rect.left(), rect.top()),
+            QPointF(rect.right(), rect.top()),
+            QPointF(rect.right(), rect.bottom()),
+            QPointF(rect.left(), rect.bottom()),
+        ):
+            painter.drawEllipse(pt, 2.3, 2.3)
         painter.restore()

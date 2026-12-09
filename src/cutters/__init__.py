@@ -11,11 +11,11 @@ from src.cutters.registry import CutterRegistry
 def create_default_cutter_registry() -> CutterRegistry:
     """建立並回傳內建裁切器的預設註冊表（依環形選單順時針順序註冊）。"""
     registry = CutterRegistry()
+    registry.register(MagicWandCutter())
     registry.register(OneCutCutter())
     registry.register(PolygonCutter())
     registry.register(RectCutter())
     registry.register(EllipseCutter())
-    registry.register(MagicWandCutter())
     registry.register(ArcCutter())
     return registry
 

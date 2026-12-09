@@ -604,7 +604,19 @@ class EllipseCutter(Cutter):
         color: QColor,
     ) -> None:
         painter.save()
-        painter.setPen(QPen(color, 1.5))
+        rect = QRectF(cx - 10.0, cy - 7.5, 20.0, 15.0)
+        pen = QPen(color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(rect)
+
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(color))
-        painter.drawEllipse(QRectF(cx - 10.5, cy - 8.5, 21.0, 17.0))
+        for pt in (
+            QPointF(cx, rect.top()),
+            QPointF(rect.right(), cy),
+            QPointF(cx, rect.bottom()),
+            QPointF(rect.left(), cy),
+        ):
+            painter.drawEllipse(pt, 2.2, 2.2)
         painter.restore()

@@ -1351,22 +1351,19 @@ class ArcCutter(Cutter):
         color: QColor,
     ) -> None:
         painter.save()
-        path = QPainterPath()
-        p1 = QPointF(cx - 10.5, cy - 3.5)
-        p2 = QPointF(cx + 10.5, cy - 3.5)
-        path.moveTo(p1)
-        path.quadTo(QPointF(cx, cy + 12.5), p2)
-        path.closeSubpath()
+        p1 = QPointF(cx - 7.7, cy + 5.7)
+        p2 = QPointF(cx + 7.3, cy - 6.9)
+        arc_ratio = (0.5, 0.47)
+        apex = chord_ratio_to_world(p1, p2, arc_ratio)
+        path = build_arc_shape_path(p1, p2, arc_ratio, (0.5, 0.0), ARC_CURVE_CIRCULAR)
 
-        painter.setPen(
-            QPen(
-                color,
-                1.6,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-                Qt.PenJoinStyle.RoundJoin,
-            )
-        )
-        painter.setBrush(QBrush(color))
+        pen = QPen(color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(color))
+        for pt in (p1, p2, apex):
+            painter.drawEllipse(pt, 2.3, 2.3)
         painter.restore()

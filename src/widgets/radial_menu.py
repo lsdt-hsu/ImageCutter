@@ -161,7 +161,7 @@ class RadialMenuWidget(QWidget):
 
         outer: list[dict] = []
         for idx in range(self.OUTER_SLOT_COUNT):
-            mid_deg = (67.5 - idx * span_deg) % 360.0
+            mid_deg = (157.5 - idx * span_deg) % 360.0
             start_deg = (mid_deg - span_deg / 2.0) % 360.0
 
             if idx < self.CUTTERS_PER_PAGE:
