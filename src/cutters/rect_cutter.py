@@ -73,6 +73,12 @@ class RectCutter(Cutter):
         2: ("方塊裁切", "拖曳邊線微調", "amber"),
     }
 
+    _COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
+        0: ("方塊", "點第 1 角", "amber"),
+        1: ("方塊", "點第 2 角", "amber"),
+        2: ("方塊", "拖曳邊線微調", "amber"),
+    }
+
     def __init__(self):
         self.phase: int = 0
         self.topleft: Optional[QPoint] = None
@@ -95,6 +101,9 @@ class RectCutter(Cutter):
 
     def get_hint(self) -> tuple[str, str, str]:
         return self._HINTS.get(self.phase, self._HINTS[0])
+
+    def get_compact_hint(self) -> tuple[str, str, str]:
+        return self._COMPACT_HINTS.get(self.phase, self._COMPACT_HINTS[0])
 
     def uses_hand_cursor(self) -> bool:
         return self.phase == 2

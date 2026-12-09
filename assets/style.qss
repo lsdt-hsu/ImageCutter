@@ -351,6 +351,72 @@ QPushButton#MagicWandApplyButton:pressed {
     border-color: #059669;
 }
 
+/* Density-tier overrides for DraggableFloatingPanel */
+QFrame#FloatingOptionPanel[density="compact"] {
+    border-radius: 8px;
+}
+QFrame#FloatingOptionPanel[density="compact"] QLabel#FloatingPanelTitle {
+    font-size: 10px;
+}
+QFrame#FloatingOptionPanel[density="compact"] QLabel#MagicWandLabel,
+QFrame#FloatingOptionPanel[density="compact"] QCheckBox#MagicWandCheckBox,
+QFrame#FloatingOptionPanel[density="compact"] QSpinBox#MagicWandSpinBox,
+QFrame#FloatingOptionPanel[density="compact"] QPushButton#MagicWandApplyButton {
+    font-size: 11px;
+}
+QFrame#FloatingOptionPanel[density="compact"] QPushButton#MagicWandApplyButton {
+    padding: 2px 8px;
+}
+QFrame#FloatingOptionPanel[density="compact"] QSpinBox#MagicWandSpinBox {
+    padding: 1px 3px 1px 4px;
+}
+QFrame#FloatingOptionPanel[density="compact"] QCheckBox#MagicWandCheckBox::indicator {
+    width: 12px;
+    height: 12px;
+}
+QFrame#FloatingOptionPanel[density="compact"] QSlider#MagicWandSlider::handle:horizontal {
+    width: 11px;
+    height: 11px;
+    margin: -4px 0;
+    border-radius: 6px;
+}
+
+QFrame#FloatingOptionPanel[density="mini"] {
+    border-radius: 7px;
+}
+QFrame#FloatingOptionPanel[density="mini"] QLabel#FloatingPanelTitle {
+    font-size: 10px;
+}
+QFrame#FloatingOptionPanel[density="mini"] QLabel#MagicWandLabel,
+QFrame#FloatingOptionPanel[density="mini"] QCheckBox#MagicWandCheckBox,
+QFrame#FloatingOptionPanel[density="mini"] QSpinBox#MagicWandSpinBox,
+QFrame#FloatingOptionPanel[density="mini"] QPushButton#MagicWandApplyButton {
+    font-size: 11px;
+}
+QFrame#FloatingOptionPanel[density="mini"] QPushButton#MagicWandApplyButton {
+    padding: 2px 7px;
+}
+QFrame#FloatingOptionPanel[density="mini"] QSpinBox#MagicWandSpinBox {
+    padding: 1px 3px 1px 4px;
+}
+QFrame#FloatingOptionPanel[density="mini"] QSpinBox#MagicWandSpinBox::up-button,
+QFrame#FloatingOptionPanel[density="mini"] QSpinBox#MagicWandSpinBox::down-button {
+    width: 15px;
+}
+QFrame#FloatingOptionPanel[density="mini"] QCheckBox#MagicWandCheckBox {
+    spacing: 4px;
+}
+QFrame#FloatingOptionPanel[density="mini"] QCheckBox#MagicWandCheckBox::indicator {
+    width: 12px;
+    height: 12px;
+}
+QFrame#FloatingOptionPanel[density="mini"] QSlider#MagicWandSlider::handle:horizontal {
+    width: 11px;
+    height: 11px;
+    margin: -4px 0;
+    border-radius: 6px;
+}
+
 /* Universal Disabled Button Style */
 QPushButton:disabled {
     background-color: #0f172a !important;

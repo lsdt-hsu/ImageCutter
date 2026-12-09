@@ -78,6 +78,11 @@ class PolygonCutter(Cutter):
         1: ("多邊形裁切", "拖曳頂點微調，移至框內／外並點擊套用", "amber"),
     }
 
+    _COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
+        0: ("多邊形", "點頂點（點起點／Enter 閉合）", "amber"),
+        1: ("多邊形", "拖頂點，點框內／外套用", "amber"),
+    }
+
     def __init__(self):
         self.phase: int = 0
         self.points: list[QPoint] = []
@@ -104,6 +109,9 @@ class PolygonCutter(Cutter):
 
     def get_hint(self) -> tuple[str, str, str]:
         return self._HINTS.get(self.phase, self._HINTS[0])
+
+    def get_compact_hint(self) -> tuple[str, str, str]:
+        return self._COMPACT_HINTS.get(self.phase, self._COMPACT_HINTS[0])
 
     @staticmethod
     def shoelace_area2(pts: tuple[tuple[int, int], ...] | list[tuple[int, int]]) -> int:

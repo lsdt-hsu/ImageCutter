@@ -430,54 +430,55 @@ class _MagicWandOptionWidget(QWidget):
         super().__init__(parent)
         self._syncing = False
         self._slider_pressed = False
+        self._density = "normal"
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(0, 0, 0, 0)
+        self._root_layout.setSpacing(8)
 
         # 第一列：門檻滑桿 + SpinBox
-        tol_row = QHBoxLayout()
-        tol_row.setContentsMargins(0, 0, 0, 0)
-        tol_row.setSpacing(8)
+        self._tol_row = QHBoxLayout()
+        self._tol_row.setContentsMargins(0, 0, 0, 0)
+        self._tol_row.setSpacing(8)
 
-        lbl_tol = QLabel("門檻", self)
-        lbl_tol.setObjectName("MagicWandLabel")
-        tol_row.addWidget(lbl_tol)
+        self.lbl_tol = QLabel("門檻", self)
+        self.lbl_tol.setObjectName("MagicWandLabel")
+        self._tol_row.addWidget(self.lbl_tol)
 
         self.slider_tolerance = QSlider(Qt.Orientation.Horizontal, self)
         self.slider_tolerance.setObjectName("MagicWandSlider")
         self.slider_tolerance.setRange(MAGIC_WAND_MIN_TOLERANCE, MAGIC_WAND_MAX_TOLERANCE)
         self.slider_tolerance.setFixedWidth(120)
         self.slider_tolerance.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        tol_row.addWidget(self.slider_tolerance)
+        self._tol_row.addWidget(self.slider_tolerance)
 
         self.spin_tolerance = _ToleranceSpinBox(self)
         self.spin_tolerance.setObjectName("MagicWandSpinBox")
         self.spin_tolerance.setRange(MAGIC_WAND_MIN_TOLERANCE, MAGIC_WAND_MAX_TOLERANCE)
         self.spin_tolerance.setFixedSize(74, 26)
-        tol_row.addWidget(self.spin_tolerance)
+        self._tol_row.addWidget(self.spin_tolerance)
 
-        layout.addLayout(tol_row)
+        self._root_layout.addLayout(self._tol_row)
 
         # 第二列：考量透明度 + ✓ 套用
-        action_row = QHBoxLayout()
-        action_row.setContentsMargins(0, 0, 0, 0)
-        action_row.setSpacing(10)
+        self._action_row = QHBoxLayout()
+        self._action_row.setContentsMargins(0, 0, 0, 0)
+        self._action_row.setSpacing(10)
 
         self.chk_consider_alpha = QCheckBox("考量透明度", self)
         self.chk_consider_alpha.setObjectName("MagicWandCheckBox")
         self.chk_consider_alpha.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        action_row.addWidget(self.chk_consider_alpha)
+        self._action_row.addWidget(self.chk_consider_alpha)
 
-        action_row.addStretch()
+        self._action_row.addStretch()
 
         self.btn_apply = QPushButton("✓ 套用", self)
         self.btn_apply.setObjectName("MagicWandApplyButton")
         self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        action_row.addWidget(self.btn_apply)
+        self._action_row.addWidget(self.btn_apply)
 
-        layout.addLayout(action_row)
+        self._root_layout.addLayout(self._action_row)
 
         self.sync_values(tolerance, consider_alpha)
 
@@ -489,6 +490,36 @@ class _MagicWandOptionWidget(QWidget):
         self.spin_tolerance.cancel_requested.connect(self.cancel_requested)
         self.chk_consider_alpha.toggled.connect(self._on_alpha_toggled)
         self.btn_apply.clicked.connect(self.apply_requested)
+
+    def set_density(self, density: str) -> None:
+        if density not in ("normal", "compact", "mini"):
+            density = "normal"
+        self._density = density
+        if density == "mini":
+            self._root_layout.setSpacing(5)
+            self._tol_row.setSpacing(5)
+            self._action_row.setSpacing(6)
+            self.slider_tolerance.setFixedWidth(68)
+            self.spin_tolerance.setFixedSize(52, 21)
+            self.chk_consider_alpha.setText("含透明")
+            self.chk_consider_alpha.setToolTip("考量透明度")
+        elif density == "compact":
+            self._root_layout.setSpacing(6)
+            self._tol_row.setSpacing(6)
+            self._action_row.setSpacing(8)
+            self.slider_tolerance.setFixedWidth(92)
+            self.spin_tolerance.setFixedSize(58, 22)
+            self.chk_consider_alpha.setText("考量透明度")
+            self.chk_consider_alpha.setToolTip("")
+        else:
+            self._root_layout.setSpacing(8)
+            self._tol_row.setSpacing(8)
+            self._action_row.setSpacing(10)
+            self.slider_tolerance.setFixedWidth(120)
+            self.spin_tolerance.setFixedSize(74, 26)
+            self.chk_consider_alpha.setText("考量透明度")
+            self.chk_consider_alpha.setToolTip("")
+        self.updateGeometry()
 
     def sync_values(self, tolerance: int, consider_alpha: bool) -> None:
         self._syncing = True
@@ -544,6 +575,11 @@ class MagicWandCutter(Cutter):
     _HINTS: dict[int, tuple[str, str, str]] = {
         0: ("近似色裁切", "點擊欲選取的近似色區域", "amber"),
         1: ("近似色裁切", "調整門檻或改點其他位置，按 Enter／套用確認", "amber"),
+    }
+
+    _COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
+        0: ("近似色", "點選近似色區域", "amber"),
+        1: ("近似色", "調門檻或重選，Enter 套用", "amber"),
     }
 
     def __init__(
@@ -616,6 +652,9 @@ class MagicWandCutter(Cutter):
 
     def get_hint(self) -> tuple[str, str, str]:
         return self._HINTS.get(self.phase, self._HINTS[0])
+
+    def get_compact_hint(self) -> tuple[str, str, str]:
+        return self._COMPACT_HINTS.get(self.phase, self._COMPACT_HINTS[0])
 
     def _notify_settings_changed(self) -> None:
         if self._on_settings_changed is not None:

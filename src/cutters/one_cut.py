@@ -200,6 +200,12 @@ class OneCutCutter(Cutter):
         2: ("一刀切", "點選去除留白側", "amber"),
     }
 
+    _COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
+        0: ("一刀切", "點起點", "amber"),
+        1: ("一刀切", "點切線方向", "amber"),
+        2: ("一刀切", "點去除側", "amber"),
+    }
+
     def __init__(
         self,
         confirm_handler: Optional[Callable[[Optional[QWidget]], Optional[str]]] = None,
@@ -218,6 +224,9 @@ class OneCutCutter(Cutter):
 
     def get_hint(self) -> tuple[str, str, str]:
         return self._HINTS.get(self.phase, self._HINTS[0])
+
+    def get_compact_hint(self) -> tuple[str, str, str]:
+        return self._COMPACT_HINTS.get(self.phase, self._COMPACT_HINTS[0])
 
     def build_mask(self, ctx: CanvasContext) -> Optional[MaskItem]:
         """根據裁切器生成遮罩。"""

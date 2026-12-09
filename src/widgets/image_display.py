@@ -675,12 +675,27 @@ class ImageDisplayLabel(QLabel):
         self.overlay_layout_changed.emit()
 
 
+def _repolish_widget_tree(widget: QWidget) -> None:
+    """重新套用樣式使動態屬性選擇器（例如 [density=...]）即時生效。"""
+    style = widget.style()
+    if style is not None:
+        style.unpolish(widget)
+        style.polish(widget)
+    for child in widget.findChildren(QWidget):
+        c_style = child.style()
+        if c_style is not None:
+            c_style.unpolish(child)
+            c_style.polish(child)
+
+
 class DraggableFloatingPanel(QFrame):
     """可拖曳的畫布浮動參數面板容器（事件隔離，不穿透觸發底層畫布）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("FloatingOptionPanel")
+        self._density: str = "normal"
+        self.setProperty("density", self._density)
         self.has_user_moved: bool = False
         self._dragging: bool = False
         self._drag_offset: QPoint = QPoint()
@@ -693,13 +708,13 @@ class DraggableFloatingPanel(QFrame):
         self._header = QFrame(self)
         self._header.setObjectName("FloatingPanelHeader")
         self._header.setCursor(Qt.CursorShape.OpenHandCursor)
-        header_layout = QVBoxLayout(self._header)
-        header_layout.setContentsMargins(10, 4, 10, 4)
-        header_layout.setSpacing(0)
+        self._header_layout = QVBoxLayout(self._header)
+        self._header_layout.setContentsMargins(10, 4, 10, 4)
+        self._header_layout.setSpacing(0)
 
         self.lbl_title = QLabel("⋮⋮ 參數設定", self._header)
         self.lbl_title.setObjectName("FloatingPanelTitle")
-        header_layout.addWidget(self.lbl_title)
+        self._header_layout.addWidget(self.lbl_title)
         root.addWidget(self._header)
 
         body = QWidget(self)
@@ -708,17 +723,54 @@ class DraggableFloatingPanel(QFrame):
         self._body_layout.setSpacing(6)
         root.addWidget(body)
 
+    @property
+    def density(self) -> str:
+        return self._density
+
+    def set_density(self, density: str) -> None:
+        if density not in ("normal", "compact", "mini"):
+            density = "normal"
+        self._density = density
+        self.setProperty("density", density)
+        if density == "mini":
+            self._header_layout.setContentsMargins(6, 2, 6, 2)
+            self._body_layout.setContentsMargins(6, 4, 6, 5)
+            self._body_layout.setSpacing(4)
+        elif density == "compact":
+            self._header_layout.setContentsMargins(8, 3, 8, 3)
+            self._body_layout.setContentsMargins(8, 6, 8, 6)
+            self._body_layout.setSpacing(5)
+        else:
+            self._header_layout.setContentsMargins(10, 4, 10, 4)
+            self._body_layout.setContentsMargins(10, 8, 10, 10)
+            self._body_layout.setSpacing(6)
+
+        if self._content_widget is not None and hasattr(self._content_widget, "set_density"):
+            self._content_widget.set_density(density)
+            if self._content_widget.layout() is not None:
+                self._content_widget.layout().activate()
+
+        _repolish_widget_tree(self)
+        if self.layout() is not None:
+            self.layout().activate()
+        self.adjustSize()
+        self.clamp_to_viewport()
+
     def set_title(self, title: str) -> None:
         text = f"⋮⋮ {title}" if title else "⋮⋮ 參數設定"
         self.lbl_title.setText(text)
 
     def set_content_widget(self, widget: QWidget) -> None:
         if self._content_widget is widget:
+            if hasattr(widget, "set_density"):
+                widget.set_density(self._density)
             widget.show()
             return
         self.clear_content()
         self._content_widget = widget
         self._body_layout.addWidget(widget)
+        if hasattr(widget, "set_density"):
+            widget.set_density(self._density)
         widget.show()
 
     def clear_content(self) -> None:
@@ -795,12 +847,33 @@ class ImageScrollArea(QScrollArea):
         self._floating_callback: Optional[Callable[[], None]] = None
 
         # 裁切器通用可拖曳浮動參數面板
+        self._compact_mode = False
         self.floating_panel = DraggableFloatingPanel(self.viewport())
         self.floating_panel.hide()
 
         self.horizontalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
         self.verticalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
         self.display_label.overlay_layout_changed.connect(self._on_viewport_layout_changed)
+
+    def compute_floating_panel_density(self) -> str:
+        if not self._compact_mode:
+            return "normal"
+        vp = self.viewport()
+        vp_w, vp_h = vp.width(), vp.height()
+        if vp_w >= 620 and vp_h >= 500:
+            return "normal"
+        if vp_w < 480 or vp_h < 400:
+            return "mini"
+        return "compact"
+
+    def _sync_floating_panel_density(self) -> None:
+        self.floating_panel.set_density(self.compute_floating_panel_density())
+
+    def set_compact_mode(self, compact: bool) -> None:
+        self._compact_mode = bool(compact)
+        self._sync_floating_panel_density()
+        if self.btn_floating_action.isVisible():
+            self._update_floating_action_pos()
 
     def _on_floating_action_clicked(self):
         if self._floating_callback is not None:
@@ -836,6 +909,7 @@ class ImageScrollArea(QScrollArea):
         """在指定影像座標旁顯示可拖曳浮動參數面板。"""
         self.floating_panel.set_title(title)
         self.floating_panel.set_content_widget(widget)
+        self._sync_floating_panel_density()
         self.floating_panel.adjustSize()
 
         if not (preserve_user_pos and self.floating_panel.has_user_moved):
@@ -936,4 +1010,5 @@ class ImageScrollArea(QScrollArea):
         super().resizeEvent(event)
         self.display_label.update_image()
         self._update_floating_action_pos()
+        self._sync_floating_panel_density()
         self.floating_panel.clamp_to_viewport()

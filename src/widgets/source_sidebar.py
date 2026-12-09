@@ -34,21 +34,21 @@ class SourceSidebar(QWidget):
         # Toolbar
         toolbar = QFrame()
         toolbar.setObjectName("ToolbarFrame")
-        toolbar_layout = QHBoxLayout(toolbar)
-        toolbar_layout.setContentsMargins(10, 8, 10, 8)
-        toolbar_layout.setSpacing(6)
+        self._toolbar_layout = QHBoxLayout(toolbar)
+        self._toolbar_layout.setContentsMargins(10, 8, 10, 8)
+        self._toolbar_layout.setSpacing(6)
 
         self.btn_source = QPushButton("📁 來源...")
         self.btn_source.setObjectName("SidebarActionButton")
         self.btn_source.setToolTip(self.source_folder or "選擇來源資料夾")
         self.btn_source.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_source.clicked.connect(self._on_choose_folder_clicked)
-        toolbar_layout.addWidget(self.btn_source)
+        self._toolbar_layout.addWidget(self.btn_source)
 
         self.lbl_image_count = QLabel("0/0")
         self.lbl_image_count.setObjectName("ImageCountLabel")
-        toolbar_layout.addWidget(self.lbl_image_count)
-        toolbar_layout.addStretch()
+        self._toolbar_layout.addWidget(self.lbl_image_count)
+        self._toolbar_layout.addStretch()
 
         layout.addWidget(toolbar, 0)
 
@@ -56,6 +56,19 @@ class SourceSidebar(QWidget):
         self.list_view = ThumbnailListView(show_filename=True, parent=self)
         self.list_view.item_clicked.connect(self._on_item_clicked)
         layout.addWidget(self.list_view, 1)
+
+    def set_compact_mode(self, compact: bool) -> None:
+        if compact:
+            self.setMinimumWidth(124)
+            self.btn_source.setText("📁 來源")
+            self._toolbar_layout.setContentsMargins(6, 4, 6, 4)
+            self._toolbar_layout.setSpacing(4)
+        else:
+            self.setMinimumWidth(180)
+            self.btn_source.setText("📁 來源...")
+            self._toolbar_layout.setContentsMargins(10, 8, 10, 8)
+            self._toolbar_layout.setSpacing(6)
+        self.list_view.set_compact_mode(compact)
 
     def set_interaction_enabled(self, enabled: bool):
         """在工具模式（選取框／一刀切／遮罩）時停用資料夾切換與圖檔點擊。"""

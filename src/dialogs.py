@@ -1,6 +1,6 @@
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QRadioButton, QButtonGroup, QGroupBox, QFrame, QColorDialog
+    QRadioButton, QButtonGroup, QGroupBox, QFrame, QColorDialog, QCheckBox
 )
 from PyQt6.QtGui import QColor
 from PyQt6.QtCore import Qt
@@ -10,6 +10,10 @@ from src.constants import (
     EXPORT_FORMAT_ORIGINAL,
     DEFAULT_MASK_COLOR,
     MASK_COLOR_PRESETS,
+    UI_MODE_STANDARD,
+    UI_MODE_COMPACT,
+    DEFAULT_UI_MODE,
+    DEFAULT_SUPPRESS_LOW_RES_PROMPT,
 )
 
 
@@ -170,8 +174,98 @@ class ClearAllCropsConfirmDialog(QDialog):
         super().keyPressEvent(event)
 
 
+class LowResolutionPromptDialog(QDialog):
+    """啟動時偵測到低邏輯解析度螢幕的切換精簡模式提示對話框。"""
+
+    def __init__(self, screen_width: int, screen_height: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("低解析度偵測")
+        self.setModal(True)
+        self.setMinimumWidth(360)
+        self.setMaximumWidth(420)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+
+        self.result_code = None  # 'switch', 'keep', or None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        msg = QLabel(
+            f"偵測到目前螢幕邏輯解析度為 {screen_width} × {screen_height}，"
+            "建議切換至「精簡模式」以維持介面完整並增加畫布操作空間。\n\n"
+            "之後隨時可在「設定」中切回標準模式。",
+            self,
+        )
+        msg.setWordWrap(True)
+        msg.setStyleSheet("font-size: 13px; color: #e2e8f0;")
+        layout.addWidget(msg)
+
+        self.chk_dont_ask = QCheckBox("不再詢問", self)
+        self.chk_dont_ask.setStyleSheet("font-size: 12px; color: #cbd5e1;")
+        layout.addWidget(self.chk_dont_ask)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+        btn_layout.setSpacing(10)
+
+        self.btn_keep = QPushButton("維持標準模式", self)
+        self.btn_keep.setStyleSheet("background-color: #4b5563; border: 1px solid #6b7280;")
+        self.btn_keep.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_keep.clicked.connect(self.on_keep_clicked)
+        btn_layout.addWidget(self.btn_keep)
+
+        self.btn_switch = QPushButton("切換至精簡模式", self)
+        self.btn_switch.setDefault(True)
+        self.btn_switch.setStyleSheet("background-color: #4f46e5; border: 1px solid #6366f1;")
+        self.btn_switch.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_switch.clicked.connect(self.on_switch_clicked)
+        btn_layout.addWidget(self.btn_switch)
+
+        layout.addLayout(btn_layout)
+        self.btn_switch.setFocus()
+
+    @property
+    def dont_ask_again(self) -> bool:
+        return self.chk_dont_ask.isChecked()
+
+    def on_switch_clicked(self):
+        self.result_code = "switch"
+        self.accept()
+
+    def on_keep_clicked(self):
+        self.result_code = "keep"
+        self.reject()
+
+    def keyPressEvent(self, event):
+        focused = self.focusWidget()
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if focused in (self.btn_keep, self.btn_switch):
+                focused.click()
+            else:
+                self.btn_switch.click()
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            buttons = [self.btn_keep, self.btn_switch]
+            if focused in buttons:
+                idx = buttons.index(focused)
+                delta = -1 if event.key() == Qt.Key.Key_Left else 1
+                buttons[(idx + delta) % len(buttons)].setFocus()
+            else:
+                self.btn_switch.setFocus()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Escape:
+            self.result_code = None
+            self.reject()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class SettingsDialog(QDialog):
-    """「設定」對話框：管理輸出格式（PNG／原格式）與新建遮罩的底色（全透明／實色）。"""
+    """「設定」對話框：管理輸出格式（PNG／原格式）、新建遮罩底色與介面模式。"""
 
     def __init__(
         self,
@@ -179,6 +273,9 @@ class SettingsDialog(QDialog):
         mask_transparent: bool,
         mask_color: str,
         parent=None,
+        *,
+        ui_mode: str = DEFAULT_UI_MODE,
+        suppress_low_res_prompt: bool = DEFAULT_SUPPRESS_LOW_RES_PROMPT,
     ):
         super().__init__(parent)
         self.setWindowTitle("設定")
@@ -191,21 +288,23 @@ class SettingsDialog(QDialog):
         self._selected_color = c if c.isValid() else QColor(DEFAULT_MASK_COLOR)
         self._selected_color.setAlpha(255)
         self._mask_transparent = bool(mask_transparent) and (export_format == EXPORT_FORMAT_PNG)
+        self._ui_mode = ui_mode if ui_mode in (UI_MODE_STANDARD, UI_MODE_COMPACT) else DEFAULT_UI_MODE
+        self._suppress_low_res_prompt = bool(suppress_low_res_prompt)
 
         self._setup_ui()
         self._sync_ui_state()
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(14)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
 
         # --- 區塊 1：輸出格式 ---
         fmt_group = QGroupBox("輸出格式", self)
         fmt_group.setObjectName("SettingsGroupBox")
         fmt_layout = QVBoxLayout(fmt_group)
-        fmt_layout.setContentsMargins(14, 16, 14, 12)
-        fmt_layout.setSpacing(8)
+        fmt_layout.setContentsMargins(12, 14, 12, 10)
+        fmt_layout.setSpacing(6)
 
         self.rb_png = QRadioButton("以 PNG 輸出", fmt_group)
         self.rb_original = QRadioButton("照原格式輸出（GIF 將以 PNG 輸出）", fmt_group)
@@ -229,8 +328,8 @@ class SettingsDialog(QDialog):
         mask_group = QGroupBox("裁切（遮罩）底色", self)
         mask_group.setObjectName("SettingsGroupBox")
         mask_layout = QVBoxLayout(mask_group)
-        mask_layout.setContentsMargins(14, 16, 14, 12)
-        mask_layout.setSpacing(10)
+        mask_layout.setContentsMargins(12, 14, 12, 10)
+        mask_layout.setSpacing(6)
 
         self.rb_transparent = QRadioButton("透明（全透明，僅 PNG 輸出可用）", mask_group)
         self.rb_solid = QRadioButton("實色", mask_group)
@@ -295,6 +394,39 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(mask_group)
 
+        # --- 區塊 3：介面模式 ---
+        mode_group = QGroupBox("介面模式", self)
+        mode_group.setObjectName("SettingsGroupBox")
+        mode_layout = QVBoxLayout(mode_group)
+        mode_layout.setContentsMargins(12, 14, 12, 10)
+        mode_layout.setSpacing(6)
+
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(12)
+        self.rb_ui_standard = QRadioButton("標準模式（高解析度／遠距）", mode_group)
+        self.rb_ui_compact = QRadioButton("精簡模式（低解析度／大畫布）", mode_group)
+        self.ui_mode_btn_group = QButtonGroup(self)
+        self.ui_mode_btn_group.addButton(self.rb_ui_standard)
+        self.ui_mode_btn_group.addButton(self.rb_ui_compact)
+
+        if self._ui_mode == UI_MODE_COMPACT:
+            self.rb_ui_compact.setChecked(True)
+        else:
+            self.rb_ui_standard.setChecked(True)
+
+        mode_row.addWidget(self.rb_ui_standard)
+        mode_row.addWidget(self.rb_ui_compact)
+        mode_row.addStretch()
+        mode_layout.addLayout(mode_row)
+
+        self.chk_low_res_prompt = QCheckBox("啟動時於低解析度螢幕提示切換精簡模式", mode_group)
+        self.chk_low_res_prompt.setObjectName("SettingsCheckBox")
+        self.chk_low_res_prompt.setStyleSheet("font-size: 12px; color: #cbd5e1;")
+        self.chk_low_res_prompt.setChecked(not self._suppress_low_res_prompt)
+        mode_layout.addWidget(self.chk_low_res_prompt)
+
+        layout.addWidget(mode_group)
+
         # --- 底部按鈕列 ---
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
@@ -357,3 +489,8 @@ class SettingsDialog(QDialog):
         mask_transparent = (export_format == EXPORT_FORMAT_PNG) and self.rb_transparent.isChecked()
         mask_color = self._selected_color.name(QColor.NameFormat.HexRgb)
         return export_format, mask_transparent, mask_color
+
+    def get_ui_settings(self) -> tuple[str, bool]:
+        ui_mode = UI_MODE_COMPACT if self.rb_ui_compact.isChecked() else UI_MODE_STANDARD
+        suppress_prompt = not self.chk_low_res_prompt.isChecked()
+        return ui_mode, suppress_prompt

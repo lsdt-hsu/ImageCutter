@@ -155,6 +155,10 @@ class Cutter(ABC):
     def get_hint(self) -> tuple[str, str, str]:
         """回傳 (標題, 當前步驟提示, 強調色)。"""
 
+    def get_compact_hint(self) -> tuple[str, str, str]:
+        """回傳精簡模式使用的 (短標題, 精簡步驟提示, 強調色)。"""
+        return self.get_hint()
+
     @abstractmethod
     def build_mask(self, ctx: CanvasContext) -> Optional[MaskItem]:
         """根據裁切器生成遮罩。"""

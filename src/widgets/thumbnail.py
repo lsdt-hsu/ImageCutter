@@ -295,6 +295,10 @@ class ThumbnailDelegate(QStyledItemDelegate):
     FILENAME_HEIGHT = 16
     FILENAME_SPACING = 4
 
+    COMPACT_H_GAP = 3
+    COMPACT_V_GAP = 3
+    COMPACT_DIVIDER_HEIGHT = 1
+
     COLOR_CARD_BG = QColor("#1e293b")
     COLOR_CARD_BORDER = QColor("#334155")
     COLOR_HOVER_BG = QColor("#334155")
@@ -306,14 +310,54 @@ class ThumbnailDelegate(QStyledItemDelegate):
     COLOR_TEXT = QColor("#94a3b8")
     COLOR_TEXT_SELECTED = QColor("#e2e8f0")
 
+    COLOR_COMPACT_HOVER_BG = QColor("#1e293b")
+    COLOR_COMPACT_SELECTED_BG = QColor("#3730a3")
+    COLOR_COMPACT_DIVIDER = QColor("#334155")
+    COLOR_COMPACT_TEXT_SELECTED = QColor("#ffffff")
+
     def __init__(self, show_filename: bool = False, parent=None):
         super().__init__(parent)
         self.show_filename = show_filename
+        self.compact_mode = False
+        self.outer_h_margin = self.OUTER_H_MARGIN
+        self.outer_v_margin = self.OUTER_V_MARGIN
+        self.inner_padding = self.INNER_PADDING
+        self.filename_height = self.FILENAME_HEIGHT
+        self.filename_spacing = self.FILENAME_SPACING
+        self.card_height_ratio = 1.0
+        self.filename_font_px = 11
+
+    def set_compact_mode(self, compact: bool) -> None:
+        self.compact_mode = bool(compact)
+        if self.compact_mode:
+            self.outer_h_margin = self.COMPACT_H_GAP
+            self.outer_v_margin = self.COMPACT_V_GAP
+            self.inner_padding = 0
+            self.filename_height = 14
+            self.filename_spacing = 2
+            self.card_height_ratio = 0.72
+            self.filename_font_px = 10
+        else:
+            self.outer_h_margin = self.OUTER_H_MARGIN
+            self.outer_v_margin = self.OUTER_V_MARGIN
+            self.inner_padding = self.INNER_PADDING
+            self.filename_height = self.FILENAME_HEIGHT
+            self.filename_spacing = self.FILENAME_SPACING
+            self.card_height_ratio = 1.0
+            self.filename_font_px = 11
 
     def item_height_for_width(self, viewport_width: int) -> int:
-        card_w = max(80, viewport_width - self.OUTER_H_MARGIN * 2)
-        card_h = card_w + 20 if self.show_filename else card_w
-        return card_h + self.OUTER_V_MARGIN * 2
+        if self.compact_mode:
+            img_w = max(64, viewport_width - self.COMPACT_H_GAP * 2)
+            img_h = int(round(img_w * self.card_height_ratio))
+            extra = (self.filename_height + self.filename_spacing) if self.show_filename else 0
+            return img_h + extra + self.COMPACT_V_GAP * 2 + self.COMPACT_DIVIDER_HEIGHT
+
+        card_w = max(80, viewport_width - self.outer_h_margin * 2)
+        img_base_h = int(round(card_w * self.card_height_ratio))
+        extra = (self.filename_height + self.filename_spacing) if self.show_filename else 0
+        card_h = img_base_h + extra
+        return card_h + self.outer_v_margin * 2
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         widget = option.widget
@@ -328,6 +372,10 @@ class ThumbnailDelegate(QStyledItemDelegate):
         option: QStyleOptionViewItem,
         index: QModelIndex,
     ) -> None:
+        if self.compact_mode:
+            self._paint_compact(painter, option, index)
+            return
+
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -336,10 +384,10 @@ class ThumbnailDelegate(QStyledItemDelegate):
         is_hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
 
         card_rect = option.rect.adjusted(
-            self.OUTER_H_MARGIN,
-            self.OUTER_V_MARGIN,
-            -self.OUTER_H_MARGIN,
-            -self.OUTER_V_MARGIN,
+            self.outer_h_margin,
+            self.outer_v_margin,
+            -self.outer_h_margin,
+            -self.outer_v_margin,
         )
 
         # 卡片背景與邊框
@@ -359,9 +407,9 @@ class ThumbnailDelegate(QStyledItemDelegate):
         painter.drawRoundedRect(card_rect_f, 8.0, 8.0)
 
         # 計算圖片區與檔名區
-        pad = self.INNER_PADDING
+        pad = self.inner_padding
         if self.show_filename:
-            img_h = max(1, card_rect.height() - pad * 2 - self.FILENAME_HEIGHT - self.FILENAME_SPACING)
+            img_h = max(1, card_rect.height() - pad * 2 - self.filename_height - self.filename_spacing)
             img_rect = QRect(
                 card_rect.left() + pad,
                 card_rect.top() + pad,
@@ -370,9 +418,9 @@ class ThumbnailDelegate(QStyledItemDelegate):
             )
             text_rect = QRect(
                 card_rect.left() + pad,
-                img_rect.bottom() + 1 + self.FILENAME_SPACING,
+                img_rect.bottom() + 1 + self.filename_spacing,
                 max(1, card_rect.width() - pad * 2),
-                self.FILENAME_HEIGHT,
+                self.filename_height,
             )
         else:
             img_rect = card_rect.adjusted(pad, pad, -pad, -pad)
@@ -406,7 +454,7 @@ class ThumbnailDelegate(QStyledItemDelegate):
         if self.show_filename and text_rect.isValid():
             filename = index.data(ThumbnailListModel.FilenameRole) or ""
             font = QFont(option.font)
-            font.setPixelSize(11)
+            font.setPixelSize(self.filename_font_px)
             font.setWeight(QFont.Weight.DemiBold if is_selected else QFont.Weight.Normal)
             painter.setFont(font)
             painter.setPen(self.COLOR_TEXT_SELECTED if is_selected else self.COLOR_TEXT)
@@ -415,6 +463,89 @@ class ThumbnailDelegate(QStyledItemDelegate):
             avail_w = max(0, text_rect.width() - 4)
             elided = metrics.elidedText(filename, Qt.TextElideMode.ElideMiddle, avail_w)
             painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, elided)
+
+        painter.restore()
+
+    def _paint_compact(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex,
+    ) -> None:
+        """精簡模式：無卡片外框，以底色區分選取／Hover、極窄外距、項目間 1px 細線分隔。"""
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        is_hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        content_rect = option.rect.adjusted(0, 0, 0, -self.COMPACT_DIVIDER_HEIGHT)
+        if is_selected:
+            painter.fillRect(content_rect, self.COLOR_COMPACT_SELECTED_BG)
+        elif is_hovered:
+            painter.fillRect(content_rect, self.COLOR_COMPACT_HOVER_BG)
+
+        h_gap = self.COMPACT_H_GAP
+        v_gap = self.COMPACT_V_GAP
+        if self.show_filename:
+            img_h = max(1, content_rect.height() - v_gap * 2 - self.filename_height - self.filename_spacing)
+            img_rect = QRect(
+                content_rect.left() + h_gap,
+                content_rect.top() + v_gap,
+                max(1, content_rect.width() - h_gap * 2),
+                img_h,
+            )
+            text_rect = QRect(
+                content_rect.left() + h_gap,
+                img_rect.bottom() + 1 + self.filename_spacing,
+                max(1, content_rect.width() - h_gap * 2),
+                self.filename_height,
+            )
+        else:
+            img_rect = content_rect.adjusted(h_gap, v_gap, -h_gap, -v_gap)
+            text_rect = QRect()
+
+        pixmap = index.data(ThumbnailListModel.PixmapRole)
+        if isinstance(pixmap, QPixmap) and not pixmap.isNull():
+            scaled_size = pixmap.size().scaled(
+                img_rect.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+            )
+            x = img_rect.left() + (img_rect.width() - scaled_size.width()) // 2
+            y = img_rect.top() + (img_rect.height() - scaled_size.height()) // 2
+            target_rect = QRect(x, y, scaled_size.width(), scaled_size.height())
+            painter.fillRect(target_rect, self.COLOR_IMG_BG)
+            painter.drawPixmap(target_rect, pixmap)
+        else:
+            painter.fillRect(img_rect, self.COLOR_IMG_BG)
+            painter.setPen(QPen(self.COLOR_PLACEHOLDER_BORDER, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(img_rect).adjusted(0.5, 0.5, -0.5, -0.5))
+
+        if self.show_filename and text_rect.isValid():
+            filename = index.data(ThumbnailListModel.FilenameRole) or ""
+            font = QFont(option.font)
+            font.setPixelSize(self.filename_font_px)
+            font.setWeight(QFont.Weight.DemiBold if is_selected else QFont.Weight.Normal)
+            painter.setFont(font)
+            painter.setPen(self.COLOR_COMPACT_TEXT_SELECTED if is_selected else self.COLOR_TEXT)
+
+            metrics = QFontMetrics(font)
+            avail_w = max(0, text_rect.width() - 2)
+            elided = metrics.elidedText(filename, Qt.TextElideMode.ElideMiddle, avail_w)
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, elided)
+
+        model = index.model()
+        row_count = model.rowCount() if model is not None else 0
+        if index.row() < row_count - 1:
+            painter.fillRect(
+                option.rect.left(),
+                option.rect.bottom(),
+                option.rect.width(),
+                self.COMPACT_DIVIDER_HEIGHT,
+                self.COLOR_COMPACT_DIVIDER,
+            )
 
         painter.restore()
 
@@ -492,6 +623,16 @@ class ThumbnailListView(QListView):
         self._interaction_enabled = enabled
         if not enabled:
             self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+
+    def set_compact_mode(self, compact: bool) -> None:
+        self._delegate.set_compact_mode(compact)
+        if compact:
+            self.setViewportMargins(0, 0, 0, 0)
+        else:
+            self.setViewportMargins(0, 5, 0, 5)
+        self.scheduleDelayedItemsLayout()
+        self.viewport().update()
+        self.schedule_visible_load()
 
     def set_files(self, files: list[str]) -> None:
         gen = self._model.set_files(files)

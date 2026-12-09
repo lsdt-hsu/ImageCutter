@@ -26,6 +26,11 @@ MODE_HINT_CONFIG: dict[tuple[ToolMode, int], tuple[str, str, str]] = {
     (ToolMode.SELECT_BOX, 1): ("框選範圍", "點選第 2 角", "indigo"),
 }
 
+COMPACT_MODE_HINT_CONFIG: dict[tuple[ToolMode, int], tuple[str, str, str]] = {
+    (ToolMode.SELECT_BOX, 0): ("框選", "點第 1 角", "indigo"),
+    (ToolMode.SELECT_BOX, 1): ("框選", "點第 2 角", "indigo"),
+}
+
 
 @dataclass
 class EditorState:

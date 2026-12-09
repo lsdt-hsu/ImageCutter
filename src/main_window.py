@@ -1,7 +1,7 @@
 import os
 from typing import Optional
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QSplitter, QFrame, QMessageBox, QDialog
 )
 from PyQt6.QtGui import QImage, QPixmap, QKeySequence, QIcon, QShortcut, QImageReader, QCursor
@@ -14,11 +14,17 @@ from src.constants import (
     EXPORT_FORMAT_PNG,
     DEFAULT_MAGIC_WAND_TOLERANCE,
     DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+    UI_MODE_STANDARD,
+    UI_MODE_COMPACT,
+    DEFAULT_UI_MODE,
+    DEFAULT_SUPPRESS_LOW_RES_PROMPT,
+    LOW_RES_PROMPT_WIDTH_THRESHOLD,
+    LOW_RES_PROMPT_HEIGHT_THRESHOLD,
 )
 from src.utils import natural_sort_key_fn
 from src.settings_manager import SettingsManager
 from src.exporter import ExportError, _apply_masks_to_image, export_cropped_image
-from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG
+from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG, COMPACT_MODE_HINT_CONFIG
 from src.cutters import create_default_cutter_registry
 from src.cutters.base import Cutter, MaskItem
 from src.cutters.helpers import normalize_points
@@ -26,6 +32,7 @@ from src.dialogs import (
     RemoveSelectionConfirmDialog,
     ClearAllCropsConfirmDialog,
     SettingsDialog,
+    LowResolutionPromptDialog,
 )
 from src.widgets import (
     ImageDisplayLabel, ImageScrollArea, ExportSidebar, SourceSidebar,
@@ -150,6 +157,13 @@ class MainWindow(QMainWindow):
         self.magic_wand_consider_alpha = self.settings.get(
             "magic_wand_consider_alpha", DEFAULT_MAGIC_WAND_CONSIDER_ALPHA
         )
+        raw_ui_mode = self.settings.get("ui_mode", DEFAULT_UI_MODE)
+        self.ui_mode = raw_ui_mode if raw_ui_mode in (UI_MODE_STANDARD, UI_MODE_COMPACT) else DEFAULT_UI_MODE
+        self.suppress_low_res_prompt = bool(
+            self.settings.get("suppress_low_res_prompt", DEFAULT_SUPPRESS_LOW_RES_PROMPT)
+        )
+        self._has_checked_startup_resolution = False
+        self._is_closed = False
 
         # GIF 提示狀態（僅於本次執行期間有效）
         self._has_shown_gif_open_notice = False
@@ -157,8 +171,9 @@ class MainWindow(QMainWindow):
 
         # 記住左右側邊欄展開時的寬度，收合再展開時還原
         init_sizes = self.settings["splitter_sizes"]
-        self._last_left_sidebar_width = max(180, init_sizes[0]) if len(init_sizes) >= 1 else 220
-        self._last_right_sidebar_width = max(180, init_sizes[2]) if len(init_sizes) >= 3 else 220
+        min_sidebar_w = self._sidebar_min_width()
+        self._last_left_sidebar_width = max(min_sidebar_w, init_sizes[0]) if len(init_sizes) >= 1 else 220
+        self._last_right_sidebar_width = max(min_sidebar_w, init_sizes[2]) if len(init_sizes) >= 3 else 220
 
         # 集中管理的畫布編輯狀態與裁切器註冊表
         self.cutter_registry = create_default_cutter_registry()
@@ -174,7 +189,9 @@ class MainWindow(QMainWindow):
         self.last_esc_time = 0
 
         self.setup_ui()
-        self.setup_stylesheet()
+        self.apply_ui_mode(self.ui_mode, adjust_splitter=False)
+        self.main_splitter.setSizes(self.settings["splitter_sizes"])
+        self._clamp_window_geometry_to_screen()
         self.setup_shortcuts()
 
         # Apply maximized status
@@ -185,11 +202,21 @@ class MainWindow(QMainWindow):
         if self.source_folder and os.path.exists(self.source_folder):
             QTimer.singleShot(
                 0,
-                lambda: self.load_folder(self.source_folder, show_empty_warning=False)
+                self._load_startup_source_folder,
             )
 
         if self.export_folder and os.path.exists(self.export_folder):
-            QTimer.singleShot(0, lambda: self.export_sidebar.load_folder(self.export_folder))
+            QTimer.singleShot(0, self._load_startup_export_folder)
+
+    def _load_startup_source_folder(self) -> None:
+        if self._is_closed or not self.source_folder or not os.path.exists(self.source_folder):
+            return
+        self.load_folder(self.source_folder, show_empty_warning=False)
+
+    def _load_startup_export_folder(self) -> None:
+        if self._is_closed or not self.export_folder or not os.path.exists(self.export_folder):
+            return
+        self.export_sidebar.load_folder(self.export_folder)
 
     def setup_ui(self):
         # Base container using a 3-pane horizontal splitter (Source | Canvas | Export)
@@ -202,30 +229,30 @@ class MainWindow(QMainWindow):
         self.source_sidebar.image_selected.connect(self.on_source_image_selected)
 
         # ------------------ CENTER IMAGE AREA ------------------
-        center_widget = QWidget()
-        center_widget.setObjectName("centerArea")
-        center_widget.setMinimumWidth(340)
-        center_layout = QVBoxLayout(center_widget)
+        self._center_widget = QWidget()
+        self._center_widget.setObjectName("centerArea")
+        self._center_widget.setMinimumWidth(self._center_min_width())
+        center_layout = QVBoxLayout(self._center_widget)
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.setSpacing(0)
 
         # Center Toolbar
         center_toolbar = QFrame()
         center_toolbar.setObjectName("ToolbarFrame")
-        center_toolbar_layout = QHBoxLayout(center_toolbar)
-        center_toolbar_layout.setContentsMargins(10, 8, 10, 8)
-        center_toolbar_layout.setSpacing(10)
+        self._center_toolbar_layout = QHBoxLayout(center_toolbar)
+        self._center_toolbar_layout.setContentsMargins(10, 8, 10, 8)
+        self._center_toolbar_layout.setSpacing(10)
 
         # 左側邊欄開關按鈕
         self.btn_toggle_source_sidebar = SidebarToggleButton(side="left")
         self.btn_toggle_source_sidebar.toggled.connect(self.toggle_source_sidebar)
-        center_toolbar_layout.addWidget(self.btn_toggle_source_sidebar)
+        self._center_toolbar_layout.addWidget(self.btn_toggle_source_sidebar)
 
         # 動態操作提示區（滑鼠圖示＋模式狀態）
         self.op_hint = OperationHintWidget()
-        center_toolbar_layout.addWidget(self.op_hint)
+        self._center_toolbar_layout.addWidget(self.op_hint)
 
-        center_toolbar_layout.addStretch()
+        self._center_toolbar_layout.addStretch()
 
         self.btn_crop_export = QPushButton(" 導出")
         self.btn_crop_export.setObjectName("btn_crop_export")
@@ -238,7 +265,7 @@ class MainWindow(QMainWindow):
 
         self.btn_crop_export.clicked.connect(self.on_crop_export_clicked)
         self.btn_crop_export.hide()
-        center_toolbar_layout.addWidget(self.btn_crop_export)
+        self._center_toolbar_layout.addWidget(self.btn_crop_export)
 
         # 設定按鈕（點擊開啟設定對話框）
         self.btn_settings = QPushButton("⚙ 設定")
@@ -246,12 +273,12 @@ class MainWindow(QMainWindow):
         self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_settings.clicked.connect(self.open_settings_dialog)
         self._update_settings_button_tooltip()
-        center_toolbar_layout.addWidget(self.btn_settings)
+        self._center_toolbar_layout.addWidget(self.btn_settings)
 
         # 右側邊欄開關按鈕
         self.btn_toggle_export_sidebar = SidebarToggleButton(side="right")
         self.btn_toggle_export_sidebar.toggled.connect(self.toggle_export_sidebar)
-        center_toolbar_layout.addWidget(self.btn_toggle_export_sidebar)
+        self._center_toolbar_layout.addWidget(self.btn_toggle_export_sidebar)
 
         center_layout.addWidget(center_toolbar, 0)
 
@@ -282,9 +309,9 @@ class MainWindow(QMainWindow):
         # Wrapped in a container for nicer layout padding
         image_container = QWidget()
         image_container.setObjectName("ImageContainer")
-        image_container_layout = QVBoxLayout(image_container)
-        image_container_layout.setContentsMargins(24, 24, 24, 24)
-        image_container_layout.addWidget(self.image_scroll_area)
+        self._image_container_layout = QVBoxLayout(image_container)
+        self._image_container_layout.setContentsMargins(24, 24, 24, 24)
+        self._image_container_layout.addWidget(self.image_scroll_area)
 
         center_layout.addWidget(image_container, 1)
 
@@ -294,7 +321,7 @@ class MainWindow(QMainWindow):
 
         # Add left, center and right components to splitter
         self.main_splitter.addWidget(self.source_sidebar)
-        self.main_splitter.addWidget(center_widget)
+        self.main_splitter.addWidget(self._center_widget)
         self.main_splitter.addWidget(self.export_sidebar)
         self.main_splitter.setCollapsible(0, False)
         self.main_splitter.setCollapsible(1, False)
@@ -329,51 +356,127 @@ class MainWindow(QMainWindow):
             "隱藏右側輸出欄" if self.export_sidebar.isVisible() else "顯示右側輸出欄"
         )
 
+    def _sidebar_min_width(self) -> int:
+        return 124 if self.ui_mode == UI_MODE_COMPACT else 180
+
+    def _center_min_width(self) -> int:
+        return 300 if self.ui_mode == UI_MODE_COMPACT else 340
+
     def update_sidebar_max_widths(self):
-        """動態更新左右側邊欄最大寬度為視窗寬度的 1/4（且不小於最小寬度 180）。"""
-        max_w = max(180, self.width() // 4)
+        """動態更新左右側邊欄最大寬度為視窗寬度的 1/4（且不小於當前模式最小寬度）。"""
+        min_w = self._sidebar_min_width()
+        max_w = max(min_w, self.width() // 4)
         self.source_sidebar.setMaximumWidth(max_w)
         self.export_sidebar.setMaximumWidth(max_w)
 
     def toggle_source_sidebar(self, visible: bool):
+        min_w = self._sidebar_min_width()
         if not visible:
-            if self.source_sidebar.isVisible() and self.source_sidebar.width() >= 180:
+            if self.source_sidebar.isVisible() and self.source_sidebar.width() >= min_w:
                 self._last_left_sidebar_width = self.source_sidebar.width()
             self.source_sidebar.setVisible(False)
         else:
             self.update_sidebar_max_widths()
             self.source_sidebar.setVisible(True)
-            max_w = max(180, self.width() // 4)
-            target_w = min(max_w, max(180, self._last_left_sidebar_width))
+            max_w = max(min_w, self.width() // 4)
+            target_w = min(max_w, max(min_w, self._last_left_sidebar_width))
             sizes = self.main_splitter.sizes()
             if len(sizes) == 3:
                 right_w = sizes[2] if self.export_sidebar.isVisible() else 0
-                center_w = max(340, sum(sizes) - target_w - right_w)
+                center_w = max(self._center_min_width(), sum(sizes) - target_w - right_w)
                 self.main_splitter.setSizes([target_w, center_w, right_w])
         self._update_sidebar_toggle_tooltips()
 
     def toggle_export_sidebar(self, visible: bool):
+        min_w = self._sidebar_min_width()
         if not visible:
-            if self.export_sidebar.isVisible() and self.export_sidebar.width() >= 180:
+            if self.export_sidebar.isVisible() and self.export_sidebar.width() >= min_w:
                 self._last_right_sidebar_width = self.export_sidebar.width()
             self.export_sidebar.setVisible(False)
         else:
             self.update_sidebar_max_widths()
             self.export_sidebar.setVisible(True)
-            max_w = max(180, self.width() // 4)
-            target_w = min(max_w, max(180, self._last_right_sidebar_width))
+            max_w = max(min_w, self.width() // 4)
+            target_w = min(max_w, max(min_w, self._last_right_sidebar_width))
             sizes = self.main_splitter.sizes()
             if len(sizes) == 3:
                 left_w = sizes[0] if self.source_sidebar.isVisible() else 0
-                center_w = max(340, sum(sizes) - left_w - target_w)
+                center_w = max(self._center_min_width(), sum(sizes) - left_w - target_w)
                 self.main_splitter.setSizes([left_w, center_w, target_w])
         self._update_sidebar_toggle_tooltips()
 
     def setup_stylesheet(self):
         qss_path = os.path.join(ASSETS_DIR, "style.qss")
+        qss_parts: list[str] = []
         if os.path.exists(qss_path):
             with open(qss_path, "r", encoding="utf-8") as f:
-                self.setStyleSheet(f.read())
+                qss_parts.append(f.read())
+        if self.ui_mode == UI_MODE_COMPACT:
+            compact_path = os.path.join(ASSETS_DIR, "style_compact.qss")
+            if os.path.exists(compact_path):
+                with open(compact_path, "r", encoding="utf-8") as f:
+                    qss_parts.append(f.read())
+        if qss_parts:
+            self.setStyleSheet("\n".join(qss_parts))
+
+    def apply_ui_mode(self, mode: str, *, adjust_splitter: bool = True) -> None:
+        if mode not in (UI_MODE_STANDARD, UI_MODE_COMPACT):
+            mode = DEFAULT_UI_MODE
+        self.ui_mode = mode
+        is_compact = (mode == UI_MODE_COMPACT)
+
+        if is_compact:
+            self.setMinimumSize(600, 360)
+            self._image_container_layout.setContentsMargins(6, 6, 6, 6)
+            self._center_toolbar_layout.setContentsMargins(6, 4, 6, 4)
+            self._center_toolbar_layout.setSpacing(6)
+            self.btn_crop_export.setText("導出")
+            self.btn_crop_export.setIconSize(QSize(14, 14))
+            self.btn_settings.setText("⚙")
+        else:
+            self.setMinimumSize(720, 480)
+            self._image_container_layout.setContentsMargins(24, 24, 24, 24)
+            self._center_toolbar_layout.setContentsMargins(10, 8, 10, 8)
+            self._center_toolbar_layout.setSpacing(10)
+            self.btn_crop_export.setText(" 導出")
+            self.btn_crop_export.setIconSize(QSize(16, 16))
+            self.btn_settings.setText("⚙ 設定")
+
+        self._center_widget.setMinimumWidth(self._center_min_width())
+        self.btn_toggle_source_sidebar.set_compact_mode(is_compact)
+        self.btn_toggle_export_sidebar.set_compact_mode(is_compact)
+        self.op_hint.set_compact_mode(is_compact)
+        self.source_sidebar.set_compact_mode(is_compact)
+        self.export_sidebar.set_compact_mode(is_compact)
+        self.radial_menu.set_compact_mode(is_compact)
+        self.image_scroll_area.set_compact_mode(is_compact)
+
+        self.setup_stylesheet()
+        self.update_sidebar_max_widths()
+        self.update_operation_hint()
+        self._update_settings_button_tooltip()
+
+        if adjust_splitter:
+            sizes = self.main_splitter.sizes()
+            if len(sizes) == 3:
+                total = sum(sizes)
+                left_vis = self.source_sidebar.isVisible()
+                right_vis = self.export_sidebar.isVisible()
+                if is_compact:
+                    cap = 132 if self.width() <= 960 else 156
+                    left_w = max(124, min(sizes[0], cap)) if left_vis else 0
+                    right_w = max(124, min(sizes[2], cap)) if right_vis else 0
+                    self._last_left_sidebar_width = left_w if left_vis else min(self._last_left_sidebar_width, cap)
+                    self._last_right_sidebar_width = right_w if right_vis else min(self._last_right_sidebar_width, cap)
+                else:
+                    left_w = max(180, sizes[0]) if left_vis else 0
+                    right_w = max(180, sizes[2]) if right_vis else 0
+                    self._last_left_sidebar_width = left_w if left_vis else max(180, self._last_left_sidebar_width)
+                    self._last_right_sidebar_width = right_w if right_vis else max(180, self._last_right_sidebar_width)
+                center_w = max(self._center_min_width(), total - left_w - right_w)
+                self.main_splitter.setSizes([left_w, center_w, right_w])
+
+        self.image_display.update_image()
 
     # --- 動態提示與模式 UI 同步 ---
 
@@ -392,13 +495,30 @@ class MainWindow(QMainWindow):
 
         if self.state.is_cutter_mode and self.state.active_cutter is not None:
             title, step, accent = self.state.active_cutter.get_hint()
-            self.op_hint.set_mode_hint(title, step, "→ 返回", accent=accent)
+            c_title, c_step, _ = self.state.active_cutter.get_compact_hint()
+            self.op_hint.set_mode_hint(
+                title,
+                step,
+                "→ 返回",
+                accent=accent,
+                compact_badge_text=c_title,
+                compact_left_text=c_step,
+            )
             return
 
         hint = MODE_HINT_CONFIG.get((self.state.mode, self.state.phase))
         if hint:
             title, step, accent = hint
-            self.op_hint.set_mode_hint(title, step, "→ 返回", accent=accent)
+            c_hint = COMPACT_MODE_HINT_CONFIG.get((self.state.mode, self.state.phase))
+            c_title, c_step = (c_hint[0], c_hint[1]) if c_hint else (title, step)
+            self.op_hint.set_mode_hint(
+                title,
+                step,
+                "→ 返回",
+                accent=accent,
+                compact_badge_text=c_title,
+                compact_left_text=c_step,
+            )
 
     def set_widgets_enabled_for_tool_mode(self, enabled: bool):
         self.source_sidebar.set_interaction_enabled(enabled)
@@ -415,7 +535,8 @@ class MainWindow(QMainWindow):
     def _update_settings_button_tooltip(self):
         fmt_label = "PNG" if self.export_format == EXPORT_FORMAT_PNG else "原格式"
         color_label = "透明底色" if self.mask_transparent else self.mask_color.upper()
-        self.btn_settings.setToolTip(f"設定（{fmt_label}｜{color_label}）")
+        mode_label = "精簡模式" if self.ui_mode == UI_MODE_COMPACT else "標準模式"
+        self.btn_settings.setToolTip(f"設定（{fmt_label}｜{color_label}｜{mode_label}）")
 
     def open_settings_dialog(self):
         dialog = SettingsDialog(
@@ -423,11 +544,18 @@ class MainWindow(QMainWindow):
             mask_transparent=self.mask_transparent,
             mask_color=self.mask_color,
             parent=self,
+            ui_mode=self.ui_mode,
+            suppress_low_res_prompt=self.suppress_low_res_prompt,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.export_format, self.mask_transparent, self.mask_color = dialog.get_settings()
+            new_ui_mode, new_suppress = dialog.get_ui_settings()
+            self.suppress_low_res_prompt = new_suppress
             self.state.set_mask_style(self.mask_color, self.mask_transparent)
-            self._update_settings_button_tooltip()
+            if new_ui_mode != self.ui_mode:
+                self.apply_ui_mode(new_ui_mode, adjust_splitter=True)
+            else:
+                self._update_settings_button_tooltip()
             self._persist_settings()
             self.image_display.update()
 
@@ -699,6 +827,69 @@ class MainWindow(QMainWindow):
         self.shortcut_redo_alt = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
         self.shortcut_redo_alt.activated.connect(self.redo_last_mask)
 
+    def _clamp_window_geometry_to_screen(self) -> None:
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        if not avail.isValid() or avail.width() <= 0 or avail.height() <= 0:
+            return
+        min_w = self.minimumWidth()
+        min_h = self.minimumHeight()
+        max_w = max(min_w, avail.width())
+        max_h = max(min_h, avail.height())
+        w = max(min_w, min(self.last_width, max_w))
+        h = max(min_h, min(self.last_height, max_h))
+        x = max(avail.left(), min(self.last_x, avail.right() - w + 1))
+        y = max(avail.top(), min(self.last_y, avail.bottom() - h + 1))
+        self.last_width, self.last_height, self.last_x, self.last_y = w, h, x, y
+        if not self.settings.get("is_maximized", False):
+            self.resize(w, h)
+            self.move(x, y)
+
+    def _get_current_screen_logical_size(self) -> Optional[tuple[int, int]]:
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return None
+        geom = screen.geometry()
+        if not geom.isValid() or geom.width() <= 0 or geom.height() <= 0:
+            return None
+        return geom.width(), geom.height()
+
+    @staticmethod
+    def _is_low_resolution(width: int, height: int) -> bool:
+        return width < LOW_RES_PROMPT_WIDTH_THRESHOLD or height < LOW_RES_PROMPT_HEIGHT_THRESHOLD
+
+    def _check_startup_low_resolution_prompt(self) -> None:
+        if self._is_closed or not self.isVisible():
+            return
+        if self.ui_mode == UI_MODE_COMPACT or self.suppress_low_res_prompt:
+            return
+        size = self._get_current_screen_logical_size()
+        if size is None:
+            return
+        sw, sh = size
+        if not self._is_low_resolution(sw, sh):
+            return
+
+        dialog = LowResolutionPromptDialog(sw, sh, parent=self)
+        dialog.exec()
+        if dialog.result_code == "switch":
+            if dialog.dont_ask_again:
+                self.suppress_low_res_prompt = True
+            self.apply_ui_mode(UI_MODE_COMPACT, adjust_splitter=True)
+            self._persist_settings()
+        elif dialog.result_code == "keep":
+            if dialog.dont_ask_again:
+                self.suppress_low_res_prompt = True
+                self._persist_settings()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._has_checked_startup_resolution:
+            self._has_checked_startup_resolution = True
+            QTimer.singleShot(0, self._check_startup_low_resolution_prompt)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.update_sidebar_max_widths()
@@ -720,10 +911,11 @@ class MainWindow(QMainWindow):
         y = self.last_y if is_maximized else self.y()
 
         current_sizes = self.main_splitter.sizes()
+        min_sidebar_w = self._sidebar_min_width()
         if len(current_sizes) == 3:
-            left_w = current_sizes[0] if self.source_sidebar.isVisible() and current_sizes[0] >= 180 else self._last_left_sidebar_width
-            right_w = current_sizes[2] if self.export_sidebar.isVisible() and current_sizes[2] >= 180 else self._last_right_sidebar_width
-            center_w = max(340, current_sizes[1])
+            left_w = current_sizes[0] if self.source_sidebar.isVisible() and current_sizes[0] >= min_sidebar_w else self._last_left_sidebar_width
+            right_w = current_sizes[2] if self.export_sidebar.isVisible() and current_sizes[2] >= min_sidebar_w else self._last_right_sidebar_width
+            center_w = max(self._center_min_width(), current_sizes[1])
             saved_sizes = [left_w, center_w, right_w]
         else:
             saved_sizes = current_sizes
@@ -744,11 +936,14 @@ class MainWindow(QMainWindow):
             "mask_color": self.mask_color,
             "magic_wand_tolerance": self.magic_wand_tolerance,
             "magic_wand_consider_alpha": self.magic_wand_consider_alpha,
+            "ui_mode": self.ui_mode,
+            "suppress_low_res_prompt": self.suppress_low_res_prompt,
         }
         self.settings = settings
         SettingsManager.save_settings(settings)
 
     def closeEvent(self, event):
+        self._is_closed = True
         self.source_sidebar.stop_loader()
         self.export_sidebar.stop_loader()
         self.state.set_temp_image(None)

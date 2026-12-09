@@ -9,12 +9,21 @@ class SidebarToggleButton(QPushButton):
     def __init__(self, side: str = "left", parent=None):
         super().__init__(parent)
         self.side = side  # "left" or "right"
+        self._compact_mode = False
         self.setObjectName("SidebarToggleButton")
         self.setCheckable(True)
         self.setChecked(True)
         self.setFixedSize(30, 30)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def set_compact_mode(self, compact: bool) -> None:
+        self._compact_mode = bool(compact)
+        if self._compact_mode:
+            self.setFixedSize(24, 24)
+        else:
+            self.setFixedSize(30, 30)
+        self.update()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -32,14 +41,15 @@ class SidebarToggleButton(QPushButton):
             stroke_color = QColor("#e2e8f0") if hovered else QColor("#94a3b8")
             fill_color = None
 
-        # 外框尺寸 (18 x 14 置中於 30 x 30 按鈕內)
-        icon_w = 18.0
-        icon_h = 14.0
+        # 外框尺寸（標準 18x14 於 30x30；精簡 15x12 於 24x24）
+        if self._compact_mode:
+            icon_w, icon_h, pane_w = 15.0, 12.0, 5.0
+        else:
+            icon_w, icon_h, pane_w = 18.0, 14.0, 6.0
         x = (self.width() - icon_w) / 2.0
         y = (self.height() - icon_h) / 2.0
         outer_rect = QRectF(x, y, icon_w, icon_h)
-        radius = 2.5
-        pane_w = 6.0
+        radius = 2.2 if self._compact_mode else 2.5
 
         # 展開狀態時填滿對應側的窗格（裁切於圓角外框內）
         if fill_color is not None:

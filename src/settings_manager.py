@@ -16,6 +16,9 @@ from src.constants import (
     MAGIC_WAND_MAX_TOLERANCE,
     DEFAULT_MAGIC_WAND_TOLERANCE,
     DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+    VALID_UI_MODES,
+    DEFAULT_UI_MODE,
+    DEFAULT_SUPPRESS_LOW_RES_PROMPT,
 )
 
 
@@ -53,6 +56,18 @@ class SettingsManager:
         return DEFAULT_MAGIC_WAND_CONSIDER_ALPHA
 
     @staticmethod
+    def _normalize_ui_mode(val) -> str:
+        if isinstance(val, str) and val in VALID_UI_MODES:
+            return val
+        return DEFAULT_UI_MODE
+
+    @staticmethod
+    def _normalize_suppress_low_res_prompt(val) -> bool:
+        if isinstance(val, bool):
+            return val
+        return DEFAULT_SUPPRESS_LOW_RES_PROMPT
+
+    @staticmethod
     def _normalize_splitter_sizes(sizes):
         default_sizes = [220, 660, 220]
         if not isinstance(sizes, list):
@@ -84,6 +99,8 @@ class SettingsManager:
             "mask_color": DEFAULT_MASK_COLOR,
             "magic_wand_tolerance": DEFAULT_MAGIC_WAND_TOLERANCE,
             "magic_wand_consider_alpha": DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+            "ui_mode": DEFAULT_UI_MODE,
+            "suppress_low_res_prompt": DEFAULT_SUPPRESS_LOW_RES_PROMPT,
         }
         if os.path.exists(SETTINGS_FILE):
             try:
@@ -110,6 +127,12 @@ class SettingsManager:
         )
         defaults["magic_wand_consider_alpha"] = SettingsManager._normalize_magic_wand_consider_alpha(
             defaults.get("magic_wand_consider_alpha")
+        )
+        defaults["ui_mode"] = SettingsManager._normalize_ui_mode(
+            defaults.get("ui_mode")
+        )
+        defaults["suppress_low_res_prompt"] = SettingsManager._normalize_suppress_low_res_prompt(
+            defaults.get("suppress_low_res_prompt")
         )
         return defaults
 

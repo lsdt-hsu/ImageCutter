@@ -33,7 +33,13 @@ class RadialMenuWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
 
-        size = (self.OUTER_RADIUS + self.PADDING) * 2
+        self._compact_mode = False
+        self._outer_radius = self.OUTER_RADIUS
+        self._inner_radius = self.INNER_RADIUS
+        self._padding = self.PADDING
+        self._icon_scale = 1.0
+
+        size = (self._outer_radius + self._padding) * 2
         self.setFixedSize(size, size)
 
         self._hovered_id = None  # sector id, 'center', or None
@@ -97,8 +103,29 @@ class RadialMenuWidget(QWidget):
         self._hovered_id = None
         self.update()
 
+    def set_compact_mode(self, compact: bool) -> None:
+        self._compact_mode = bool(compact)
+        if not self._compact_mode:
+            self._apply_geometry_for_bounds(None)
+
+    def _apply_geometry_for_bounds(self, bounds_rect) -> None:
+        if self._compact_mode and bounds_rect is not None and bounds_rect.isValid():
+            min_dim = min(bounds_rect.width(), bounds_rect.height())
+            scale = max(0.66, min(1.0, min_dim / 560.0))
+        else:
+            scale = 1.0
+
+        self._outer_radius = int(round(self.OUTER_RADIUS * scale))
+        self._inner_radius = max(16, int(round(self.INNER_RADIUS * scale)))
+        self._padding = max(8, int(round(self.PADDING * scale)))
+        self._icon_scale = scale
+
+        size = (self._outer_radius + self._padding) * 2
+        self.setFixedSize(size, size)
+
     def show_at(self, global_pos: QPoint, bounds_rect=None, disabled_ids=None):
         """在指定全域座標彈出環形選單，並確保不超出 bounds_rect。"""
+        self._apply_geometry_for_bounds(bounds_rect)
         self._disabled_ids = dict(disabled_ids) if disabled_ids else {}
         self._hovered_id = None
         QToolTip.hideText()
@@ -131,9 +158,9 @@ class RadialMenuWidget(QWidget):
         dy = -(pos.y() - cy)  # 轉為標準數學座標系（Y 向上為正）
         dist = math.hypot(dx, dy)
 
-        if dist <= self.INNER_RADIUS:
+        if dist <= self._inner_radius:
             return 'center'
-        if dist > self.OUTER_RADIUS:
+        if dist > self._outer_radius:
             return None
 
         angle = math.degrees(math.atan2(dy, dx))
@@ -233,8 +260,8 @@ class RadialMenuWidget(QWidget):
 
         cx = self.width() / 2.0
         cy = self.height() / 2.0
-        r_out = float(self.OUTER_RADIUS)
-        r_in = float(self.INNER_RADIUS)
+        r_out = float(self._outer_radius)
+        r_in = float(self._inner_radius)
 
         # 外層柔和陰影圈
         painter.setPen(Qt.PenStyle.NoPen)
@@ -286,7 +313,11 @@ class RadialMenuWidget(QWidget):
             icon_r = (r_in + r_out) / 2.0
             ix = cx + icon_r * math.cos(mid_rad)
             iy = cy - icon_r * math.sin(mid_rad)
-            self._draw_sector_icon(painter, sector, ix, iy, icon_color)
+            painter.save()
+            painter.translate(ix, iy)
+            painter.scale(self._icon_scale, self._icon_scale)
+            self._draw_sector_icon(painter, sector, 0.0, 0.0, icon_color)
+            painter.restore()
 
         # 繪製中心取消圓
         center_hover = (self._hovered_id == 'center')
@@ -298,7 +329,7 @@ class RadialMenuWidget(QWidget):
         x_pen = QPen(QColor(248, 250, 252) if center_hover else QColor(148, 163, 184), 2.0,
                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         painter.setPen(x_pen)
-        d = 6.5
+        d = 6.5 * self._icon_scale
         painter.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
         painter.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
 
