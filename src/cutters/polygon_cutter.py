@@ -1,15 +1,25 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from typing import Optional
 
 from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
 
+from src.constants import (
+    CUTTER_CONTROL_CURSOR,
+    CUTTER_CONTROL_PANEL,
+    DEFAULT_CUTTER_CONTROL_MODE,
+    VALID_CUTTER_CONTROL_MODES,
+)
 from src.cutters.base import CanvasContext, Cutter, MaskItem
-from src.cutters.helpers import EDGE_HIT_TOLERANCE, configure_mask_painter
+from src.cutters.helpers import (
+    EDGE_HIT_TOLERANCE,
+    RegionCutControlWidget,
+    configure_mask_painter,
+)
 
 
 @dataclass(frozen=True)
@@ -73,23 +83,34 @@ class PolygonCutter(Cutter):
     VERTEX_HIT_TOLERANCE = 9.0
     EDGE_HIT_TOLERANCE = EDGE_HIT_TOLERANCE
 
-    _HINTS: dict[int, tuple[str, str, str]] = {
+    _BASE_HINTS: dict[int, tuple[str, str, str]] = {
         0: ("多邊形裁切", "點選頂點（>=3 點後點起點或 Enter 閉合）", "amber"),
-        1: ("多邊形裁切", "拖曳頂點微調，移至框內／外並點擊套用", "amber"),
     }
 
-    _COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
+    _BASE_COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
         0: ("多邊形", "點頂點（點起點／Enter 閉合）", "amber"),
-        1: ("多邊形", "拖頂點，點框內／外套用", "amber"),
     }
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        control_mode: str = DEFAULT_CUTTER_CONTROL_MODE,
+        on_control_mode_changed: Optional[Callable[[str], None]] = None,
+    ):
         self.phase: int = 0
         self.points: list[QPoint] = []
         self.invert: bool = False
         self._dragging_vertex_idx: Optional[int] = None
         self._hovered_vertex_idx: Optional[int] = None
         self._hovering_start: bool = False
+        self._control_mode: str = (
+            control_mode
+            if control_mode in VALID_CUTTER_CONTROL_MODES
+            else DEFAULT_CUTTER_CONTROL_MODE
+        )
+        self._on_control_mode_changed = on_control_mode_changed
+        self._active_ctx: Optional[CanvasContext] = None
+        self._control_widget: Optional[RegionCutControlWidget] = None
 
     @property
     def has_valid_draft(self) -> bool:
@@ -99,6 +120,57 @@ class PolygonCutter(Cutter):
     def is_adjusting(self) -> bool:
         return self.phase == 1 and self.has_valid_draft
 
+    def configure_control_mode(
+        self,
+        *,
+        control_mode: Optional[str] = None,
+        on_control_mode_changed: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        """從主程式設定注入記憶的操作模式與持久化 Callback。"""
+        if control_mode is not None and control_mode in VALID_CUTTER_CONTROL_MODES:
+            self._control_mode = control_mode
+        if on_control_mode_changed is not None:
+            self._on_control_mode_changed = on_control_mode_changed
+
+    def supports_control_mode_switch(self) -> bool:
+        return True
+
+    def can_toggle_control_mode(self) -> bool:
+        return self.is_adjusting
+
+    def get_control_mode(self) -> str:
+        return self._control_mode
+
+    def set_control_mode(
+        self,
+        mode: str,
+        ctx: Optional[CanvasContext] = None,
+        *,
+        notify: bool = True,
+    ) -> None:
+        if mode not in VALID_CUTTER_CONTROL_MODES:
+            mode = DEFAULT_CUTTER_CONTROL_MODE
+        changed = (mode != self._control_mode)
+        self._control_mode = mode
+        active_ctx = ctx if ctx is not None else self._active_ctx
+        if active_ctx is not None:
+            self._sync_control_panel(active_ctx, preserve_user_pos=True)
+            active_ctx.sync_hint()
+            active_ctx.restore_cursor()
+            active_ctx.request_repaint()
+        if changed and notify and self._on_control_mode_changed is not None:
+            self._on_control_mode_changed(self._control_mode)
+
+    def toggle_control_mode(self, ctx: Optional[CanvasContext] = None) -> None:
+        if not self.can_toggle_control_mode():
+            return
+        next_mode = (
+            CUTTER_CONTROL_PANEL
+            if self._control_mode == CUTTER_CONTROL_CURSOR
+            else CUTTER_CONTROL_CURSOR
+        )
+        self.set_control_mode(next_mode, ctx=ctx, notify=True)
+
     def reset(self) -> None:
         self.phase = 0
         self.points.clear()
@@ -107,11 +179,92 @@ class PolygonCutter(Cutter):
         self._hovered_vertex_idx = None
         self._hovering_start = False
 
+    def enter(self, ctx: CanvasContext) -> None:
+        super().enter(ctx)
+        self._active_ctx = ctx
+
+    def exit(self, ctx: CanvasContext) -> None:
+        self._active_ctx = None
+        super().exit(ctx)
+
     def get_hint(self) -> tuple[str, str, str]:
-        return self._HINTS.get(self.phase, self._HINTS[0])
+        if self.phase == 1:
+            if self._control_mode == CUTTER_CONTROL_PANEL:
+                return (
+                    "多邊形裁切",
+                    "拖曳頂點微調，由控制列切內外並套用（Space 切指哪切哪）",
+                    "amber",
+                )
+            return (
+                "多邊形裁切",
+                "拖曳頂點微調，點框內／外套用（Space 切控制列）",
+                "amber",
+            )
+        return self._BASE_HINTS.get(self.phase, self._BASE_HINTS[0])
 
     def get_compact_hint(self) -> tuple[str, str, str]:
-        return self._COMPACT_HINTS.get(self.phase, self._COMPACT_HINTS[0])
+        if self.phase == 1:
+            if self._control_mode == CUTTER_CONTROL_PANEL:
+                return ("多邊形", "拖頂點，面板切內外", "amber")
+            return ("多邊形", "拖頂點，點內外套用", "amber")
+        return self._BASE_COMPACT_HINTS.get(self.phase, self._BASE_COMPACT_HINTS[0])
+
+    def uses_hand_cursor(self) -> bool:
+        return self.is_adjusting and self._control_mode == CUTTER_CONTROL_PANEL
+
+    def _ensure_control_widget(self) -> RegionCutControlWidget:
+        if self._control_widget is None:
+            widget = RegionCutControlWidget(self.invert)
+            widget.invert_changed.connect(self._on_panel_invert_changed)
+            widget.apply_requested.connect(self._on_panel_apply_requested)
+            widget.switch_to_cursor_requested.connect(self._on_panel_switch_to_cursor)
+            self._control_widget = widget
+        else:
+            self._control_widget.sync_invert(self.invert)
+        return self._control_widget
+
+    def _on_panel_invert_changed(self, invert: bool) -> None:
+        if self._active_ctx is not None:
+            self.set_invert(self._active_ctx, invert)
+
+    def _on_panel_apply_requested(self) -> None:
+        if self._active_ctx is not None:
+            self.apply_cut(self._active_ctx)
+
+    def _on_panel_switch_to_cursor(self) -> None:
+        if self._active_ctx is not None:
+            self.set_control_mode(CUTTER_CONTROL_CURSOR, ctx=self._active_ctx, notify=True)
+
+    def set_invert(self, ctx: CanvasContext, invert: bool) -> None:
+        new_invert = bool(invert)
+        changed = (new_invert != self.invert)
+        self.invert = new_invert
+        if self._control_widget is not None:
+            self._control_widget.sync_invert(self.invert)
+        if changed:
+            ctx.request_repaint()
+
+    def _panel_anchor_point(self) -> QPoint:
+        if not self.points:
+            return QPoint(0, 0)
+        return QPoint(max(p.x() for p in self.points), max(p.y() for p in self.points))
+
+    def _sync_control_panel(
+        self,
+        ctx: CanvasContext,
+        *,
+        preserve_user_pos: bool = True,
+    ) -> None:
+        if self.is_adjusting and self._control_mode == CUTTER_CONTROL_PANEL:
+            widget = self._ensure_control_widget()
+            ctx.show_floating_panel(
+                widget,
+                self._panel_anchor_point(),
+                title=self.display_name,
+                preserve_user_pos=preserve_user_pos,
+            )
+        else:
+            ctx.hide_floating_panel()
 
     @staticmethod
     def shoelace_area2(pts: tuple[tuple[int, int], ...] | list[tuple[int, int]]) -> int:
@@ -177,14 +330,16 @@ class PolygonCutter(Cutter):
         return poly.containsPoint(pos, Qt.FillRule.OddEvenFill)
 
     def _update_invert_from_pos(self, ctx: CanvasContext, pos: QPointF) -> bool:
-        """Phase 1 依游標位置自動切換切框內／外；若位於頂點或邊線上則維持現況。"""
-        if not self.is_adjusting:
+        """Phase 1 在指哪切哪模式下依游標位置切換切框內／外；若位於頂點或邊線上則維持現況。"""
+        if not self.is_adjusting or self._control_mode != CUTTER_CONTROL_CURSOR:
             return False
         if self._hit_test_vertex(ctx, pos) is not None or self._hit_test_edge(ctx, pos):
             return False
         new_invert = not self._is_point_in_polygon(ctx, pos)
         if new_invert != self.invert:
             self.invert = new_invert
+            if self._control_widget is not None:
+                self._control_widget.sync_invert(self.invert)
             return True
         return False
 
@@ -194,6 +349,7 @@ class PolygonCutter(Cutter):
         self.invert = False
         self.phase = 1
         self._hovering_start = False
+        self._sync_control_panel(ctx, preserve_user_pos=False)
         ctx.sync_hint()
         ctx.restore_cursor()
         ctx.request_repaint()
@@ -381,8 +537,9 @@ class PolygonCutter(Cutter):
                 self.points.append(img_pt)
                 ctx.request_repaint()
         elif self.is_adjusting:
-            self._update_invert_from_pos(ctx, local_pos)
-            self.apply_cut(ctx)
+            if self._control_mode == CUTTER_CONTROL_CURSOR:
+                self._update_invert_from_pos(ctx, local_pos)
+                self.apply_cut(ctx)
 
     def on_back_or_cancel(self, ctx: CanvasContext) -> bool:
         if self.phase == 1:
@@ -390,6 +547,7 @@ class PolygonCutter(Cutter):
             self.invert = False
             self._dragging_vertex_idx = None
             self._hovered_vertex_idx = None
+            ctx.hide_floating_panel()
             ctx.sync_hint()
             ctx.restore_cursor()
             ctx.request_repaint()
@@ -402,6 +560,9 @@ class PolygonCutter(Cutter):
         return False
 
     def on_key_press(self, ctx: CanvasContext, key: int) -> bool:
+        if key == Qt.Key.Key_Space and self.is_adjusting and self._dragging_vertex_idx is None:
+            self.toggle_control_mode(ctx)
+            return True
         if key not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             return False
         if self.phase == 0 and self.has_valid_draft:

@@ -9,6 +9,8 @@ from PyQt6.QtGui import QColor, QImage, QKeyEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem
 
 from src.constants import (
+    CUTTER_CONTROL_CURSOR,
+    CUTTER_CONTROL_PANEL,
     DEFAULT_SUPPRESS_LOW_RES_PROMPT,
     DEFAULT_UI_MODE,
     DEFAULT_WIN_HEIGHT,
@@ -43,6 +45,7 @@ def _make_settings(**overrides):
         "mask_color": "#ffffff",
         "magic_wand_tolerance": 28,
         "magic_wand_consider_alpha": False,
+        "cutter_control_mode": CUTTER_CONTROL_CURSOR,
         "ui_mode": UI_MODE_STANDARD,
         "suppress_low_res_prompt": False,
     }
@@ -95,10 +98,40 @@ class TestUIModes(unittest.TestCase):
             ("select_box", lambda: win.on_radial_action("select_box")),
             ("one_cut", lambda: win.on_radial_action("one_cut")),
             ("rect_cutter", lambda: win.on_radial_action("rect_cutter")),
+            (
+                "rect_2_cursor",
+                lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_CURSOR, persist=False),
+                    win.on_radial_action("rect_cutter"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 18), QPoint(10, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(48, 48), QPoint(40, 40)),
+                ),
+            ),
+            (
+                "rect_2_panel",
+                lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_PANEL, persist=False),
+                    win.on_radial_action("rect_cutter"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 18), QPoint(10, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(48, 48), QPoint(40, 40)),
+                ),
+            ),
             ("polygon_0", lambda: win.on_radial_action("polygon_cutter")),
             (
-                "polygon_1",
+                "polygon_1_cursor",
                 lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_CURSOR, persist=False),
+                    win.on_radial_action("polygon_cutter"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 18), QPoint(10, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(48, 18), QPoint(40, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(28, 48), QPoint(20, 40)),
+                    win.state.active_cutter.close_draft(win._canvas_context),
+                ),
+            ),
+            (
+                "polygon_1_panel",
+                lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_PANEL, persist=False),
                     win.on_radial_action("polygon_cutter"),
                     win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 18), QPoint(10, 10)),
                     win.state.active_cutter.on_left_click(win._canvas_context, QPointF(48, 18), QPoint(40, 10)),
@@ -130,6 +163,12 @@ class TestUIModes(unittest.TestCase):
                 tb_w,
                 f"[{name}] right toggle overflow: {win.btn_toggle_export_sidebar.geometry()} in {tb_w}",
             )
+            if win.btn_cutter_control_mode.isVisible():
+                self.assertGreaterEqual(
+                    win.btn_cutter_control_mode.width(),
+                    win.btn_cutter_control_mode.sizeHint().width(),
+                    f"[{name}] cutter control mode button shrunk",
+                )
             self.assertGreaterEqual(
                 win.btn_crop_export.width(),
                 win.btn_crop_export.sizeHint().width(),
@@ -246,6 +285,20 @@ class TestUIModes(unittest.TestCase):
                 self.assertLess(panel.width(), 200)
                 panel_area_ratio = (panel.width() * panel.height()) / vp_area
                 self.assertLess(panel_area_ratio, 0.15)
+                win.exit_to_normal_mode()
+
+                # 方塊裁切控制列面板在 720x480 亦應切換為 mini 密度且佔比 < 15%
+                win.set_cutter_control_mode(CUTTER_CONTROL_PANEL, persist=False)
+                win.on_radial_action("rect_cutter")
+                rect = win.state.active_cutter
+                rect.on_left_click(win._canvas_context, QPointF(20, 20), QPoint(12, 12))
+                rect.on_left_click(win._canvas_context, QPointF(60, 60), QPoint(52, 52))
+                self.app.processEvents()
+                self.assertTrue(panel.isVisible())
+                self.assertEqual(panel.density, "mini")
+                self.assertLess(panel.width(), 200)
+                rect_panel_ratio = (panel.width() * panel.height()) / vp_area
+                self.assertLess(rect_panel_ratio, 0.15)
             finally:
                 win.close()
 

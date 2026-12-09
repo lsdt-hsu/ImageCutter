@@ -20,6 +20,11 @@ QPushButton#btn_crop_export {
     font-size: 11px;
 }
 
+QPushButton#btn_cutter_control_mode {
+    padding: 3px 6px;
+    font-size: 11px;
+}
+
 QPushButton#btn_settings {
     padding: 3px 6px;
     font-size: 12px;

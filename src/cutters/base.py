@@ -8,7 +8,7 @@ from typing import Optional, Protocol, TYPE_CHECKING
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QColor, QCursor, QImage, QPainter
 
-from src.constants import DEFAULT_MASK_COLOR
+from src.constants import CUTTER_CONTROL_CURSOR, DEFAULT_MASK_COLOR
 
 if TYPE_CHECKING:
     from PyQt6.QtWidgets import QWidget
@@ -186,6 +186,27 @@ class Cutter(ABC):
     def uses_hand_cursor(self) -> bool:
         """目前階段預設游標是否為手掌游標（False 表示十字準星）。"""
         return False
+
+    def supports_control_mode_switch(self) -> bool:
+        """此裁切器是否支援「指哪切哪」／「浮動控制列」操作模式切換。"""
+        return False
+
+    def can_toggle_control_mode(self) -> bool:
+        """目前階段是否允許切換「指哪切哪」與「浮動控制列」模式。"""
+        return False
+
+    def get_control_mode(self) -> str:
+        """取得此裁切器目前的操作模式（'cursor' 或 'panel'）。"""
+        return CUTTER_CONTROL_CURSOR
+
+    def set_control_mode(
+        self,
+        mode: str,
+        ctx: Optional[CanvasContext] = None,
+        *,
+        notify: bool = True,
+    ) -> None:
+        """設定操作模式（支援雙模式的裁切器覆寫此方法）。"""
 
     def on_mouse_press(self, ctx: CanvasContext, local_pos: QPointF) -> bool:
         """

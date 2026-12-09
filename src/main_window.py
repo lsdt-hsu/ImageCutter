@@ -14,6 +14,10 @@ from src.constants import (
     EXPORT_FORMAT_PNG,
     DEFAULT_MAGIC_WAND_TOLERANCE,
     DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+    CUTTER_CONTROL_CURSOR,
+    CUTTER_CONTROL_PANEL,
+    VALID_CUTTER_CONTROL_MODES,
+    DEFAULT_CUTTER_CONTROL_MODE,
     UI_MODE_STANDARD,
     UI_MODE_COMPACT,
     DEFAULT_UI_MODE,
@@ -157,6 +161,10 @@ class MainWindow(QMainWindow):
         self.magic_wand_consider_alpha = self.settings.get(
             "magic_wand_consider_alpha", DEFAULT_MAGIC_WAND_CONSIDER_ALPHA
         )
+        raw_ctrl_mode = self.settings.get("cutter_control_mode", DEFAULT_CUTTER_CONTROL_MODE)
+        self.cutter_control_mode = (
+            raw_ctrl_mode if raw_ctrl_mode in VALID_CUTTER_CONTROL_MODES else DEFAULT_CUTTER_CONTROL_MODE
+        )
         raw_ui_mode = self.settings.get("ui_mode", DEFAULT_UI_MODE)
         self.ui_mode = raw_ui_mode if raw_ui_mode in (UI_MODE_STANDARD, UI_MODE_COMPACT) else DEFAULT_UI_MODE
         self.suppress_low_res_prompt = bool(
@@ -184,6 +192,12 @@ class MainWindow(QMainWindow):
                 consider_alpha=self.magic_wand_consider_alpha,
                 on_settings_changed=self._on_magic_wand_settings_changed,
             )
+        for cutter in self.cutter_registry.all_cutters():
+            if cutter.supports_control_mode_switch() and hasattr(cutter, "configure_control_mode"):
+                cutter.configure_control_mode(
+                    control_mode=self.cutter_control_mode,
+                    on_control_mode_changed=self._on_cutter_control_mode_changed,
+                )
         self.state = EditorState()
         self.state.set_mask_style(self.mask_color, self.mask_transparent)
         self.last_esc_time = 0
@@ -253,6 +267,14 @@ class MainWindow(QMainWindow):
         self._center_toolbar_layout.addWidget(self.op_hint)
 
         self._center_toolbar_layout.addStretch()
+
+        self.btn_cutter_control_mode = QPushButton("")
+        self.btn_cutter_control_mode.setObjectName("btn_cutter_control_mode")
+        self.btn_cutter_control_mode.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cutter_control_mode.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_cutter_control_mode.clicked.connect(self.toggle_cutter_control_mode)
+        self.btn_cutter_control_mode.hide()
+        self._center_toolbar_layout.addWidget(self.btn_cutter_control_mode)
 
         self.btn_crop_export = QPushButton(" 導出")
         self.btn_crop_export.setObjectName("btn_crop_export")
@@ -454,6 +476,7 @@ class MainWindow(QMainWindow):
         self.setup_stylesheet()
         self.update_sidebar_max_widths()
         self.update_operation_hint()
+        self.update_cutter_control_mode_button()
         self._update_settings_button_tooltip()
 
         if adjust_splitter:
@@ -491,6 +514,7 @@ class MainWindow(QMainWindow):
                 self.op_hint.set_hover_yellow_edge_hint()
             else:
                 self.op_hint.set_normal_hint()
+            self.update_cutter_control_mode_button()
             return
 
         if self.state.is_cutter_mode and self.state.active_cutter is not None:
@@ -504,6 +528,7 @@ class MainWindow(QMainWindow):
                 compact_badge_text=c_title,
                 compact_left_text=c_step,
             )
+            self.update_cutter_control_mode_button()
             return
 
         hint = MODE_HINT_CONFIG.get((self.state.mode, self.state.phase))
@@ -519,6 +544,80 @@ class MainWindow(QMainWindow):
                 compact_badge_text=c_title,
                 compact_left_text=c_step,
             )
+        self.update_cutter_control_mode_button()
+
+    def update_cutter_control_mode_button(self) -> None:
+        cutter = self.state.active_cutter
+        visible = bool(
+            self.state.is_cutter_mode
+            and cutter is not None
+            and cutter.can_toggle_control_mode()
+        )
+        if hasattr(self, "shortcut_space"):
+            self.shortcut_space.setEnabled(visible)
+
+        if not visible:
+            self.btn_cutter_control_mode.hide()
+            return
+
+        mode = cutter.get_control_mode()
+        is_compact = (self.ui_mode == UI_MODE_COMPACT)
+        if mode == CUTTER_CONTROL_PANEL:
+            text = "控制列" if is_compact else "🎛 控制列"
+            tooltip = "目前為浮動控制列模式（按 Space 或點擊切換為指哪切哪）"
+        else:
+            text = "指哪切哪" if is_compact else "🎯 指哪切哪"
+            tooltip = "目前為指哪切哪模式（按 Space 或點擊切換為浮動控制列）"
+
+        self.btn_cutter_control_mode.setText(text)
+        self.btn_cutter_control_mode.setToolTip(tooltip)
+        if self.btn_cutter_control_mode.property("mode") != mode:
+            self.btn_cutter_control_mode.setProperty("mode", mode)
+            style = self.btn_cutter_control_mode.style()
+            if style is not None:
+                style.unpolish(self.btn_cutter_control_mode)
+                style.polish(self.btn_cutter_control_mode)
+        self.btn_cutter_control_mode.show()
+
+    def set_cutter_control_mode(self, mode: str, *, persist: bool = True) -> None:
+        if mode not in VALID_CUTTER_CONTROL_MODES:
+            mode = DEFAULT_CUTTER_CONTROL_MODE
+        self.cutter_control_mode = mode
+        active = self.state.active_cutter if self.state.is_cutter_mode else None
+        for cutter in self.cutter_registry.all_cutters():
+            if cutter.supports_control_mode_switch():
+                ctx = self._canvas_context if cutter is active else None
+                cutter.set_control_mode(mode, ctx=ctx, notify=False)
+        self.update_cutter_control_mode_button()
+        self.update_operation_hint()
+        if persist:
+            self._persist_settings()
+
+    def toggle_cutter_control_mode(self) -> None:
+        cutter = self.state.active_cutter
+        if not (
+            self.state.is_cutter_mode
+            and cutter is not None
+            and cutter.can_toggle_control_mode()
+        ):
+            return
+        next_mode = (
+            CUTTER_CONTROL_PANEL
+            if cutter.get_control_mode() == CUTTER_CONTROL_CURSOR
+            else CUTTER_CONTROL_CURSOR
+        )
+        self.set_cutter_control_mode(next_mode, persist=True)
+
+    def _on_cutter_control_mode_changed(self, mode: str) -> None:
+        if mode not in VALID_CUTTER_CONTROL_MODES:
+            mode = DEFAULT_CUTTER_CONTROL_MODE
+        self.cutter_control_mode = mode
+        active = self.state.active_cutter if self.state.is_cutter_mode else None
+        for cutter in self.cutter_registry.all_cutters():
+            if cutter is not active and cutter.supports_control_mode_switch():
+                cutter.set_control_mode(mode, ctx=None, notify=False)
+        self.update_cutter_control_mode_button()
+        self._persist_settings()
 
     def set_widgets_enabled_for_tool_mode(self, enabled: bool):
         self.source_sidebar.set_interaction_enabled(enabled)
@@ -827,6 +926,11 @@ class MainWindow(QMainWindow):
         self.shortcut_redo_alt = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
         self.shortcut_redo_alt.activated.connect(self.redo_last_mask)
 
+        self.shortcut_space = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        self.shortcut_space.setAutoRepeat(False)
+        self.shortcut_space.setEnabled(False)
+        self.shortcut_space.activated.connect(self.toggle_cutter_control_mode)
+
     def _clamp_window_geometry_to_screen(self) -> None:
         screen = self.screen() or QApplication.primaryScreen()
         if screen is None:
@@ -936,6 +1040,7 @@ class MainWindow(QMainWindow):
             "mask_color": self.mask_color,
             "magic_wand_tolerance": self.magic_wand_tolerance,
             "magic_wand_consider_alpha": self.magic_wand_consider_alpha,
+            "cutter_control_mode": self.cutter_control_mode,
             "ui_mode": self.ui_mode,
             "suppress_low_res_prompt": self.suppress_low_res_prompt,
         }
@@ -1001,6 +1106,10 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
             self.handle_esc_pressed()
+            event.accept()
+            return
+
+        if event.key() == Qt.Key.Key_Space and event.isAutoRepeat():
             event.accept()
             return
 

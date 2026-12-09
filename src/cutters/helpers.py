@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtCore import QPoint, QPointF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from src.constants import DEFAULT_MASK_COLOR
 
@@ -165,3 +166,124 @@ class BoxHandleHelper:
     def cursor_for(handle: str) -> Qt.CursorShape:
         """取得 handle 對應的縮放游標。"""
         return HANDLE_CURSORS[handle]
+
+
+class RegionCutControlWidget(QWidget):
+    """供方塊與多邊形裁切器共用的浮動控制列內容（切框內／外、切回指哪切哪、套用）。"""
+
+    invert_changed = pyqtSignal(bool)
+    apply_requested = pyqtSignal()
+    switch_to_cursor_requested = pyqtSignal()
+
+    def __init__(self, invert: bool = False, parent=None):
+        super().__init__(parent)
+        self._syncing = False
+        self._invert = bool(invert)
+        self._density = "normal"
+
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(0, 0, 0, 0)
+        self._root_layout.setSpacing(6)
+
+        self._mode_row = QHBoxLayout()
+        self._mode_row.setContentsMargins(0, 0, 0, 0)
+        self._mode_row.setSpacing(6)
+
+        self.btn_inside = QPushButton("切框內", self)
+        self.btn_inside.setObjectName("RegionCutModeButton")
+        self.btn_inside.setCheckable(True)
+        self.btn_inside.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_inside.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._mode_row.addWidget(self.btn_inside)
+
+        self.btn_outside = QPushButton("切框外", self)
+        self.btn_outside.setObjectName("RegionCutModeButton")
+        self.btn_outside.setCheckable(True)
+        self.btn_outside.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_outside.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._mode_row.addWidget(self.btn_outside)
+
+        self._root_layout.addLayout(self._mode_row)
+
+        self._action_row = QHBoxLayout()
+        self._action_row.setContentsMargins(0, 0, 0, 0)
+        self._action_row.setSpacing(6)
+
+        self.btn_cursor_mode = QPushButton("指哪切哪", self)
+        self.btn_cursor_mode.setObjectName("RegionCutSwitchButton")
+        self.btn_cursor_mode.setToolTip("切回指哪切哪模式（Space）")
+        self.btn_cursor_mode.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cursor_mode.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._action_row.addWidget(self.btn_cursor_mode)
+
+        self._action_row.addStretch()
+
+        self.btn_apply = QPushButton("✓ 套用", self)
+        self.btn_apply.setObjectName("RegionCutApplyButton")
+        self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_apply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._action_row.addWidget(self.btn_apply)
+
+        self._root_layout.addLayout(self._action_row)
+
+        self.sync_invert(self._invert)
+
+        self.btn_inside.clicked.connect(self._on_inside_clicked)
+        self.btn_outside.clicked.connect(self._on_outside_clicked)
+        self.btn_cursor_mode.clicked.connect(self.switch_to_cursor_requested)
+        self.btn_apply.clicked.connect(self.apply_requested)
+
+    def set_density(self, density: str) -> None:
+        if density not in ("normal", "compact", "mini"):
+            density = "normal"
+        self._density = density
+        if density == "mini":
+            self._root_layout.setSpacing(4)
+            self._mode_row.setSpacing(4)
+            self._action_row.setSpacing(4)
+            self.btn_inside.setText("框內")
+            self.btn_outside.setText("框外")
+            self.btn_cursor_mode.setText("指哪切哪")
+            self.btn_apply.setText("✓ 套用")
+        elif density == "compact":
+            self._root_layout.setSpacing(5)
+            self._mode_row.setSpacing(5)
+            self._action_row.setSpacing(5)
+            self.btn_inside.setText("切框內")
+            self.btn_outside.setText("切框外")
+            self.btn_cursor_mode.setText("指哪切哪")
+            self.btn_apply.setText("✓ 套用")
+        else:
+            self._root_layout.setSpacing(6)
+            self._mode_row.setSpacing(6)
+            self._action_row.setSpacing(6)
+            self.btn_inside.setText("切框內")
+            self.btn_outside.setText("切框外")
+            self.btn_cursor_mode.setText("指哪切哪")
+            self.btn_apply.setText("✓ 套用")
+        self.updateGeometry()
+
+    def sync_invert(self, invert: bool) -> None:
+        self._invert = bool(invert)
+        self._syncing = True
+        try:
+            self.btn_inside.setChecked(not self._invert)
+            self.btn_outside.setChecked(self._invert)
+        finally:
+            self._syncing = False
+
+    def _on_inside_clicked(self) -> None:
+        if self._syncing:
+            return
+        changed = self._invert
+        self.sync_invert(False)
+        if changed:
+            self.invert_changed.emit(False)
+
+    def _on_outside_clicked(self) -> None:
+        if self._syncing:
+            return
+        changed = not self._invert
+        self.sync_invert(True)
+        if changed:
+            self.invert_changed.emit(True)

@@ -3,6 +3,8 @@ import unittest
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QColor, QPainter
 
+from src.constants import CUTTER_CONTROL_CURSOR, CUTTER_CONTROL_PANEL
+from src.cutters.helpers import RegionCutControlWidget
 from src.cutters.polygon_cutter import PolygonCutter, PolygonMaskItem
 from tests.helpers import FakeCanvasContext, create_solid_image, ensure_qapp
 
@@ -154,6 +156,75 @@ class TestPolygonCutter(unittest.TestCase):
         cutter.paint_overlay(p, ctx)  # Phase 1 閉合虛線與頂點
         cutter.draw_menu_icon(p, 20.0, 20.0, QColor("#ffffff"))
         p.end()
+
+    def test_polygon_cutter_panel_mode_space_toggle_and_buttons(self):
+        mode_changes: list[str] = []
+        cutter = PolygonCutter(
+            control_mode=CUTTER_CONTROL_CURSOR,
+            on_control_mode_changed=mode_changes.append,
+        )
+        ctx = FakeCanvasContext(width=200, height=200, scale_factor=1.0, margin=8.0)
+        cutter.enter(ctx)
+        self.assertFalse(cutter.can_toggle_control_mode())
+        self.assertFalse(cutter.uses_hand_cursor())
+
+        # Phase 0 描點並按 Enter 閉合進 Phase 1
+        cutter.on_left_click(ctx, QPointF(28, 28), QPoint(20, 20))
+        cutter.on_left_click(ctx, QPointF(108, 28), QPoint(100, 20))
+        cutter.on_left_click(ctx, QPointF(68, 108), QPoint(60, 100))
+        self.assertFalse(cutter.on_key_press(ctx, Qt.Key.Key_Space))  # Phase 0 不可切換
+        self.assertTrue(cutter.close_draft(ctx))
+        self.assertTrue(cutter.can_toggle_control_mode())
+        self.assertFalse(ctx.floating_panel_visible)
+
+        # Space 切換至浮動控制列模式
+        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        self.assertEqual(cutter.get_control_mode(), CUTTER_CONTROL_PANEL)
+        self.assertEqual(mode_changes, [CUTTER_CONTROL_PANEL])
+        self.assertTrue(cutter.uses_hand_cursor())
+        self.assertTrue(ctx.floating_panel_visible)
+        self.assertIsInstance(ctx.floating_panel_widget, RegionCutControlWidget)
+
+        widget: RegionCutControlWidget = ctx.floating_panel_widget
+        # 游標移至框外不自動切換 invert，點擊空白處亦不誤套用
+        cutter.on_mouse_move(ctx, QPointF(168, 168), QPoint(160, 160))
+        self.assertFalse(cutter.invert)
+        cutter.on_left_click(ctx, QPointF(168, 168), QPoint(160, 160))
+        self.assertEqual(len(ctx.committed_masks), 0)
+
+        # 透過控制列切換切框外並套用
+        widget.btn_outside.click()
+        self.assertTrue(cutter.invert)
+        widget.btn_cursor_mode.click()
+        self.assertEqual(cutter.get_control_mode(), CUTTER_CONTROL_CURSOR)
+        self.assertFalse(ctx.floating_panel_visible)
+        self.assertFalse(cutter.uses_hand_cursor())
+
+        # 再切回控制列模式，保留當前 invert 狀態並按套用
+        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        self.assertTrue(widget.btn_outside.isChecked())
+        widget.btn_apply.click()
+        self.assertEqual(len(ctx.committed_masks), 1)
+        self.assertTrue(ctx.committed_masks[0].invert)
+
+        # 退回 Phase 0 隱藏控制列
+        self.assertTrue(cutter.on_back_or_cancel(ctx))
+        self.assertEqual(cutter.phase, 0)
+        self.assertFalse(ctx.floating_panel_visible)
+
+    def test_polygon_panel_mode_collinear_guard(self):
+        cutter = PolygonCutter(control_mode=CUTTER_CONTROL_PANEL)
+        ctx = FakeCanvasContext(width=200, height=200)
+        cutter.enter(ctx)
+
+        cutter.on_left_click(ctx, QPointF(18, 18), QPoint(10, 10))
+        cutter.on_left_click(ctx, QPointF(38, 18), QPoint(30, 10))
+        cutter.on_left_click(ctx, QPointF(58, 18), QPoint(50, 10))
+        self.assertTrue(cutter.close_draft(ctx))
+        self.assertTrue(ctx.floating_panel_visible)
+
+        ctx.floating_panel_widget.btn_apply.click()
+        self.assertEqual(len(ctx.committed_masks), 0)
 
 
 if __name__ == "__main__":

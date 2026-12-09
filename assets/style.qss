@@ -351,6 +351,85 @@ QPushButton#MagicWandApplyButton:pressed {
     border-color: #059669;
 }
 
+/* Toolbar Cutter Control Mode Toggle Button */
+QPushButton#btn_cutter_control_mode {
+    background-color: #1e293b;
+    color: #e2e8f0;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#btn_cutter_control_mode[mode="cursor"] {
+    background-color: #1e293b;
+    color: #c7d2fe;
+    border-color: #4f46e5;
+}
+QPushButton#btn_cutter_control_mode[mode="panel"] {
+    background-color: #451a03;
+    color: #fde68a;
+    border-color: #d97706;
+}
+QPushButton#btn_cutter_control_mode:hover {
+    background-color: #334155;
+    border-color: #f59e0b;
+}
+QPushButton#btn_cutter_control_mode:pressed {
+    background-color: #0f172a;
+}
+
+/* Region Cutter Floating Control Widget (Rect & Polygon) */
+QPushButton#RegionCutModeButton {
+    background-color: #1e293b;
+    color: #cbd5e1;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#RegionCutModeButton:hover {
+    background-color: #334155;
+    border-color: #94a3b8;
+}
+QPushButton#RegionCutModeButton:checked {
+    background-color: #d97706;
+    color: #ffffff;
+    border-color: #fbbf24;
+}
+QPushButton#RegionCutSwitchButton {
+    background-color: #1e293b;
+    color: #cbd5e1;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 4px 9px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#RegionCutSwitchButton:hover {
+    background-color: #334155;
+    border-color: #6366f1;
+    color: #ffffff;
+}
+QPushButton#RegionCutApplyButton {
+    background-color: #10b981;
+    color: #ffffff;
+    border: 1px solid #34d399;
+    border-radius: 6px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#RegionCutApplyButton:hover {
+    background-color: #059669;
+    border-color: #10b981;
+}
+QPushButton#RegionCutApplyButton:pressed {
+    background-color: #047857;
+    border-color: #059669;
+}
+
 /* Density-tier overrides for DraggableFloatingPanel */
 QFrame#FloatingOptionPanel[density="compact"] {
     border-radius: 8px;
@@ -365,6 +444,12 @@ QFrame#FloatingOptionPanel[density="compact"] QPushButton#MagicWandApplyButton {
     font-size: 11px;
 }
 QFrame#FloatingOptionPanel[density="compact"] QPushButton#MagicWandApplyButton {
+    padding: 2px 8px;
+}
+QFrame#FloatingOptionPanel[density="compact"] QPushButton#RegionCutModeButton,
+QFrame#FloatingOptionPanel[density="compact"] QPushButton#RegionCutSwitchButton,
+QFrame#FloatingOptionPanel[density="compact"] QPushButton#RegionCutApplyButton {
+    font-size: 11px;
     padding: 2px 8px;
 }
 QFrame#FloatingOptionPanel[density="compact"] QSpinBox#MagicWandSpinBox {
@@ -395,6 +480,12 @@ QFrame#FloatingOptionPanel[density="mini"] QPushButton#MagicWandApplyButton {
 }
 QFrame#FloatingOptionPanel[density="mini"] QPushButton#MagicWandApplyButton {
     padding: 2px 7px;
+}
+QFrame#FloatingOptionPanel[density="mini"] QPushButton#RegionCutModeButton,
+QFrame#FloatingOptionPanel[density="mini"] QPushButton#RegionCutSwitchButton,
+QFrame#FloatingOptionPanel[density="mini"] QPushButton#RegionCutApplyButton {
+    font-size: 11px;
+    padding: 2px 6px;
 }
 QFrame#FloatingOptionPanel[density="mini"] QSpinBox#MagicWandSpinBox {
     padding: 1px 3px 1px 4px;

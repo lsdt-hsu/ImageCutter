@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import tempfile
@@ -8,6 +9,9 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QColor, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPixmap
 
 from src.constants import (
+    CUTTER_CONTROL_CURSOR,
+    CUTTER_CONTROL_PANEL,
+    DEFAULT_CUTTER_CONTROL_MODE,
     DEFAULT_WIN_HEIGHT,
     DEFAULT_WIN_WIDTH,
     DEFAULT_WIN_X,
@@ -16,6 +20,7 @@ from src.constants import (
     EXPORT_FORMAT_PNG,
     MAX_MASKS,
 )
+from src.settings_manager import SettingsManager
 from src.cutters import (
     OneCutMaskItem,
     PolygonMaskItem,
@@ -833,6 +838,178 @@ class TestCutterIntegration(unittest.TestCase):
                     wand2 = win2.cutter_registry.get("magic_wand")
                     self.assertEqual(wand2.tolerance, 42)
                     self.assertFalse(wand2.consider_alpha)
+                finally:
+                    win2.close()
+
+    def test_main_window_region_cutter_dual_modes_toolbar_space_persistence_and_rect_invert_export(self):
+        # 1. SettingsManager 正規化與讀寫 cutter_control_mode
+        with tempfile.TemporaryDirectory() as cfg_dir:
+            cfg_path = os.path.join(cfg_dir, "settings.json")
+            with patch("src.settings_manager.SETTINGS_FILE", cfg_path):
+                loaded_default = SettingsManager.load_settings()
+                self.assertEqual(loaded_default["cutter_control_mode"], DEFAULT_CUTTER_CONTROL_MODE)
+
+                with open(cfg_path, "w", encoding="utf-8") as f:
+                    json.dump({"cutter_control_mode": "invalid_mode"}, f)
+                loaded_bad = SettingsManager.load_settings()
+                self.assertEqual(loaded_bad["cutter_control_mode"], DEFAULT_CUTTER_CONTROL_MODE)
+
+                loaded_bad["cutter_control_mode"] = CUTTER_CONTROL_PANEL
+                SettingsManager.save_settings(loaded_bad)
+                reloaded = SettingsManager.load_settings()
+                self.assertEqual(reloaded["cutter_control_mode"], CUTTER_CONTROL_PANEL)
+
+        # 2. RectMaskItem(invert=True) 在 PNG 與 JPEG 導出行為
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_dir = os.path.join(tmpdir, "src")
+            export_dir = os.path.join(tmpdir, "out")
+            os.makedirs(src_dir, exist_ok=True)
+            os.makedirs(export_dir, exist_ok=True)
+
+            png_path = os.path.join(src_dir, "01.png")
+            jpg_path = os.path.join(src_dir, "02.jpg")
+            src_img = create_solid_image(100, 100, "#ff0000")
+            self.assertTrue(src_img.save(png_path, "PNG"))
+            self.assertTrue(src_img.save(jpg_path, "JPEG", 100))
+
+            inv_mask = RectMaskItem(rect=(20, 20, 40, 40), invert=True, transparent=True, color="#ffffff")
+            out_png, _ = export_cropped_image(
+                source_path=png_path,
+                p1=QPoint(0, 0),
+                p2=QPoint(99, 99),
+                applied_masks=[inv_mask],
+                export_folder=export_dir,
+                export_format=EXPORT_FORMAT_PNG,
+            )
+            loaded_png = QImage(out_png)
+            self.assertEqual(loaded_png.pixelColor(40, 40).name(), "#ff0000")
+            self.assertEqual(loaded_png.pixelColor(5, 5).alpha(), 0)
+
+            out_jpg, _ = export_cropped_image(
+                source_path=jpg_path,
+                p1=QPoint(0, 0),
+                p2=QPoint(99, 99),
+                applied_masks=[inv_mask],
+                export_folder=export_dir,
+                export_format=EXPORT_FORMAT_ORIGINAL,
+                fallback_bg_color="#123456",
+            )
+            loaded_jpg = QImage(out_jpg)
+            c_out = loaded_jpg.pixelColor(5, 5)
+            c_in = loaded_jpg.pixelColor(40, 40)
+            self.assertGreater(c_out.blue(), c_out.red() + 20)
+            self.assertGreater(c_in.red(), c_in.blue() + 20)
+
+            # 3. MainWindow 工具列按鈕顯示時機、Space 切換、跨裁切器同步與重啟持久化
+            saved_payloads: list[dict] = []
+            dummy_settings = {
+                "width": DEFAULT_WIN_WIDTH,
+                "height": DEFAULT_WIN_HEIGHT,
+                "x": DEFAULT_WIN_X,
+                "y": DEFAULT_WIN_Y,
+                "is_maximized": False,
+                "splitter_sizes": [220, 660, 220],
+                "show_source_sidebar": True,
+                "show_export_sidebar": True,
+                "source_folder": "",
+                "export_folder": "",
+                "export_format": EXPORT_FORMAT_PNG,
+                "mask_transparent": True,
+                "mask_color": "#ffffff",
+                "cutter_control_mode": CUTTER_CONTROL_CURSOR,
+            }
+            with patch("src.main_window.SettingsManager.load_settings", return_value=dict(dummy_settings)), \
+                 patch("src.main_window.SettingsManager.save_settings", side_effect=lambda s: saved_payloads.append(dict(s))):
+                win = MainWindow()
+                try:
+                    win.resize(960, 680)
+                    win.show()
+                    win.image_scroll_area.viewport().resize(500, 500)
+                    win.load_folder(src_dir, show_empty_warning=False)
+
+                    # Normal 模式隱藏按鈕且停用 Space shortcut
+                    self.assertFalse(win.btn_cutter_control_mode.isVisible())
+                    self.assertFalse(win.shortcut_space.isEnabled())
+
+                    # 一刀切與魔術棒全階段皆不顯示
+                    win.on_radial_action("one_cut")
+                    self.assertFalse(win.btn_cutter_control_mode.isVisible())
+                    win.exit_to_normal_mode()
+
+                    win.on_radial_action("magic_wand")
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(30, 30), QPoint(20, 20))
+                    self.assertFalse(win.btn_cutter_control_mode.isVisible())
+                    win.exit_to_normal_mode()
+
+                    # 方塊裁切 Phase 0 / 1 隱藏，Phase 2 顯示並可點擊切換
+                    win.on_radial_action("rect_cutter")
+                    rect = win.state.active_cutter
+                    self.assertFalse(win.btn_cutter_control_mode.isVisible())
+                    rect.on_left_click(win._canvas_context, QPointF(28, 28), QPoint(20, 20))
+                    self.assertFalse(win.btn_cutter_control_mode.isVisible())
+                    rect.on_left_click(win._canvas_context, QPointF(68, 68), QPoint(60, 60))
+                    self.assertTrue(win.btn_cutter_control_mode.isVisible())
+                    self.assertTrue(win.shortcut_space.isEnabled())
+                    self.assertEqual(win.btn_cutter_control_mode.property("mode"), CUTTER_CONTROL_CURSOR)
+
+                    # 點擊工具列按鈕切至浮動控制列
+                    win.btn_cutter_control_mode.click()
+                    self.assertEqual(win.cutter_control_mode, CUTTER_CONTROL_PANEL)
+                    self.assertEqual(rect.get_control_mode(), CUTTER_CONTROL_PANEL)
+                    self.assertTrue(win.image_scroll_area.floating_panel.isVisible())
+                    self.assertEqual(win.btn_cutter_control_mode.property("mode"), CUTTER_CONTROL_PANEL)
+                    # 同步更新至多邊形裁切器
+                    poly = win.cutter_registry.get("polygon_cutter")
+                    self.assertEqual(poly.get_control_mode(), CUTTER_CONTROL_PANEL)
+
+                    # Space 鍵測試：可切回指哪切哪，長按 auto-repeat 應忽略
+                    space_repeat = QKeyEvent(
+                        QKeyEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier, "", True
+                    )
+                    win.keyPressEvent(space_repeat)
+                    self.assertEqual(rect.get_control_mode(), CUTTER_CONTROL_PANEL)
+
+                    space_ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier)
+                    win.keyPressEvent(space_ev)
+                    self.assertEqual(rect.get_control_mode(), CUTTER_CONTROL_CURSOR)
+                    self.assertFalse(win.image_scroll_area.floating_panel.isVisible())
+
+                    # 再按一次 Space 切回浮動控制列，點「切框外」並按 Enter 套用
+                    win.keyPressEvent(space_ev)
+                    self.assertEqual(rect.get_control_mode(), CUTTER_CONTROL_PANEL)
+                    rect._control_widget.btn_outside.click()
+                    enter_ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
+                    win.keyPressEvent(enter_ev)
+                    self.assertTrue(win.state.is_normal)
+                    self.assertFalse(win.btn_cutter_control_mode.isVisible())
+                    self.assertFalse(win.shortcut_space.isEnabled())
+                    self.assertTrue(win.state.applied_masks[-1].invert)
+
+                    # 進入多邊形裁切 Phase 1 應沿用記憶的 panel 模式並顯示控制列
+                    win.on_radial_action("polygon_cutter")
+                    poly_active = win.state.active_cutter
+                    self.assertFalse(win.btn_cutter_control_mode.isVisible())
+                    for pt in (QPointF(18, 18), QPointF(68, 18), QPointF(48, 68)):
+                        poly_active.on_left_click(win._canvas_context, pt, QPoint(int(pt.x() - 8), int(pt.y() - 8)))
+                    poly_active.close_draft(win._canvas_context)
+                    self.assertTrue(win.btn_cutter_control_mode.isVisible())
+                    self.assertTrue(win.image_scroll_area.floating_panel.isVisible())
+                    win.exit_to_normal_mode()
+                finally:
+                    win.close()
+
+            # 驗證 settings.json 記憶 cutter_control_mode 並於重啟後還原
+            self.assertTrue(saved_payloads)
+            last_saved = saved_payloads[-1]
+            self.assertEqual(last_saved["cutter_control_mode"], CUTTER_CONTROL_PANEL)
+
+            with patch("src.main_window.SettingsManager.load_settings", return_value=dict(last_saved)), \
+                 patch("src.main_window.SettingsManager.save_settings"):
+                win2 = MainWindow()
+                try:
+                    self.assertEqual(win2.cutter_control_mode, CUTTER_CONTROL_PANEL)
+                    self.assertEqual(win2.cutter_registry.get("rect_cutter").get_control_mode(), CUTTER_CONTROL_PANEL)
+                    self.assertEqual(win2.cutter_registry.get("polygon_cutter").get_control_mode(), CUTTER_CONTROL_PANEL)
                 finally:
                     win2.close()
 

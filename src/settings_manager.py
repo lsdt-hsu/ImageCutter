@@ -16,6 +16,8 @@ from src.constants import (
     MAGIC_WAND_MAX_TOLERANCE,
     DEFAULT_MAGIC_WAND_TOLERANCE,
     DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+    VALID_CUTTER_CONTROL_MODES,
+    DEFAULT_CUTTER_CONTROL_MODE,
     VALID_UI_MODES,
     DEFAULT_UI_MODE,
     DEFAULT_SUPPRESS_LOW_RES_PROMPT,
@@ -54,6 +56,12 @@ class SettingsManager:
         if isinstance(val, bool):
             return val
         return DEFAULT_MAGIC_WAND_CONSIDER_ALPHA
+
+    @staticmethod
+    def _normalize_cutter_control_mode(val) -> str:
+        if isinstance(val, str) and val in VALID_CUTTER_CONTROL_MODES:
+            return val
+        return DEFAULT_CUTTER_CONTROL_MODE
 
     @staticmethod
     def _normalize_ui_mode(val) -> str:
@@ -99,6 +107,7 @@ class SettingsManager:
             "mask_color": DEFAULT_MASK_COLOR,
             "magic_wand_tolerance": DEFAULT_MAGIC_WAND_TOLERANCE,
             "magic_wand_consider_alpha": DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+            "cutter_control_mode": DEFAULT_CUTTER_CONTROL_MODE,
             "ui_mode": DEFAULT_UI_MODE,
             "suppress_low_res_prompt": DEFAULT_SUPPRESS_LOW_RES_PROMPT,
         }
@@ -127,6 +136,9 @@ class SettingsManager:
         )
         defaults["magic_wand_consider_alpha"] = SettingsManager._normalize_magic_wand_consider_alpha(
             defaults.get("magic_wand_consider_alpha")
+        )
+        defaults["cutter_control_mode"] = SettingsManager._normalize_cutter_control_mode(
+            defaults.get("cutter_control_mode")
         )
         defaults["ui_mode"] = SettingsManager._normalize_ui_mode(
             defaults.get("ui_mode")
