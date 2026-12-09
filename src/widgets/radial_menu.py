@@ -6,11 +6,12 @@ from PyQt6.QtCore import Qt, QPoint, QPointF, QRectF, pyqtSignal
 
 class RadialMenuWidget(QWidget):
     """
-    點擊式 4 格環形選單（僅顯示 Icon，游標停留時顯示浮動文字提示）：
-    - 上 (45°~135°)：框選範圍（虛線方框）
-    - 右 (-45°~45°)：一刀切（剪刀／斜切線）
-    - 下 (225°~315°)：方塊遮罩（實心方塊）
-    - 左 (135°~225°)：復原 Undo（逆時針彎曲返回箭頭）
+    點擊式 5 格環形選單（僅顯示 Icon，游標停留時顯示浮動文字提示）：
+    - 正上 (54°~126°)：框選範圍（虛線方框）
+    - 右上 (-18°~54°)：一刀切（剪刀／斜切線）
+    - 右下 (270°~342°)：多邊形裁切（多邊形＋頂點）
+    - 左下 (198°~270°)：方塊遮罩（實心方塊）
+    - 左上 (126°~198°)：復原 Undo（逆時針彎曲返回箭頭）
     - 中心圓：取消關閉
     """
     action_selected = pyqtSignal(str)
@@ -23,33 +24,41 @@ class RadialMenuWidget(QWidget):
         {
             'id': 'select_box',
             'label': '框選範圍',
-            'start_deg': 45,
-            'span_deg': 90,
+            'start_deg': 54,
+            'span_deg': 72,
             'mid_deg': 90,
             'accent': QColor('#4f46e5'),
         },
         {
             'id': 'one_cut',
             'label': '一刀切',
-            'start_deg': -45,
-            'span_deg': 90,
-            'mid_deg': 0,
+            'start_deg': -18,
+            'span_deg': 72,
+            'mid_deg': 18,
+            'accent': QColor('#d97706'),
+        },
+        {
+            'id': 'polygon_mask',
+            'label': '多邊形裁切',
+            'start_deg': 270,
+            'span_deg': 72,
+            'mid_deg': 306,
             'accent': QColor('#d97706'),
         },
         {
             'id': 'rect_mask',
             'label': '方塊遮罩',
-            'start_deg': 225,
-            'span_deg': 90,
-            'mid_deg': 270,
+            'start_deg': 198,
+            'span_deg': 72,
+            'mid_deg': 234,
             'accent': QColor('#d97706'),
         },
         {
             'id': 'undo',
             'label': '復原 (Undo)',
-            'start_deg': 135,
-            'span_deg': 90,
-            'mid_deg': 180,
+            'start_deg': 126,
+            'span_deg': 72,
+            'mid_deg': 162,
             'accent': QColor('#4f46e5'),
         },
     ]
@@ -113,14 +122,11 @@ class RadialMenuWidget(QWidget):
         if angle < 0:
             angle += 360.0
 
-        if 45.0 <= angle < 135.0:
-            return 'select_box'
-        elif 135.0 <= angle < 225.0:
-            return 'undo'
-        elif 225.0 <= angle < 315.0:
-            return 'rect_mask'
-        else:
-            return 'one_cut'
+        for sector in self.SECTORS:
+            rel = (angle - sector['start_deg']) % 360.0
+            if rel < sector['span_deg']:
+                return sector['id']
+        return None
 
     def _get_tooltip_for(self, target_id):
         if target_id == 'center':
@@ -295,6 +301,25 @@ class RadialMenuWidget(QWidget):
             painter.setPen(QPen(color, 1.5))
             painter.setBrush(QBrush(color))
             painter.drawRoundedRect(QRectF(cx - 10, cy - 10, 20, 20), 2.5, 2.5)
+
+        elif sid == 'polygon_mask':
+            # 多邊形輪廓＋頂點圓點
+            pts = [
+                QPointF(cx - 2.0, cy - 10.5),
+                QPointF(cx + 10.0, cy - 3.5),
+                QPointF(cx + 6.5, cy + 9.5),
+                QPointF(cx - 8.5, cy + 7.5),
+                QPointF(cx - 10.5, cy - 4.0),
+            ]
+            pen = QPen(color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolygon(QPolygonF(pts))
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(color))
+            for pt in pts:
+                painter.drawEllipse(pt, 2.4, 2.4)
 
         elif sid == 'one_cut':
             # 剪刀／一刀切（雙環 + 交叉刀刃 + 虛線切痕）

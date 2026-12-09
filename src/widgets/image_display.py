@@ -1,6 +1,6 @@
 import math
 from PyQt6.QtWidgets import QLabel, QScrollArea, QPushButton
-from PyQt6.QtGui import QBrush, QImage, QPixmap, QPen, QColor, QPainter, QCursor
+from PyQt6.QtGui import QBrush, QImage, QPixmap, QPen, QColor, QPainter, QCursor, QPolygonF
 from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QPoint, pyqtSignal
 
 from src.constants import (
@@ -29,12 +29,14 @@ HANDLE_CURSORS = {
 class ImageDisplayLabel(QLabel):
     PAN_DRAG_THRESHOLD = 6.0   # 左鍵位移 >= 6px 視為拖曳平移，< 6px 視為原地點擊
     EDGE_HIT_TOLERANCE = 8.0   # 邊線／角落抓取感應寬度（螢幕像素）
+    VERTEX_HIT_TOLERANCE = 9.0 # 多邊形頂點抓取與起點吸附感應半徑（螢幕像素）
 
     # 單向事件訊號（解除對 MainWindow 的反向參考）
     hovering_yellow_edge_changed = pyqtSignal(bool)
     pixmap_changed = pyqtSignal()
     overlay_layout_changed = pyqtSignal()
     tool_left_clicked = pyqtSignal(QPoint)
+    polygon_close_requested = pyqtSignal()
     back_or_cancel_requested = pyqtSignal()
     radial_menu_requested = pyqtSignal(QPoint)
     remove_selection_requested = pyqtSignal()
@@ -64,6 +66,9 @@ class ImageDisplayLabel(QLabel):
         self._left_dragging_pan = False
         self._resizing_handle = None
         self._resizing_target = None  # 'crop' or 'rect_mask'
+        self._dragging_polygon_vertex_idx = None
+        self._hovered_polygon_vertex_idx = None
+        self._hovering_polygon_start = False
         self._is_hovering_yellow_edge = False
 
         self.setContentsMargins(8, 8, 8, 8)
@@ -82,6 +87,7 @@ class ImageDisplayLabel(QLabel):
         # 切換影像時，清除所有選取與互動狀態
         self.state.clear_crop_selection()
         self.state.clear_rect_mask_draft()
+        self.state.clear_polygon_draft()
         self._hover_img_pos = None
         self._reset_pointer_state()
 
@@ -109,6 +115,9 @@ class ImageDisplayLabel(QLabel):
         self._left_dragging_pan = False
         self._resizing_handle = None
         self._resizing_target = None
+        self._dragging_polygon_vertex_idx = None
+        self._hovered_polygon_vertex_idx = None
+        self._hovering_polygon_start = False
         self._is_hovering_yellow_edge = False
 
     def reset_zoom(self):
@@ -157,6 +166,80 @@ class ImageDisplayLabel(QLabel):
             8.0 + right * scale,
             8.0 + bottom * scale,
         )
+
+    def _image_to_widget_point(self, pt: QPoint) -> QPointF:
+        scale = self.get_current_scale()
+        return QPointF(8.0 + pt.x() * scale, 8.0 + pt.y() * scale)
+
+    def _hit_test_polygon_vertex(self, pos: QPointF) -> int | None:
+        """檢測滑鼠是否落在多邊形任一頂點上，回傳最近頂點索引或 None。"""
+        if not self.state.polygon_points or not self.original_pixmap or self.original_pixmap.isNull():
+            return None
+        best_idx = None
+        best_dist = self.VERTEX_HIT_TOLERANCE
+        for idx, pt in enumerate(self.state.polygon_points):
+            wp = self._image_to_widget_point(pt)
+            dist = math.hypot(pos.x() - wp.x(), pos.y() - wp.y())
+            if dist <= best_dist:
+                best_dist = dist
+                best_idx = idx
+        return best_idx
+
+    def _is_near_polygon_start(self, pos: QPointF) -> bool:
+        """Phase 0 描點數 >= 3 時，判斷滑鼠是否靠近起點（用於吸附閉合）。"""
+        if len(self.state.polygon_points) < 3 or not self.original_pixmap or self.original_pixmap.isNull():
+            return False
+        wp0 = self._image_to_widget_point(self.state.polygon_points[0])
+        return math.hypot(pos.x() - wp0.x(), pos.y() - wp0.y()) <= self.VERTEX_HIT_TOLERANCE + 1.0
+
+    @staticmethod
+    def _point_to_segment_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+        dx = x2 - x1
+        dy = y2 - y1
+        seg_len_sq = dx * dx + dy * dy
+        if seg_len_sq == 0.0:
+            return math.hypot(px - x1, py - y1)
+        t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / seg_len_sq))
+        proj_x = x1 + t * dx
+        proj_y = y1 + t * dy
+        return math.hypot(px - proj_x, py - proj_y)
+
+    def _hit_test_polygon_edge(self, pos: QPointF) -> bool:
+        """檢測滑鼠是否落在閉合多邊形的任一邊線上（感應寬度 ±EDGE_HIT_TOLERANCE）。"""
+        pts = self.state.polygon_points
+        n = len(pts)
+        if n < 3 or not self.original_pixmap or self.original_pixmap.isNull():
+            return False
+        w_pts = [self._image_to_widget_point(p) for p in pts]
+        px, py = pos.x(), pos.y()
+        for i in range(n):
+            p1 = w_pts[i]
+            p2 = w_pts[(i + 1) % n]
+            if self._point_to_segment_dist(px, py, p1.x(), p1.y(), p2.x(), p2.y()) <= self.EDGE_HIT_TOLERANCE:
+                return True
+        return False
+
+    def _is_point_in_polygon(self, pos: QPointF) -> bool:
+        """檢測滑鼠位置是否位於閉合多邊形內部。"""
+        if len(self.state.polygon_points) < 3:
+            return False
+        poly = QPolygonF([self._image_to_widget_point(p) for p in self.state.polygon_points])
+        return poly.containsPoint(pos, Qt.FillRule.OddEvenFill)
+
+    def _update_polygon_invert_from_pos(self, pos: QPointF) -> bool:
+        """
+        Phase 1 依游標位置自動切換切框內／切框外；若游標位於頂點或邊線上則保持當前狀態不切換。
+        回傳狀態是否有變更。
+        """
+        if not self.state.is_polygon_adjusting:
+            return False
+        if self._hit_test_polygon_vertex(pos) is not None or self._hit_test_polygon_edge(pos):
+            return False
+        new_invert = not self._is_point_in_polygon(pos)
+        if new_invert != self.state.polygon_invert:
+            self.state.polygon_invert = new_invert
+            return True
+        return False
 
     def _hit_test_box(self, pos: QPointF, p1: QPoint, p2: QPoint):
         """檢測滑鼠是否落在矩形的 4 個角落或 4 條邊線上（感應寬度 ±EDGE_HIT_TOLERANCE）。"""
@@ -298,7 +381,15 @@ class ImageDisplayLabel(QLabel):
         """取得離屏合成（縮放原圖 + 所有已套用遮罩）的快取 QImage，確保透明遮罩可正確透出下方棋盤格。"""
         base_pm = self._scaled_pixmap
         mask_sig = tuple(
-            (m.get('rect'), m.get('line'), m.get('side'), m.get('transparent'), m.get('color'))
+            (
+                m.get('rect'),
+                m.get('line'),
+                m.get('side'),
+                m.get('polygon'),
+                m.get('invert'),
+                m.get('transparent'),
+                m.get('color'),
+            )
             for m in self.state.applied_masks
         )
         cache_key = (id(base_pm), base_pm.width(), base_pm.height(), mask_sig)
@@ -368,6 +459,12 @@ class ImageDisplayLabel(QLabel):
                 w, h = abs(br.x() - tl.x()), abs(br.y() - tl.y())
                 preview_mask = {'rect': (left, top, w, h)}
                 preview_alpha = 110
+        elif self.state.is_polygon_adjusting:
+            preview_mask = {
+                'polygon': tuple((p.x(), p.y()) for p in self.state.polygon_points),
+                'invert': self.state.polygon_invert,
+            }
+            preview_alpha = 178
 
         if preview_mask is not None and self.state.mask_transparent:
             display_img = base_img.copy()
@@ -474,6 +571,73 @@ class ImageDisplayLabel(QLabel):
                 tx = int(round(8 + self.state.rect_mask_topleft.x() * scale))
                 ty = int(round(8 + self.state.rect_mask_topleft.y() * scale))
                 draw_marker(tx, ty)
+
+        # 3.5 多邊形裁切模式輪廓、橡皮筋輔助線與頂點標記
+        if self.state.mode == ToolMode.POLYGON_MASK and self.state.polygon_points:
+            w_pts = [QPointF(8.0 + p.x() * scale, 8.0 + p.y() * scale) for p in self.state.polygon_points]
+            painter.save()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            if self.state.phase == 0:
+                # 已標記折線
+                if len(w_pts) >= 2:
+                    poly_line = QPolygonF(w_pts)
+                    painter.setPen(QPen(QColor("#0f172a"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                    painter.drawPolyline(poly_line)
+                    painter.setPen(QPen(QColor("#f59e0b"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                    painter.drawPolyline(poly_line)
+
+                # 最後一點至游標的虛線輔助線（靠近起點且 >= 3 點時吸附至起點）
+                can_snap_start = self._hovering_polygon_start and len(w_pts) >= 3
+                if self._hover_img_pos is not None:
+                    target_pt = (
+                        w_pts[0]
+                        if can_snap_start
+                        else QPointF(8.0 + self._hover_img_pos.x() * scale, 8.0 + self._hover_img_pos.y() * scale)
+                    )
+                    painter.setPen(QPen(QColor("#0f172a"), 3.5, Qt.PenStyle.DashLine))
+                    painter.drawLine(w_pts[-1], target_pt)
+                    painter.setPen(QPen(QColor("#f59e0b"), 1.8, Qt.PenStyle.DashLine))
+                    painter.drawLine(w_pts[-1], target_pt)
+
+                # 繪製頂點圓點
+                for idx, wp in enumerate(w_pts):
+                    if idx == 0 and can_snap_start:
+                        painter.setPen(QPen(QColor("#0f172a"), 2.2))
+                        painter.setBrush(QBrush(QColor("#10b981")))
+                        painter.drawEllipse(wp, 7.0, 7.0)
+                    elif idx == 0:
+                        painter.setPen(QPen(QColor("#0f172a"), 2.0))
+                        painter.setBrush(QBrush(QColor("#fbbf24")))
+                        painter.drawEllipse(wp, 5.2, 5.2)
+                    else:
+                        painter.setPen(QPen(QColor("#0f172a"), 2.0))
+                        painter.setBrush(QBrush(QColor("#f8fafc")))
+                        painter.drawEllipse(wp, 4.2, 4.2)
+            else:
+                # Phase 1：閉合多邊形邊框與可拖曳頂點
+                poly_closed = QPolygonF(w_pts)
+                painter.setPen(QPen(QColor("#0f172a"), 4, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                painter.drawPolygon(poly_closed)
+                painter.setPen(QPen(QColor("#f59e0b"), 2, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                painter.drawPolygon(poly_closed)
+
+                active_idx = (
+                    self._dragging_polygon_vertex_idx
+                    if self._dragging_polygon_vertex_idx is not None
+                    else self._hovered_polygon_vertex_idx
+                )
+                for idx, wp in enumerate(w_pts):
+                    if idx == active_idx:
+                        painter.setPen(QPen(QColor("#0f172a"), 2.2))
+                        painter.setBrush(QBrush(QColor("#f59e0b")))
+                        painter.drawEllipse(wp, 6.5, 6.5)
+                    else:
+                        painter.setPen(QPen(QColor("#0f172a"), 2.0))
+                        painter.setBrush(QBrush(QColor("#f8fafc")))
+                        painter.drawEllipse(wp, 4.8, 4.8)
+
+            painter.restore()
 
         # 4. 一般選取框（黃框，永遠繪製在最上層）
         if self.state.has_crop_selection:
@@ -593,6 +757,17 @@ class ImageDisplayLabel(QLabel):
             return
 
         if event.button() == Qt.MouseButton.LeftButton:
+            # 0. 多邊形 Phase 1：優先檢查是否命中可拖曳微調的頂點
+            if self.state.is_polygon_adjusting:
+                v_idx = self._hit_test_polygon_vertex(event.position())
+                if v_idx is not None:
+                    self._dragging_polygon_vertex_idx = v_idx
+                    self._hovered_polygon_vertex_idx = v_idx
+                    self.setCursor(Qt.CursorShape.SizeAllCursor)
+                    self.update()
+                    event.accept()
+                    return
+
             # 1. 優先檢查是否命中可拖曳微調的邊線或角落
             target, handle = self._get_adjustable_hit(event.position())
             if target and handle:
@@ -618,6 +793,15 @@ class ImageDisplayLabel(QLabel):
     def mouseMoveEvent(self, event):
         if not self.original_pixmap or self.original_pixmap.isNull():
             super().mouseMoveEvent(event)
+            return
+
+        # 0. 正在拖曳微調多邊形頂點
+        if self._dragging_polygon_vertex_idx is not None:
+            if 0 <= self._dragging_polygon_vertex_idx < len(self.state.polygon_points):
+                pt = self._widget_to_image_point(event.position())
+                self.state.polygon_points[self._dragging_polygon_vertex_idx] = pt
+                self.update()
+            event.accept()
             return
 
         # 1. 正在拖曳微調邊線／角落
@@ -691,6 +875,30 @@ class ImageDisplayLabel(QLabel):
             self.update()
         elif self.state.mode == ToolMode.RECT_MASK and self.state.phase == 1:
             self.update()
+        elif self.state.mode == ToolMode.POLYGON_MASK:
+            if self.state.phase == 0:
+                self._hovering_polygon_start = self._is_near_polygon_start(event.position())
+                self._hovered_polygon_vertex_idx = None
+                if self._hovering_polygon_start:
+                    self.setCursor(Qt.CursorShape.PointingHandCursor)
+                else:
+                    self.restore_default_cursor()
+                self.update()
+                event.accept()
+                return
+            elif self.state.is_polygon_adjusting:
+                self._hovering_polygon_start = False
+                new_hover_idx = self._hit_test_polygon_vertex(event.position())
+                invert_changed = self._update_polygon_invert_from_pos(event.position())
+                if new_hover_idx is not None:
+                    self.setCursor(Qt.CursorShape.SizeAllCursor)
+                else:
+                    self.restore_default_cursor()
+                if new_hover_idx != self._hovered_polygon_vertex_idx or invert_changed:
+                    self._hovered_polygon_vertex_idx = new_hover_idx
+                    self.update()
+                event.accept()
+                return
 
         # 邊線／角落懸停偵測與游標／工具列提示更新
         target, handle = self._get_adjustable_hit(event.position())
@@ -709,6 +917,17 @@ class ImageDisplayLabel(QLabel):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._dragging_polygon_vertex_idx is not None:
+                self._dragging_polygon_vertex_idx = None
+                self._hovered_polygon_vertex_idx = self._hit_test_polygon_vertex(event.position())
+                if self._hovered_polygon_vertex_idx is not None:
+                    self.setCursor(Qt.CursorShape.SizeAllCursor)
+                else:
+                    self.restore_default_cursor()
+                self.update()
+                event.accept()
+                return
+
             if self._resizing_handle:
                 self._resizing_handle = None
                 self._resizing_target = None
@@ -733,8 +952,18 @@ class ImageDisplayLabel(QLabel):
                 if not was_pan and self.original_pixmap and not self.original_pixmap.isNull():
                     # 位移 < 6px：視為原地點擊，執行當前作業模式的點擊動作
                     if not self.state.is_normal:
-                        click_pt = self._widget_to_image_point(press_local)
-                        self.tool_left_clicked.emit(click_pt)
+                        if (
+                            self.state.mode == ToolMode.POLYGON_MASK
+                            and self.state.phase == 0
+                            and self._is_near_polygon_start(press_local)
+                        ):
+                            self._hovering_polygon_start = False
+                            self.polygon_close_requested.emit()
+                        else:
+                            if self.state.is_polygon_adjusting:
+                                self._update_polygon_invert_from_pos(press_local)
+                            click_pt = self._widget_to_image_point(press_local)
+                            self.tool_left_clicked.emit(click_pt)
 
                 self.restore_default_cursor()
                 event.accept()

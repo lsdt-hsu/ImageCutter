@@ -160,6 +160,7 @@ class MainWindow(QMainWindow):
         self.image_display.hovering_yellow_edge_changed.connect(self.set_hovering_yellow_edge)
         self.image_display.pixmap_changed.connect(self.update_crop_export_button_visibility)
         self.image_display.tool_left_clicked.connect(self.handle_tool_left_click)
+        self.image_display.polygon_close_requested.connect(self.close_polygon_draft)
         self.image_display.back_or_cancel_requested.connect(self.handle_back_or_cancel)
         self.image_display.radial_menu_requested.connect(self.show_radial_menu)
         self.image_display.remove_selection_requested.connect(self.confirm_remove_selection)
@@ -331,6 +332,7 @@ class MainWindow(QMainWindow):
             limit_msg = f"已達遮罩上限 ({MAX_MASKS})"
             disabled_ids['one_cut'] = limit_msg
             disabled_ids['rect_mask'] = limit_msg
+            disabled_ids['polygon_mask'] = limit_msg
 
         viewport = self.image_scroll_area.viewport()
         vp_top_left = viewport.mapToGlobal(QPoint(0, 0))
@@ -345,6 +347,8 @@ class MainWindow(QMainWindow):
             self.enter_one_cut_mode()
         elif action_id == ToolMode.RECT_MASK.value:
             self.enter_rect_mask_mode()
+        elif action_id == ToolMode.POLYGON_MASK.value:
+            self.enter_polygon_mask_mode()
         elif action_id == 'undo':
             self.undo_last_mask()
 
@@ -379,6 +383,30 @@ class MainWindow(QMainWindow):
             return
         self.state.enter_one_cut()
         self._sync_ui_for_mode_change(enabled=False)
+
+    def enter_polygon_mask_mode(self):
+        if not self._check_mask_limit():
+            return
+        self.state.enter_polygon_mask()
+        self._sync_ui_for_mode_change(enabled=False)
+
+    def close_polygon_draft(self):
+        if self.state.mode != ToolMode.POLYGON_MASK or self.state.phase != 0:
+            return
+        if not self.state.has_valid_polygon_draft:
+            return
+        # 剛封閉時預設切框內
+        self.state.polygon_invert = False
+        self.state.phase = 1
+        self.update_operation_hint()
+        self.image_display.restore_default_cursor()
+        self.image_display.update()
+
+    def apply_polygon_mask(self):
+        if not self.state.is_polygon_adjusting:
+            return
+        if self.state.apply_polygon_mask():
+            self.exit_to_normal_mode()
 
     def exit_to_normal_mode(self):
         self.state.exit_to_normal()
@@ -432,6 +460,14 @@ class MainWindow(QMainWindow):
             elif self.state.phase == 2:
                 self.show_crop_confirmation_dialog()
 
+        elif self.state.mode == ToolMode.POLYGON_MASK:
+            if self.state.phase == 0:
+                if not self.state.polygon_points or self.state.polygon_points[-1] != click_pt:
+                    self.state.polygon_points.append(click_pt)
+                    self.image_display.update()
+            elif self.state.phase == 1:
+                self.apply_polygon_mask()
+
     def handle_back_or_cancel(self):
         """所有作業模式統一的右鍵／Esc「上一步／退出」行為。"""
         if self.state.mode == ToolMode.SELECT_BOX:
@@ -460,6 +496,19 @@ class MainWindow(QMainWindow):
             else:
                 self.exit_to_normal_mode()
 
+        elif self.state.mode == ToolMode.POLYGON_MASK:
+            if self.state.phase == 1:
+                self.state.phase = 0
+                self.state.polygon_invert = False
+                self.update_operation_hint()
+                self.image_display.restore_default_cursor()
+                self.image_display.update()
+            elif self.state.polygon_points:
+                self.state.polygon_points.pop()
+                self.image_display.update()
+            else:
+                self.exit_to_normal_mode()
+
         elif self.state.mode == ToolMode.ONE_CUT:
             if self.state.phase == 2:
                 self.state.one_cut_p2 = None
@@ -470,6 +519,19 @@ class MainWindow(QMainWindow):
                 self.state.one_cut_p1 = None
                 self.state.phase = 0
                 self.update_operation_hint()
+                self.image_display.update()
+            else:
+                self.exit_to_normal_mode()
+
+        elif self.state.mode == ToolMode.POLYGON_MASK:
+            if self.state.phase == 1:
+                self.state.phase = 0
+                self.state.polygon_invert = False
+                self.update_operation_hint()
+                self.image_display.restore_default_cursor()
+                self.image_display.update()
+            elif self.state.polygon_points:
+                self.state.polygon_points.pop()
                 self.image_display.update()
             else:
                 self.exit_to_normal_mode()
@@ -732,6 +794,15 @@ class MainWindow(QMainWindow):
                 self.apply_rect_mask()
                 event.accept()
                 return
+            if self.state.mode == ToolMode.POLYGON_MASK:
+                if self.state.phase == 0 and self.state.has_valid_polygon_draft:
+                    self.close_polygon_draft()
+                    event.accept()
+                    return
+                if self.state.is_polygon_adjusting:
+                    self.apply_polygon_mask()
+                    event.accept()
+                    return
             super().keyPressEvent(event)
         else:
             if not self.state.is_normal:

@@ -1,5 +1,5 @@
 import math
-from PyQt6.QtGui import QColor, QPainter, QPolygonF
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPolygonF
 from PyQt6.QtCore import Qt, QRectF, QPointF
 
 from src.constants import DEFAULT_MASK_COLOR
@@ -39,9 +39,37 @@ def draw_mask_polygon(
     color: QColor | str | None = None,
     transparent: bool | None = None,
 ):
-    """在指定的 QPainter 上繪製方塊遮罩或半平面（一刀切）遮罩（支援實色與全透明）。"""
+    """在指定的 QPainter 上繪製方塊遮罩、多邊形遮罩或半平面（一刀切）遮罩（支援實色與全透明）。"""
     is_transparent = bool(mask.get('transparent', False)) if transparent is None else bool(transparent)
     mask_color = mask.get('color', DEFAULT_MASK_COLOR) if color is None else color
+
+    if 'polygon' in mask:
+        raw_pts = mask['polygon']
+        if not raw_pts or len(raw_pts) < 3:
+            return
+        poly = QPolygonF([
+            QPointF(margin_offset + x * scale, margin_offset + y * scale)
+            for x, y in raw_pts
+        ])
+        invert = bool(mask.get('invert', False))
+        painter.save()
+        _configure_mask_painter(
+            painter,
+            alpha=alpha,
+            color=mask_color,
+            transparent=is_transparent,
+        )
+        if invert:
+            path = QPainterPath()
+            path.setFillRule(Qt.FillRule.OddEvenFill)
+            path.addRect(QRectF(-1000000.0, -1000000.0, 2000000.0, 2000000.0))
+            path.addPolygon(poly)
+            path.closeSubpath()
+            painter.drawPath(path)
+        else:
+            painter.drawPolygon(poly, Qt.FillRule.OddEvenFill)
+        painter.restore()
+        return
 
     if 'rect' in mask:
         left, top, w, h = mask['rect']
