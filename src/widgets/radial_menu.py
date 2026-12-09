@@ -13,6 +13,7 @@ class RadialMenuWidget(QWidget):
     點擊式動態環形選單（僅顯示 Icon，游標停留時顯示浮動文字提示）：
     - 正上固定為「框選範圍 (`select_box`)」
     - 依註冊順序順時針排列各裁切器
+    - 左下（緊鄰復原下方）為「重做 (`redo`)」
     - 左上固定為「復原 (`undo`)」
     - 中心圓：取消關閉
     """
@@ -61,6 +62,14 @@ class RadialMenuWidget(QWidget):
                     'cutter': cutter,
                 }
             )
+        entries.append(
+            {
+                'id': 'redo',
+                'label': '重做 (Redo)',
+                'accent': QColor('#4f46e5'),
+                'cutter': None,
+            }
+        )
         entries.append(
             {
                 'id': 'undo',
@@ -310,6 +319,29 @@ class RadialMenuWidget(QWidget):
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(cx - 11, cy - 9, 22, 18))
+
+        elif sid == 'redo':
+            # 常見的 Redo 圖示（順時針彎曲前進箭頭，與 Undo 水平鏡像）
+            pen = QPen(color, 2.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            path = QPainterPath()
+            path.moveTo(cx + 9.5, cy - 4.5)
+            path.lineTo(cx - 2.5, cy - 4.5)
+            arc_rect = QRectF(cx - 9.0, cy - 4.5, 13.0, 13.0)
+            path.arcTo(arc_rect, 90, 180)
+            path.lineTo(cx + 6.0, cy + 8.5)
+            painter.drawPath(path)
+
+            arrow = QPolygonF([
+                QPointF(cx + 11.5, cy - 4.5),
+                QPointF(cx + 5.5, cy - 9.2),
+                QPointF(cx + 5.5, cy + 0.2),
+            ])
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(color))
+            painter.drawPolygon(arrow)
 
         elif sid == 'undo':
             # 常見的 Undo 圖示（逆時針彎曲返回箭頭）

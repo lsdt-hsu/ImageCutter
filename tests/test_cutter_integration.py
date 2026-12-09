@@ -1,10 +1,11 @@
+import math
 import os
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPixmap
+from PyQt6.QtGui import QColor, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPixmap
 
 from src.constants import (
     DEFAULT_WIN_HEIGHT,
@@ -110,26 +111,38 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertGreater(c.blue(), c.red() + 20)
 
     def test_radial_menu_dynamic_sectors_and_hit_test(self):
-        # 預設 3 種裁切器 -> 5 格各 72°
+        # 預設 3 種裁切器 + 框選 + Redo + Undo -> 6 格各 60°
         menu = RadialMenuWidget()
-        self.assertEqual(len(menu.sectors), 5)
+        self.assertEqual(len(menu.sectors), 6)
         self.assertEqual(
             [s['id'] for s in menu.sectors],
-            ['select_box', 'one_cut', 'polygon_cutter', 'rect_cutter', 'undo'],
+            ['select_box', 'one_cut', 'polygon_cutter', 'rect_cutter', 'redo', 'undo'],
         )
+        self.assertAlmostEqual(menu.sectors[0]['span_deg'], 60.0)
         cx = menu.width() / 2.0
         cy = menu.height() / 2.0
-        self.assertEqual(menu._hit_test(QPointF(cx, cy - 55)), 'select_box')
+        r = 55.0
+        self.assertEqual(menu._hit_test(QPointF(cx, cy - r)), 'select_box')
+        self.assertEqual(
+            menu._hit_test(QPointF(cx + r * math.cos(math.radians(150.0)), cy - r * math.sin(math.radians(150.0)))),
+            'undo',
+        )
+        self.assertEqual(
+            menu._hit_test(QPointF(cx + r * math.cos(math.radians(210.0)), cy - r * math.sin(math.radians(210.0)))),
+            'redo',
+        )
         self.assertEqual(menu._hit_test(QPointF(cx, cy)), 'center')
         self.assertIsNone(menu._hit_test(QPointF(cx, cy - 100)))
 
-        # 動態加入第 4 種假裁切器 -> 6 格各 60°
+        # 動態加入第 4 種假裁切器 -> 7 格各 360/7°
         registry = create_default_cutter_registry()
         registry.register(DummyCircleCutter())
         menu.set_cutters(registry.all_cutters())
-        self.assertEqual(len(menu.sectors), 6)
-        self.assertAlmostEqual(menu.sectors[0]['span_deg'], 60.0)
-        self.assertIn('dummy_circle', [s['id'] for s in menu.sectors])
+        self.assertEqual(len(menu.sectors), 7)
+        self.assertAlmostEqual(menu.sectors[0]['span_deg'], 360.0 / 7.0)
+        sector_ids = [s['id'] for s in menu.sectors]
+        self.assertIn('dummy_circle', sector_ids)
+        self.assertIn('redo', sector_ids)
 
         pm = QPixmap(menu.size())
         pm.fill(Qt.GlobalColor.transparent)
@@ -504,6 +517,164 @@ class TestCutterIntegration(unittest.TestCase):
                     self.assertEqual(win.selected_file_path, img2_path)
                     self.assertEqual(win.state.baked_mask_count, 0)
                     self.assertEqual(win.state.temp_image.pixelColor(5, 5).name(), "#00ff00")
+                finally:
+                    win.close()
+
+    def test_editor_state_undo_redo_lifecycle_style_and_branching(self):
+        state = EditorState()
+        self.assertFalse(state.can_redo)
+        self.assertFalse(state.redo_last_mask())
+
+        # 新增 2 筆不同樣式遮罩後，切換成第 3 種樣式
+        state.set_mask_style("#112233", False)
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(0, 0, 10, 10))))
+        state.set_mask_style("#445566", True)
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(10, 10, 10, 10))))
+        state.set_mask_style("#998877", False)
+
+        # 連續 Undo 2 次
+        self.assertTrue(state.undo_last_mask())
+        self.assertTrue(state.undo_last_mask())
+        self.assertFalse(state.undo_last_mask())
+        self.assertTrue(state.can_redo)
+        self.assertEqual(len(state.redo_stack), 2)
+
+        # 僅 Normal 模式允許 redo_last_mask
+        state.enter_cutter(create_default_cutter_registry().get("rect_cutter"))
+        self.assertFalse(state.redo_last_mask())
+        self.assertEqual(len(state.redo_stack), 2)
+        state.exit_to_normal()
+
+        # Redo 1 次應還原第 1 筆原本樣式快照（未被 #998877 覆蓋）
+        self.assertTrue(state.redo_last_mask())
+        self.assertEqual(len(state.applied_masks), 1)
+        self.assertEqual(len(state.redo_stack), 1)
+        self.assertEqual(state.applied_masks[0].color, "#112233")
+        self.assertFalse(state.applied_masks[0].transparent)
+
+        # 尚有可 Redo 紀錄時新增新遮罩，應清空 redo_stack（分支編輯語意）
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(20, 20, 10, 10))))
+        self.assertFalse(state.can_redo)
+        self.assertEqual(len(state.redo_stack), 0)
+        self.assertEqual(state.applied_masks[1].color, "#998877")
+
+        # Undo 後呼叫 clear_all_masks 與 set_temp_image 皆應清空 redo_stack
+        self.assertTrue(state.undo_last_mask())
+        self.assertTrue(state.can_redo)
+        state.clear_all_masks()
+        self.assertFalse(state.can_redo)
+
+        self.assertTrue(state.add_mask(RectMaskItem(rect=(0, 0, 5, 5))))
+        self.assertTrue(state.undo_last_mask())
+        self.assertTrue(state.can_redo)
+        state.set_temp_image(create_solid_image(40, 40, "#ff0000"))
+        self.assertFalse(state.can_redo)
+
+    def test_main_window_redo_flow_radial_menu_shortcuts_and_export(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_dir = os.path.join(tmpdir, "src")
+            export_dir = os.path.join(tmpdir, "out")
+            os.makedirs(src_dir, exist_ok=True)
+            os.makedirs(export_dir, exist_ok=True)
+
+            img1_path = os.path.join(src_dir, "01.png")
+            img2_path = os.path.join(src_dir, "02.png")
+            self.assertTrue(create_solid_image(100, 100, "#ff0000").save(img1_path, "PNG"))
+            self.assertTrue(create_solid_image(100, 100, "#00ff00").save(img2_path, "PNG"))
+
+            dummy_settings = {
+                "width": DEFAULT_WIN_WIDTH,
+                "height": DEFAULT_WIN_HEIGHT,
+                "x": DEFAULT_WIN_X,
+                "y": DEFAULT_WIN_Y,
+                "is_maximized": False,
+                "splitter_sizes": [220, 660, 220],
+                "show_source_sidebar": True,
+                "show_export_sidebar": True,
+                "source_folder": "",
+                "export_folder": "",
+                "export_format": EXPORT_FORMAT_PNG,
+                "mask_transparent": True,
+                "mask_color": "#ffffff",
+            }
+            with patch("src.main_window.SettingsManager.load_settings", return_value=dummy_settings), \
+                 patch("src.main_window.SettingsManager.save_settings"):
+                win = MainWindow()
+                try:
+                    win.image_scroll_area.viewport().resize(116, 116)
+                    win.load_folder(src_dir, show_empty_warning=False)
+                    win.on_export_folder_changed(export_dir)
+
+                    # 驗證初始快捷鍵綁定與環形選單 Redo 停用狀態
+                    self.assertEqual(win.shortcut_redo.key(), QKeySequence("Ctrl+Y"))
+                    self.assertEqual(win.shortcut_redo_alt.key(), QKeySequence("Ctrl+Shift+Z"))
+                    with patch.object(win.radial_menu, "show_at") as mock_show_at:
+                        win.show_radial_menu(QPoint(100, 100))
+                        disabled_ids = mock_show_at.call_args.kwargs["disabled_ids"]
+                        self.assertEqual(disabled_ids["redo"], "無可重做的遮罩")
+
+                    # 連續套用 12 層遮罩（2 層合併至 temp_image，10 層位於 applied_masks）
+                    win.state.set_mask_style("#0000ff", False)
+                    self.assertTrue(win.commit_mask(RectMaskItem(rect=(0, 0, 10, 10))))
+                    win.state.set_mask_style("#ffffff", True)
+                    self.assertTrue(win.commit_mask(RectMaskItem(rect=(15, 0, 10, 10))))
+                    win.state.set_mask_style("#00ffff", False)
+                    for i in range(10):
+                        y = 20 + i * 7
+                        self.assertTrue(win.commit_mask(RectMaskItem(rect=(0, y, 20, 5))))
+
+                    # 連續 Undo 10 次至暫存圖片
+                    for _ in range(MAX_MASKS):
+                        win.undo_last_mask()
+                    self.assertFalse(win.state.can_undo)
+                    self.assertTrue(win.state.can_redo)
+                    with patch.object(win.radial_menu, "show_at") as mock_show_at:
+                        win.show_radial_menu(QPoint(100, 100))
+                        disabled_ids = mock_show_at.call_args.kwargs["disabled_ids"]
+                        self.assertNotIn("redo", disabled_ids)
+
+                    # 透過環形選單動作與主視窗方法逐步 Redo 全部 10 層
+                    win.on_radial_action("redo")
+                    comp_step1 = win.image_display._get_composited_image(1.0)
+                    self.assertEqual(comp_step1.pixelColor(10, 22).name(), "#00ffff")
+                    self.assertEqual(comp_step1.pixelColor(10, 85).name(), "#ff0000")
+
+                    for _ in range(MAX_MASKS - 1):
+                        win.redo_last_mask()
+                    self.assertFalse(win.state.can_redo)
+                    self.assertEqual(len(win.state.applied_masks), MAX_MASKS)
+                    comp_full = win.image_display._get_composited_image(1.0)
+                    self.assertEqual(comp_full.pixelColor(10, 85).name(), "#00ffff")
+
+                    with patch.object(win.radial_menu, "show_at") as mock_show_at:
+                        win.show_radial_menu(QPoint(100, 100))
+                        disabled_ids = mock_show_at.call_args.kwargs["disabled_ids"]
+                        self.assertEqual(disabled_ids["redo"], "無可重做的遮罩")
+
+                    # 重做後導出應包含重做恢復的遮罩
+                    win.state.crop_topleft = QPoint(0, 0)
+                    win.state.crop_bottomright = QPoint(99, 99)
+                    win.update_crop_export_button_visibility()
+                    win.on_crop_export_clicked()
+                    exported_files = os.listdir(export_dir)
+                    self.assertEqual(len(exported_files), 1)
+                    exported_img = QImage(os.path.join(export_dir, exported_files[0]))
+                    self.assertEqual(exported_img.pixelColor(10, 85).name(), "#00ffff")
+
+                    # Undo 後清除所有遮罩與切換圖片皆應清空 redo_stack
+                    win.undo_last_mask()
+                    self.assertTrue(win.state.can_redo)
+                    with patch("src.main_window.ClearAllCropsConfirmDialog") as mock_dlg:
+                        mock_dlg.return_value.result_code = "yes"
+                        win.confirm_clear_all_masks()
+                    self.assertFalse(win.state.can_redo)
+
+                    win.state.set_mask_style("#123456", False)
+                    self.assertTrue(win.commit_mask(RectMaskItem(rect=(30, 30, 10, 10))))
+                    win.undo_last_mask()
+                    self.assertTrue(win.state.can_redo)
+                    win.select_source_image(1)
+                    self.assertFalse(win.state.can_redo)
                 finally:
                     win.close()
 

@@ -395,6 +395,8 @@ class MainWindow(QMainWindow):
                 if self.state.has_baked_masks
                 else "無可復原的遮罩"
             )
+        if not self.state.can_redo:
+            disabled_ids['redo'] = "無可重做的遮罩"
         if not self.state.can_add_mask:
             limit_msg = f"已達遮罩上限 ({MAX_MASKS})"
             for cutter_id in self.cutter_registry.cutter_ids():
@@ -411,6 +413,8 @@ class MainWindow(QMainWindow):
             self.enter_select_box_mode()
         elif action_id == 'undo':
             self.undo_last_mask()
+        elif action_id == 'redo':
+            self.redo_last_mask()
         else:
             cutter = self.cutter_registry.get(action_id)
             if cutter is not None:
@@ -493,6 +497,14 @@ class MainWindow(QMainWindow):
     def undo_last_mask(self):
         if self.state.undo_last_mask():
             self.image_display.update()
+
+    def redo_last_mask(self):
+        prev_version = self.state.temp_image_version
+        if self.state.redo_last_mask():
+            if self.state.temp_image_version != prev_version:
+                self.image_display.refresh_base_from_temp_image()
+            else:
+                self.image_display.update()
 
     def _clear_crop_selection_and_sync(self):
         self.state.clear_crop_selection()
@@ -628,6 +640,12 @@ class MainWindow(QMainWindow):
 
         self.shortcut_undo = QShortcut(QKeySequence("Ctrl+Z"), self)
         self.shortcut_undo.activated.connect(self.undo_last_mask)
+
+        self.shortcut_redo = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self.shortcut_redo.activated.connect(self.redo_last_mask)
+
+        self.shortcut_redo_alt = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        self.shortcut_redo_alt.activated.connect(self.redo_last_mask)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

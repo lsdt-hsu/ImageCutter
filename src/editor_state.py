@@ -41,6 +41,9 @@ class EditorState:
     # 已套用的影像遮罩清單（每筆遮罩獨立記錄建立當下的 transparent 與 color）
     applied_masks: list[MaskItem] = field(default_factory=list)
 
+    # 已復原（可重做）的遮罩堆疊（LIFO，保留每筆遮罩原本的 transparent 與 color 快照）
+    redo_stack: list[MaskItem] = field(default_factory=list)
+
     # 記憶體中保留的暫存圖片（原始解析度 QImage，作為遮罩合併與 Undo 的基準圖）
     temp_image: Optional[QImage] = None
     baked_mask_count: int = 0
@@ -82,6 +85,10 @@ class EditorState:
     @property
     def can_undo(self) -> bool:
         return bool(self.applied_masks)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self.redo_stack)
 
     @property
     def can_add_mask(self) -> bool:
@@ -150,6 +157,7 @@ class EditorState:
             self.temp_image = QImage(image)
 
         self.baked_mask_count = 0
+        self.redo_stack.clear()
         self.temp_image_version += 1
 
     def _bake_mask_to_temp_image(self, mask: MaskItem) -> None:
@@ -183,13 +191,26 @@ class EditorState:
             self._bake_mask_to_temp_image(oldest)
 
         self.applied_masks.append(styled)
+        self.redo_stack.clear()
         return True
 
     def undo_last_mask(self) -> bool:
         if self.is_normal and self.applied_masks:
-            self.applied_masks.pop()
+            self.redo_stack.append(self.applied_masks.pop())
             return True
         return False
 
+    def redo_last_mask(self) -> bool:
+        if not (self.is_normal and self.redo_stack):
+            return False
+        if len(self.applied_masks) >= MAX_MASKS:
+            if not self.has_temp_image:
+                return False
+            oldest = self.applied_masks.pop(0)
+            self._bake_mask_to_temp_image(oldest)
+        self.applied_masks.append(self.redo_stack.pop())
+        return True
+
     def clear_all_masks(self):
         self.applied_masks.clear()
+        self.redo_stack.clear()

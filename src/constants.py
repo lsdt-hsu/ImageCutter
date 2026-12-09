@@ -48,7 +48,7 @@ THUMBNAIL_SIZE = 320
 THUMBNAIL_CACHE_MAX_ITEMS = 250
 THUMBNAIL_PREFETCH_MARGIN = 8
 
-# 遮罩（Undo）上限（超過時將最舊遮罩合併至記憶體暫存圖片）
+# 遮罩（Undo / Redo）上限（超過時將最舊遮罩合併至記憶體暫存圖片）
 MAX_MASKS = 10
 
 # 設定檔路徑
