@@ -1,5 +1,4 @@
 PyQt6>=6.4.0
-Pillow>=10.0.0
-# 近似色區域裁切加速相依（若未安裝將自動降級使用純 Python Fallback）
+# [optional] 近似色區域裁切加速相依（若未安裝將自動降級使用純 Python Fallback）
 numpy>=1.24.0
 opencv-python>=4.8.0

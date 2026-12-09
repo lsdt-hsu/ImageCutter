@@ -22,6 +22,7 @@ from src.constants import (
     UI_MODE_COMPACT,
     DEFAULT_UI_MODE,
     DEFAULT_SUPPRESS_LOW_RES_PROMPT,
+    DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT,
     LOW_RES_PROMPT_WIDTH_THRESHOLD,
     LOW_RES_PROMPT_HEIGHT_THRESHOLD,
 )
@@ -169,6 +170,11 @@ class MainWindow(QMainWindow):
         self.ui_mode = raw_ui_mode if raw_ui_mode in (UI_MODE_STANDARD, UI_MODE_COMPACT) else DEFAULT_UI_MODE
         self.suppress_low_res_prompt = bool(
             self.settings.get("suppress_low_res_prompt", DEFAULT_SUPPRESS_LOW_RES_PROMPT)
+        )
+        self.suppress_optional_dep_prompt = bool(
+            self.settings.get(
+                "suppress_optional_dep_prompt", DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT
+            )
         )
         self._has_checked_startup_resolution = False
         self._is_closed = False
@@ -1050,6 +1056,7 @@ class MainWindow(QMainWindow):
             "cutter_control_mode": self.cutter_control_mode,
             "ui_mode": self.ui_mode,
             "suppress_low_res_prompt": self.suppress_low_res_prompt,
+            "suppress_optional_dep_prompt": self.suppress_optional_dep_prompt,
         }
         self.settings = settings
         SettingsManager.save_settings(settings)

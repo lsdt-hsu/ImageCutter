@@ -21,6 +21,7 @@ from src.constants import (
     VALID_UI_MODES,
     DEFAULT_UI_MODE,
     DEFAULT_SUPPRESS_LOW_RES_PROMPT,
+    DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT,
 )
 
 
@@ -76,6 +77,12 @@ class SettingsManager:
         return DEFAULT_SUPPRESS_LOW_RES_PROMPT
 
     @staticmethod
+    def _normalize_suppress_optional_dep_prompt(val) -> bool:
+        if isinstance(val, bool):
+            return val
+        return DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT
+
+    @staticmethod
     def _normalize_splitter_sizes(sizes):
         default_sizes = [220, 660, 220]
         if not isinstance(sizes, list):
@@ -110,6 +117,7 @@ class SettingsManager:
             "cutter_control_mode": DEFAULT_CUTTER_CONTROL_MODE,
             "ui_mode": DEFAULT_UI_MODE,
             "suppress_low_res_prompt": DEFAULT_SUPPRESS_LOW_RES_PROMPT,
+            "suppress_optional_dep_prompt": DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT,
         }
         if os.path.exists(SETTINGS_FILE):
             try:
@@ -145,6 +153,11 @@ class SettingsManager:
         )
         defaults["suppress_low_res_prompt"] = SettingsManager._normalize_suppress_low_res_prompt(
             defaults.get("suppress_low_res_prompt")
+        )
+        defaults["suppress_optional_dep_prompt"] = (
+            SettingsManager._normalize_suppress_optional_dep_prompt(
+                defaults.get("suppress_optional_dep_prompt")
+            )
         )
         return defaults
 

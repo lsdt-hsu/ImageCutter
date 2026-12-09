@@ -1,9 +1,19 @@
 import sys
-from PyQt6.QtWidgets import QApplication
-from src.main_window import MainWindow
+from src.bootstrap import ensure_dependencies
 
-if __name__ == "__main__":
+
+def main() -> int:
+    if not ensure_dependencies():
+        return 1
+
+    from PyQt6.QtWidgets import QApplication
+    from src.main_window import MainWindow
+
     app = QApplication(sys.argv)
     window = MainWindow()
     window.show()
-    sys.exit(app.exec())
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
