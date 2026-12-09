@@ -116,6 +116,25 @@ class TestUIModes(unittest.TestCase):
                     win.state.active_cutter.on_left_click(win._canvas_context, QPointF(48, 48), QPoint(40, 40)),
                 ),
             ),
+            ("ellipse_0", lambda: win.on_radial_action("ellipse_cutter")),
+            (
+                "ellipse_2_cursor",
+                lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_CURSOR, persist=False),
+                    win.on_radial_action("ellipse_cutter"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 18), QPoint(10, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(48, 48), QPoint(40, 40)),
+                ),
+            ),
+            (
+                "ellipse_2_panel",
+                lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_PANEL, persist=False),
+                    win.on_radial_action("ellipse_cutter"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 18), QPoint(10, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(48, 48), QPoint(40, 40)),
+                ),
+            ),
             ("polygon_0", lambda: win.on_radial_action("polygon_cutter")),
             (
                 "polygon_1_cursor",

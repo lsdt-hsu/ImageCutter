@@ -22,6 +22,7 @@ from src.constants import (
 )
 from src.settings_manager import SettingsManager
 from src.cutters import (
+    EllipseMaskItem,
     OneCutMaskItem,
     PolygonMaskItem,
     RectMaskItem,
@@ -122,22 +123,36 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertGreater(c.blue(), c.red() + 20)
 
     def test_radial_menu_dynamic_sectors_and_hit_test(self):
-        # 預設 4 種裁切器 + 框選 + Redo + Undo -> 7 格各 360/7°
+        # 預設 5 種裁切器 + 框選 + Redo + Undo -> 8 格各 45°
         menu = RadialMenuWidget()
-        self.assertEqual(len(menu.sectors), 7)
+        self.assertEqual(len(menu.sectors), 8)
         self.assertEqual(
             [s['id'] for s in menu.sectors],
-            ['select_box', 'one_cut', 'polygon_cutter', 'rect_cutter', 'magic_wand', 'redo', 'undo'],
+            [
+                'select_box',
+                'one_cut',
+                'polygon_cutter',
+                'rect_cutter',
+                'ellipse_cutter',
+                'magic_wand',
+                'redo',
+                'undo',
+            ],
         )
-        span_7 = 360.0 / 7.0
-        self.assertAlmostEqual(menu.sectors[0]['span_deg'], span_7)
+        span_8 = 360.0 / 8.0
+        self.assertAlmostEqual(menu.sectors[0]['span_deg'], span_8)
         cx = menu.width() / 2.0
         cy = menu.height() / 2.0
         r = 55.0
         self.assertEqual(menu._hit_test(QPointF(cx, cy - r)), 'select_box')
-        magic_deg = (90.0 - 4 * span_7) % 360.0
-        redo_deg = (90.0 - 5 * span_7) % 360.0
-        undo_deg = (90.0 - 6 * span_7) % 360.0
+        ellipse_deg = (90.0 - 4 * span_8) % 360.0
+        magic_deg = (90.0 - 5 * span_8) % 360.0
+        redo_deg = (90.0 - 6 * span_8) % 360.0
+        undo_deg = (90.0 - 7 * span_8) % 360.0
+        self.assertEqual(
+            menu._hit_test(QPointF(cx + r * math.cos(math.radians(ellipse_deg)), cy - r * math.sin(math.radians(ellipse_deg)))),
+            'ellipse_cutter',
+        )
         self.assertEqual(
             menu._hit_test(QPointF(cx + r * math.cos(math.radians(magic_deg)), cy - r * math.sin(math.radians(magic_deg)))),
             'magic_wand',
@@ -153,14 +168,15 @@ class TestCutterIntegration(unittest.TestCase):
         self.assertEqual(menu._hit_test(QPointF(cx, cy)), 'center')
         self.assertIsNone(menu._hit_test(QPointF(cx, cy - 100)))
 
-        # 動態加入第 5 種假裁切器 -> 8 格各 45°
+        # 動態加入第 6 種假裁切器 -> 9 格各 40°
         registry = create_default_cutter_registry()
         registry.register(DummyCircleCutter())
         menu.set_cutters(registry.all_cutters())
-        self.assertEqual(len(menu.sectors), 8)
-        self.assertAlmostEqual(menu.sectors[0]['span_deg'], 45.0)
+        self.assertEqual(len(menu.sectors), 9)
+        self.assertAlmostEqual(menu.sectors[0]['span_deg'], 40.0)
         sector_ids = [s['id'] for s in menu.sectors]
         self.assertIn('dummy_circle', sector_ids)
+        self.assertIn('ellipse_cutter', sector_ids)
         self.assertIn('magic_wand', sector_ids)
         self.assertIn('redo', sector_ids)
 
@@ -995,6 +1011,20 @@ class TestCutterIntegration(unittest.TestCase):
                     self.assertTrue(win.btn_cutter_control_mode.isVisible())
                     self.assertTrue(win.image_scroll_area.floating_panel.isVisible())
                     win.exit_to_normal_mode()
+
+                    # 進入圓形／橢圓裁切 Phase 2 亦應沿用 panel 模式、可切換並套用輸出
+                    win.on_radial_action("ellipse_cutter")
+                    ellipse_active = win.state.active_cutter
+                    self.assertFalse(win.btn_cutter_control_mode.isVisible())
+                    ellipse_active.on_left_click(win._canvas_context, QPointF(28, 28), QPoint(20, 20))
+                    ellipse_active.on_left_click(win._canvas_context, QPointF(88, 88), QPoint(80, 80))
+                    self.assertTrue(win.btn_cutter_control_mode.isVisible())
+                    self.assertTrue(win.image_scroll_area.floating_panel.isVisible())
+                    ellipse_active._control_widget.btn_outside.click()
+                    ellipse_active._control_widget.btn_apply.click()
+                    self.assertTrue(win.state.is_normal)
+                    self.assertIsInstance(win.state.applied_masks[-1], EllipseMaskItem)
+                    self.assertTrue(win.state.applied_masks[-1].invert)
                 finally:
                     win.close()
 
@@ -1009,6 +1039,7 @@ class TestCutterIntegration(unittest.TestCase):
                 try:
                     self.assertEqual(win2.cutter_control_mode, CUTTER_CONTROL_PANEL)
                     self.assertEqual(win2.cutter_registry.get("rect_cutter").get_control_mode(), CUTTER_CONTROL_PANEL)
+                    self.assertEqual(win2.cutter_registry.get("ellipse_cutter").get_control_mode(), CUTTER_CONTROL_PANEL)
                     self.assertEqual(win2.cutter_registry.get("polygon_cutter").get_control_mode(), CUTTER_CONTROL_PANEL)
                 finally:
                     win2.close()
