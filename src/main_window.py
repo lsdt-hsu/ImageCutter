@@ -660,13 +660,8 @@ class MainWindow(QMainWindow):
 
     # --- 環形選單 ---
 
-    def show_radial_menu(self, global_pos: QPoint):
-        if not self.state.is_normal:
-            return
-        if not self.image_display.original_pixmap or self.image_display.original_pixmap.isNull():
-            return
-
-        disabled_ids = {}
+    def _build_radial_disabled_ids(self) -> dict[str, str]:
+        disabled_ids: dict[str, str] = {}
         if not self.state.can_undo:
             disabled_ids['undo'] = (
                 "已退至暫存圖片，無法再復原"
@@ -679,7 +674,15 @@ class MainWindow(QMainWindow):
             limit_msg = f"已達遮罩上限 ({MAX_MASKS})"
             for cutter_id in self.cutter_registry.cutter_ids():
                 disabled_ids[cutter_id] = limit_msg
+        return disabled_ids
 
+    def show_radial_menu(self, global_pos: QPoint):
+        if not self.state.is_normal:
+            return
+        if not self.image_display.original_pixmap or self.image_display.original_pixmap.isNull():
+            return
+
+        disabled_ids = self._build_radial_disabled_ids()
         viewport = self.image_scroll_area.viewport()
         vp_top_left = viewport.mapToGlobal(QPoint(0, 0))
         bounds_rect = QRect(vp_top_left, viewport.size())
@@ -691,8 +694,12 @@ class MainWindow(QMainWindow):
             self.enter_select_box_mode()
         elif action_id == 'undo':
             self.undo_last_mask()
+            if self.radial_menu.isVisible():
+                self.radial_menu.update_disabled_ids(self._build_radial_disabled_ids())
         elif action_id == 'redo':
             self.redo_last_mask()
+            if self.radial_menu.isVisible():
+                self.radial_menu.update_disabled_ids(self._build_radial_disabled_ids())
         else:
             cutter = self.cutter_registry.get(action_id)
             if cutter is not None:

@@ -123,66 +123,192 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertGreater(c.blue(), c.red() + 20)
 
     def test_radial_menu_dynamic_sectors_and_hit_test(self):
-        # 預設 5 種裁切器 + 框選 + Redo + Undo -> 8 格各 45°
+        # 預設 5 種裁切器：內圈固定 3 鍵（120°）+ 外圈固定 8 格（45°，5 工具 + 2 空位 + 1 換頁鍵）
         menu = RadialMenuWidget()
-        self.assertEqual(len(menu.sectors), 8)
+        self.assertFalse(menu.is_toolbar_mode)
+        self.assertEqual(menu.width(), 240)
+        self.assertEqual(menu.height(), 240)
+        self.assertEqual(len(menu.inner_sectors), 3)
+        self.assertEqual(len(menu.outer_sectors), 8)
+        self.assertEqual(len(menu.sectors), 11)
+        self.assertEqual(menu.page_count, 1)
+        self.assertEqual(menu.current_page, 0)
+
+        self.assertEqual([s['id'] for s in menu.inner_sectors], ['select_box', 'undo', 'redo'])
+        self.assertAlmostEqual(menu.inner_sectors[0]['mid_deg'], 90.0)
+        self.assertAlmostEqual(menu.inner_sectors[1]['mid_deg'], 210.0)
+        self.assertAlmostEqual(menu.inner_sectors[2]['mid_deg'], 330.0)
+        self.assertAlmostEqual(menu.inner_sectors[0]['span_deg'], 120.0)
+
         self.assertEqual(
-            [s['id'] for s in menu.sectors],
+            [s['id'] for s in menu.outer_sectors],
             [
-                'select_box',
                 'one_cut',
                 'polygon_cutter',
                 'rect_cutter',
                 'ellipse_cutter',
                 'magic_wand',
-                'redo',
-                'undo',
+                '__empty_5',
+                '__empty_6',
+                'next_page',
             ],
         )
-        span_8 = 360.0 / 8.0
-        self.assertAlmostEqual(menu.sectors[0]['span_deg'], span_8)
+        self.assertAlmostEqual(menu.outer_sectors[0]['span_deg'], 45.0)
+        self.assertAlmostEqual(menu.outer_sectors[7]['mid_deg'], 112.5)
+        self.assertTrue(menu._is_empty_target('__empty_5'))
+        self.assertTrue(menu._is_disabled_target('__empty_5'))
+        self.assertTrue(menu._is_disabled_target('next_page'))
+
         cx = menu.width() / 2.0
         cy = menu.height() / 2.0
-        r = 55.0
-        self.assertEqual(menu._hit_test(QPointF(cx, cy - r)), 'select_box')
-        ellipse_deg = (90.0 - 4 * span_8) % 360.0
-        magic_deg = (90.0 - 5 * span_8) % 360.0
-        redo_deg = (90.0 - 6 * span_8) % 360.0
-        undo_deg = (90.0 - 7 * span_8) % 360.0
-        self.assertEqual(
-            menu._hit_test(QPointF(cx + r * math.cos(math.radians(ellipse_deg)), cy - r * math.sin(math.radians(ellipse_deg)))),
-            'ellipse_cutter',
-        )
-        self.assertEqual(
-            menu._hit_test(QPointF(cx + r * math.cos(math.radians(magic_deg)), cy - r * math.sin(math.radians(magic_deg)))),
-            'magic_wand',
-        )
-        self.assertEqual(
-            menu._hit_test(QPointF(cx + r * math.cos(math.radians(redo_deg)), cy - r * math.sin(math.radians(redo_deg)))),
-            'redo',
-        )
-        self.assertEqual(
-            menu._hit_test(QPointF(cx + r * math.cos(math.radians(undo_deg)), cy - r * math.sin(math.radians(undo_deg)))),
-            'undo',
-        )
-        self.assertEqual(menu._hit_test(QPointF(cx, cy)), 'center')
-        self.assertIsNone(menu._hit_test(QPointF(cx, cy - 100)))
+        pt_at = lambda deg, r: QPointF(cx + r * math.cos(math.radians(deg)), cy - r * math.sin(math.radians(deg)))
 
-        # 動態加入第 6 種假裁切器 -> 9 格各 40°
+        # 中心圓、內圈、間隙中線兩側、外圈與外部邊界命中測試
+        self.assertEqual(menu._hit_test(QPointF(cx, cy)), 'center')
+        self.assertEqual(menu._hit_test(pt_at(90.0, 40.0)), 'select_box')
+        self.assertEqual(menu._hit_test(pt_at(210.0, 40.0)), 'undo')
+        self.assertEqual(menu._hit_test(pt_at(330.0, 40.0)), 'redo')
+        self.assertEqual(menu._hit_test(pt_at(90.0, 61.5)), 'select_box')
+        self.assertEqual(menu._hit_test(pt_at(67.5, 62.5)), 'one_cut')
+        self.assertEqual(menu._hit_test(pt_at(67.5, 87.0)), 'one_cut')
+        self.assertEqual(menu._hit_test(pt_at(292.5, 87.0)), 'ellipse_cutter')
+        self.assertEqual(menu._hit_test(pt_at(247.5, 87.0)), 'magic_wand')
+        self.assertEqual(menu._hit_test(pt_at(202.5, 87.0)), '__empty_5')
+        self.assertEqual(menu._hit_test(pt_at(157.5, 87.0)), '__empty_6')
+        self.assertEqual(menu._hit_test(pt_at(112.5, 87.0)), 'next_page')
+        self.assertIsNone(menu._hit_test(QPointF(cx, cy - 115.0)))
+
+        # Hover 延遲 Tooltip 與游標行為驗證（不即時彈出、空位不啟動計時器）
+        with patch("src.widgets.radial_menu.QToolTip.showText") as mock_tip:
+            menu._update_hover(pt_at(90.0, 40.0))
+            mock_tip.assert_not_called()
+            self.assertTrue(menu._tooltip_timer.isActive())
+            self.assertEqual(menu.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+
+            menu._update_hover(pt_at(202.5, 87.0))
+            self.assertFalse(menu._tooltip_timer.isActive())
+            self.assertEqual(menu._get_tooltip_for('__empty_5'), '')
+            self.assertEqual(menu.cursor().shape(), Qt.CursorShape.ArrowCursor)
+
+        # 擴充至 8 個裁切器 -> 啟用分頁（2 頁），支援換頁鍵與 Space 換頁
+        class ExtraDummyCutter(DummyCircleCutter):
+            def __init__(self, cid: str, name: str):
+                super().__init__()
+                self.cutter_id = cid
+                self.display_name = name
+
         registry = create_default_cutter_registry()
         registry.register(DummyCircleCutter())
+        registry.register(ExtraDummyCutter("dummy_hex", "六角裁切"))
+        registry.register(ExtraDummyCutter("dummy_star", "星形裁切"))
         menu.set_cutters(registry.all_cutters())
-        self.assertEqual(len(menu.sectors), 9)
-        self.assertAlmostEqual(menu.sectors[0]['span_deg'], 40.0)
-        sector_ids = [s['id'] for s in menu.sectors]
-        self.assertIn('dummy_circle', sector_ids)
-        self.assertIn('ellipse_cutter', sector_ids)
-        self.assertIn('magic_wand', sector_ids)
-        self.assertIn('redo', sector_ids)
+        self.assertEqual(menu.page_count, 2)
+        self.assertEqual(menu.current_page, 0)
+        self.assertFalse(menu._is_disabled_target('next_page'))
+        self.assertEqual(
+            [s['id'] for s in menu.outer_sectors],
+            [
+                'one_cut',
+                'polygon_cutter',
+                'rect_cutter',
+                'ellipse_cutter',
+                'magic_wand',
+                'dummy_circle',
+                'dummy_hex',
+                'next_page',
+            ],
+        )
 
-        pm = QPixmap(menu.size())
-        pm.fill(Qt.GlobalColor.transparent)
-        menu.render(pm)
+        # 點擊 next_page 切換至第 2 頁且不關閉選單，並可再以 Space 切回第 1 頁
+        emitted: list[str] = []
+        menu.action_selected.connect(emitted.append)
+        menu.show_at(QPoint(300, 300), disabled_ids={'redo': '無可重做'})
+        try:
+            next_pt = pt_at(112.5, 87.0)
+            menu.mousePressEvent(QMouseEvent(
+                QEvent.Type.MouseButtonPress, next_pt, next_pt, Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+            ))
+            self.assertTrue(menu.isVisible())
+            self.assertEqual(menu.current_page, 1)
+            self.assertEqual(
+                [s['id'] for s in menu.outer_sectors],
+                [
+                    'dummy_star',
+                    '__empty_1',
+                    '__empty_2',
+                    '__empty_3',
+                    '__empty_4',
+                    '__empty_5',
+                    '__empty_6',
+                    'next_page',
+                ],
+            )
+            self.assertEqual(emitted, [])
+
+            # Offscreen 雙圈分頁繪製檢查
+            pm_p2 = QPixmap(menu.size())
+            pm_p2.fill(Qt.GlobalColor.transparent)
+            menu.render(pm_p2)
+
+            # 第 2 頁點擊空位不觸發訊號也不關閉
+            empty_pt = pt_at(202.5, 87.0)
+            menu.mousePressEvent(QMouseEvent(
+                QEvent.Type.MouseButtonPress, empty_pt, empty_pt, Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+            ))
+            self.assertTrue(menu.isVisible())
+            self.assertEqual(emitted, [])
+
+            # Space 換回第 1 頁，不關閉選單
+            menu.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier))
+            self.assertTrue(menu.isVisible())
+            self.assertEqual(menu.current_page, 0)
+
+            # 點擊停用的 redo 不觸發訊號也不關閉
+            redo_pt = pt_at(330.0, 40.0)
+            menu.mousePressEvent(QMouseEvent(
+                QEvent.Type.MouseButtonPress, redo_pt, redo_pt, Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+            ))
+            self.assertTrue(menu.isVisible())
+            self.assertEqual(emitted, [])
+
+            # 點擊可用的 undo 會發射訊號並維持選單開啟，且可即時更新 disabled_ids
+            undo_pt = pt_at(210.0, 40.0)
+            menu.mousePressEvent(QMouseEvent(
+                QEvent.Type.MouseButtonPress, undo_pt, undo_pt, Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+            ))
+            self.assertTrue(menu.isVisible())
+            self.assertEqual(emitted, ['undo'])
+            menu.update_disabled_ids({'undo': '無可復原'})
+            self.assertTrue(menu._is_disabled_target('undo'))
+            self.assertFalse(menu._is_disabled_target('redo'))
+
+            # 點擊裁切器會發射訊號並關閉選單
+            cutter_pt = pt_at(67.5, 87.0)
+            menu.mousePressEvent(QMouseEvent(
+                QEvent.Type.MouseButtonPress, cutter_pt, cutter_pt, Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+            ))
+            self.assertFalse(menu.isVisible())
+            self.assertEqual(emitted, ['undo', 'one_cut'])
+
+            # 再次 show_at 應回到第 1 頁
+            menu.next_page()
+            self.assertEqual(menu.current_page, 1)
+            menu.show_at(QPoint(300, 300))
+            self.assertEqual(menu.current_page, 0)
+        finally:
+            menu.close()
+
+        # 精簡模式兩列工具列 offscreen 繪製檢查
+        menu.set_compact_mode(True)
+        self.assertTrue(menu.is_toolbar_mode)
+        pm_tb = QPixmap(menu.size())
+        pm_tb.fill(Qt.GlobalColor.transparent)
+        menu.render(pm_tb)
 
     def test_image_display_and_main_window_offscreen_smoke(self):
         dummy_settings = {
@@ -686,6 +812,37 @@ class TestCutterIntegration(unittest.TestCase):
                         win.show_radial_menu(QPoint(100, 100))
                         disabled_ids = mock_show_at.call_args.kwargs["disabled_ids"]
                         self.assertEqual(disabled_ids["redo"], "無可重做的遮罩")
+
+                    # 驗證實際開啟選單時，點擊 Undo / Redo 會保持開啟並即時更新停用狀態
+                    win.show_radial_menu(QPoint(150, 150))
+                    self.assertTrue(win.radial_menu.isVisible())
+                    self.assertNotIn("undo", win.radial_menu._disabled_ids)
+                    self.assertEqual(win.radial_menu._disabled_ids["redo"], "無可重做的遮罩")
+                    cx_m = win.radial_menu.width() / 2.0
+                    cy_m = win.radial_menu.height() / 2.0
+                    undo_pt = QPointF(
+                        cx_m + 40.0 * math.cos(math.radians(210.0)),
+                        cy_m - 40.0 * math.sin(math.radians(210.0)),
+                    )
+                    redo_pt = QPointF(
+                        cx_m + 40.0 * math.cos(math.radians(330.0)),
+                        cy_m - 40.0 * math.sin(math.radians(330.0)),
+                    )
+                    win.radial_menu.mousePressEvent(QMouseEvent(
+                        QEvent.Type.MouseButtonPress, undo_pt, undo_pt, Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                    ))
+                    self.assertTrue(win.radial_menu.isVisible())
+                    self.assertEqual(len(win.state.applied_masks), MAX_MASKS - 1)
+                    self.assertNotIn("redo", win.radial_menu._disabled_ids)
+                    win.radial_menu.mousePressEvent(QMouseEvent(
+                        QEvent.Type.MouseButtonPress, redo_pt, redo_pt, Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                    ))
+                    self.assertTrue(win.radial_menu.isVisible())
+                    self.assertEqual(len(win.state.applied_masks), MAX_MASKS)
+                    self.assertEqual(win.radial_menu._disabled_ids["redo"], "無可重做的遮罩")
+                    win.radial_menu.close()
 
                     # 重做後導出應包含重做恢復的遮罩
                     win.state.crop_topleft = QPoint(0, 0)

@@ -285,11 +285,23 @@ class TestUIModes(unittest.TestCase):
                 vp_min = min(vp.width(), vp.height())
                 vp_area = max(1, vp.width() * vp.height())
 
-                # 環形選單依 viewport 縮小，不可幾乎佔滿中央區
+                # 精簡模式改為右鍵兩列浮動圖示工具列，面積小且可完整渲染與命中各動作
                 bounds = QRect(vp.mapToGlobal(QPoint(0, 0)), vp.size())
                 win.radial_menu.show_at(vp.mapToGlobal(QPoint(vp.width() // 2, vp.height() // 2)), bounds_rect=bounds)
-                self.assertLess(win.radial_menu.width(), int(vp_min * 0.45))
-                self.assertLess(win.radial_menu._outer_radius, 88)
+                self.assertTrue(win.radial_menu.is_toolbar_mode)
+                self.assertLess(win.radial_menu.width(), vp.width())
+                self.assertLess(win.radial_menu.height(), vp.height())
+                menu_area_ratio = (win.radial_menu.width() * win.radial_menu.height()) / vp_area
+                self.assertLess(menu_area_ratio, 0.15)
+                item_ids = [item['id'] for item in win.radial_menu._toolbar_items]
+                self.assertEqual(item_ids[:4], ['select_box', 'undo', 'redo', 'center'])
+                for cid in win.cutter_registry.cutter_ids():
+                    self.assertIn(cid, item_ids)
+                for item in win.radial_menu._toolbar_items:
+                    self.assertEqual(win.radial_menu._hit_test(item['rect'].center()), item['id'])
+                tb_pm = QPixmap(win.radial_menu.size())
+                tb_pm.fill(Qt.GlobalColor.transparent)
+                win.radial_menu.render(tb_pm)
                 win.radial_menu.close()
 
                 # 魔術棒浮動面板應自動切換為 mini 密度，佔比小
@@ -341,9 +353,7 @@ class TestUIModes(unittest.TestCase):
 
                 bounds = QRect(0, 0, 880, 620)
                 win.radial_menu.show_at(QPoint(440, 310), bounds_rect=bounds)
-                self.assertEqual(win.radial_menu.width(), 204)
-                self.assertEqual(win.radial_menu.height(), 204)
-                self.assertEqual(win.radial_menu._outer_radius, 88)
+                self.assertTrue(win.radial_menu.is_toolbar_mode)
                 win.radial_menu.close()
 
                 win.on_radial_action("magic_wand")
@@ -352,6 +362,16 @@ class TestUIModes(unittest.TestCase):
                 panel = win.image_scroll_area.floating_panel
                 self.assertEqual(panel.density, "normal")
                 self.assertEqual(wand._option_widget.slider_tolerance.width(), 120)
+                win.exit_to_normal_mode()
+
+                # 標準模式下恢復雙圈環形選單（240x240，外半徑 110）
+                win.apply_ui_mode(UI_MODE_STANDARD, adjust_splitter=False)
+                win.radial_menu.show_at(QPoint(440, 310), bounds_rect=bounds)
+                self.assertFalse(win.radial_menu.is_toolbar_mode)
+                self.assertEqual(win.radial_menu.width(), 240)
+                self.assertEqual(win.radial_menu.height(), 240)
+                self.assertEqual(win.radial_menu._outer_radius, 110)
+                win.radial_menu.close()
             finally:
                 win.close()
 
