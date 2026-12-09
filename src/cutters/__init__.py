@@ -1,0 +1,30 @@
+from src.cutters.base import CanvasContext, Cutter, MaskItem
+from src.cutters.one_cut import CropConfirmDialog, OneCutCutter, OneCutMaskItem
+from src.cutters.polygon_cutter import PolygonCutter, PolygonMaskItem
+from src.cutters.rect_cutter import RectCutter, RectMaskItem
+from src.cutters.registry import CutterRegistry
+
+
+def create_default_cutter_registry() -> CutterRegistry:
+    """建立並回傳內建裁切器的預設註冊表（依環形選單順時針順序註冊）。"""
+    registry = CutterRegistry()
+    registry.register(OneCutCutter())
+    registry.register(PolygonCutter())
+    registry.register(RectCutter())
+    return registry
+
+
+__all__ = [
+    "CanvasContext",
+    "CropConfirmDialog",
+    "Cutter",
+    "CutterRegistry",
+    "MaskItem",
+    "OneCutCutter",
+    "OneCutMaskItem",
+    "PolygonCutter",
+    "PolygonMaskItem",
+    "RectCutter",
+    "RectMaskItem",
+    "create_default_cutter_registry",
+]

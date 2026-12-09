@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Hashable
+from dataclasses import dataclass, field, replace
+from typing import Optional, Protocol, TYPE_CHECKING
+
+from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtGui import QColor, QCursor, QPainter
+
+from src.constants import DEFAULT_MASK_COLOR
+
+if TYPE_CHECKING:
+    from PyQt6.QtWidgets import QWidget
+
+
+@dataclass(frozen=True)
+class MaskItem(ABC):
+    """已套用或預覽中的影像遮罩抽象資料與繪製介面（不依賴任何 Widget）。"""
+
+    transparent: bool = field(default=False, kw_only=True)
+    color: str = field(default=DEFAULT_MASK_COLOR, kw_only=True)
+
+    def with_style(self, *, transparent: bool, color: str) -> "MaskItem":
+        """回傳套用指定透明與顏色設定的新影像遮罩 Instance。"""
+        return replace(self, transparent=bool(transparent), color=str(color))
+
+    @abstractmethod
+    def draw(
+        self,
+        painter: QPainter,
+        *,
+        alpha: int = 255,
+        scale: float = 1.0,
+        margin_offset: float = 0.0,
+        color: QColor | str | None = None,
+        transparent: bool | None = None,
+    ) -> None:
+        """在指定 QPainter 上繪製此影像遮罩。"""
+
+    @abstractmethod
+    def cache_key(self) -> Hashable:
+        """回傳可供離屏快取辨識幾何與樣式變更的雜湊鍵。"""
+
+
+class CanvasContext(Protocol):
+    """主程式提供給裁切器的標準畫布互動能力介面。"""
+
+    @property
+    def parent_widget(self) -> Optional["QWidget"]:
+        """供需要彈出對話框的裁切器作為父視窗。"""
+        ...
+
+    def image_size(self) -> tuple[int, int]:
+        """取得原始影像尺寸 (width, height)。"""
+        ...
+
+    def scale(self) -> float:
+        """取得目前畫布縮放比例。"""
+        ...
+
+    def widget_to_image(self, pos: QPointF) -> QPoint:
+        """將 Widget 座標轉換為原始影像像素座標。"""
+        ...
+
+    def image_to_widget(self, pt: QPoint) -> QPointF:
+        """將原始影像座標轉換為 Widget 座標。"""
+        ...
+
+    def hover_image_pos(self) -> Optional[QPoint]:
+        """取得目前滑鼠懸停的原始影像座標（若無則回傳 None）。"""
+        ...
+
+    def request_repaint(self) -> None:
+        """請求主畫布重繪。"""
+        ...
+
+    def set_cursor(self, cursor: QCursor | Qt.CursorShape) -> None:
+        """設定畫布當前游標。"""
+        ...
+
+    def restore_cursor(self) -> None:
+        """還原為當前模式與階段的預設游標。"""
+        ...
+
+    def sync_hint(self) -> None:
+        """通知主視窗依當前裁切器階段更新操作提示。"""
+        ...
+
+    def commit_mask(self, mask: MaskItem) -> bool:
+        """提交生成的影像遮罩至編輯狀態並結束當前裁切器。"""
+        ...
+
+    def cancel_cutter(self) -> None:
+        """取消並退出當前裁切器。"""
+        ...
+
+    def show_floating_action(
+        self,
+        text: str,
+        anchor_p1: QPoint,
+        anchor_p2: QPoint,
+        on_click: Callable[[], None],
+    ) -> None:
+        """在指定影像矩形區域附近顯示浮動操作按鈕。"""
+        ...
+
+    def hide_floating_action(self) -> None:
+        """隱藏浮動操作按鈕。"""
+        ...
+
+
+class Cutter(ABC):
+    """裁切器操作流程抽象介面（由各裁切器模組各自實作階段狀態、預覽與輔助線繪製）。"""
+
+    cutter_id: str = ""
+    display_name: str = ""
+    accent: str = "amber"
+    menu_accent_hex: str = "#d97706"
+
+    @abstractmethod
+    def draw_menu_icon(
+        self,
+        painter: QPainter,
+        cx: float,
+        cy: float,
+        color: QColor,
+    ) -> None:
+        """繪製環形選單扇區中的向量圖示。"""
+
+    @abstractmethod
+    def reset(self) -> None:
+        """重設裁切器內部草稿與階段狀態。"""
+
+    @abstractmethod
+    def get_hint(self) -> tuple[str, str, str]:
+        """回傳 (標題, 當前步驟提示, 強調色)。"""
+
+    @abstractmethod
+    def build_mask(self, ctx: CanvasContext) -> Optional[MaskItem]:
+        """根據裁切器生成遮罩。"""
+
+    @abstractmethod
+    def get_preview_mask(self, ctx: CanvasContext) -> tuple[Optional[MaskItem], int]:
+        """根據裁切器生成遮罩（供畫布即時預覽使用，回傳 (MaskItem 或 None, alpha)）。"""
+
+    @abstractmethod
+    def paint_overlay(self, painter: QPainter, ctx: CanvasContext) -> None:
+        """在畫布最上層繪製此裁切器專屬的輔助線、邊框、標記與控制點。"""
+
+    def enter(self, ctx: CanvasContext) -> None:
+        """進入此裁切器模式。"""
+        self.reset()
+        ctx.hide_floating_action()
+
+    def exit(self, ctx: CanvasContext) -> None:
+        """離開此裁切器模式。"""
+        self.reset()
+        ctx.hide_floating_action()
+
+    def uses_hand_cursor(self) -> bool:
+        """目前階段預設游標是否為手掌游標（False 表示十字準星）。"""
+        return False
+
+    def on_mouse_press(self, ctx: CanvasContext, local_pos: QPointF) -> bool:
+        """
+        處理左鍵按下事件。
+        回傳 True 表示由裁切器攔截此次拖曳（不觸發畫布平移）；回傳 False 交由主畫布處理平移或原地點擊。
+        """
+        return False
+
+    def on_mouse_move(self, ctx: CanvasContext, local_pos: QPointF, img_pt: QPoint) -> bool:
+        """處理滑鼠移動事件。回傳 True 表示已處理。"""
+        return False
+
+    def on_mouse_release(self, ctx: CanvasContext, local_pos: QPointF) -> bool:
+        """處理拖曳攔截後的左鍵放開事件。回傳 True 表示已處理。"""
+        return False
+
+    def on_left_click(self, ctx: CanvasContext, local_pos: QPointF, img_pt: QPoint) -> None:
+        """處理未觸發畫布平移的原地左鍵點擊事件。"""
+
+    def on_back_or_cancel(self, ctx: CanvasContext) -> bool:
+        """
+        處理右鍵或 Esc「上一步／退出」。
+        回傳 True 表示退回上一步並留在裁切器內；回傳 False 表示退出回 Normal 模式。
+        """
+        return False
+
+    def on_key_press(self, ctx: CanvasContext, key: int) -> bool:
+        """處理裁切器專屬鍵盤事件（例如 Enter 確認或閉合）。回傳 True 表示已處理。"""
+        return False
+
+    def on_viewport_changed(self, ctx: CanvasContext) -> None:
+        """畫布縮放、捲動或尺寸改變時的同步通知。"""

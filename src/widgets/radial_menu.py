@@ -1,17 +1,19 @@
 import math
+from typing import Optional
 from PyQt6.QtWidgets import QWidget, QToolTip
 from PyQt6.QtGui import QPainter, QPainterPath, QColor, QPen, QBrush, QCursor, QPolygonF
 from PyQt6.QtCore import Qt, QPoint, QPointF, QRectF, pyqtSignal
 
+from src.cutters import create_default_cutter_registry
+from src.cutters.base import Cutter
+
 
 class RadialMenuWidget(QWidget):
     """
-    點擊式 5 格環形選單（僅顯示 Icon，游標停留時顯示浮動文字提示）：
-    - 正上 (54°~126°)：框選範圍（虛線方框）
-    - 右上 (-18°~54°)：一刀切（剪刀／斜切線）
-    - 右下 (270°~342°)：多邊形裁切（多邊形＋頂點）
-    - 左下 (198°~270°)：方塊遮罩（實心方塊）
-    - 左上 (126°~198°)：復原 Undo（逆時針彎曲返回箭頭）
+    點擊式動態環形選單（僅顯示 Icon，游標停留時顯示浮動文字提示）：
+    - 正上固定為「框選範圍 (`select_box`)」
+    - 依註冊順序順時針排列各裁切器
+    - 左上固定為「復原 (`undo`)」
     - 中心圓：取消關閉
     """
     action_selected = pyqtSignal(str)
@@ -20,50 +22,7 @@ class RadialMenuWidget(QWidget):
     INNER_RADIUS = 26
     PADDING = 14
 
-    SECTORS = [
-        {
-            'id': 'select_box',
-            'label': '框選範圍',
-            'start_deg': 54,
-            'span_deg': 72,
-            'mid_deg': 90,
-            'accent': QColor('#4f46e5'),
-        },
-        {
-            'id': 'one_cut',
-            'label': '一刀切',
-            'start_deg': -18,
-            'span_deg': 72,
-            'mid_deg': 18,
-            'accent': QColor('#d97706'),
-        },
-        {
-            'id': 'polygon_mask',
-            'label': '多邊形裁切',
-            'start_deg': 270,
-            'span_deg': 72,
-            'mid_deg': 306,
-            'accent': QColor('#d97706'),
-        },
-        {
-            'id': 'rect_mask',
-            'label': '方塊遮罩',
-            'start_deg': 198,
-            'span_deg': 72,
-            'mid_deg': 234,
-            'accent': QColor('#d97706'),
-        },
-        {
-            'id': 'undo',
-            'label': '復原 (Undo)',
-            'start_deg': 126,
-            'span_deg': 72,
-            'mid_deg': 162,
-            'accent': QColor('#4f46e5'),
-        },
-    ]
-
-    def __init__(self, parent=None):
+    def __init__(self, cutters: Optional[list[Cutter]] = None, parent=None):
         super().__init__(parent)
         self.setWindowFlags(
             Qt.WindowType.Popup
@@ -78,6 +37,56 @@ class RadialMenuWidget(QWidget):
 
         self._hovered_id = None  # sector id, 'center', or None
         self._disabled_ids = {}  # id -> reason string
+        self.sectors: list[dict] = []
+
+        cutter_list = cutters if cutters is not None else create_default_cutter_registry().all_cutters()
+        self.set_cutters(cutter_list)
+
+    def set_cutters(self, cutters: list[Cutter]):
+        """依目前裁切器清單動態重建扇區幾何與 Icon 繪製器。"""
+        entries: list[dict] = [
+            {
+                'id': 'select_box',
+                'label': '框選範圍',
+                'accent': QColor('#4f46e5'),
+                'cutter': None,
+            }
+        ]
+        for cutter in cutters:
+            entries.append(
+                {
+                    'id': cutter.cutter_id,
+                    'label': cutter.display_name,
+                    'accent': QColor(cutter.menu_accent_hex),
+                    'cutter': cutter,
+                }
+            )
+        entries.append(
+            {
+                'id': 'undo',
+                'label': '復原 (Undo)',
+                'accent': QColor('#4f46e5'),
+                'cutter': None,
+            }
+        )
+
+        count = len(entries)
+        span_deg = 360.0 / count
+        built: list[dict] = []
+        for idx, entry in enumerate(entries):
+            mid_deg = (90.0 - idx * span_deg) % 360.0
+            start_deg = (mid_deg - span_deg / 2.0) % 360.0
+            built.append(
+                {
+                    **entry,
+                    'start_deg': start_deg,
+                    'span_deg': span_deg,
+                    'mid_deg': mid_deg,
+                }
+            )
+        self.sectors = built
+        self._hovered_id = None
+        self.update()
 
     def show_at(self, global_pos: QPoint, bounds_rect=None, disabled_ids=None):
         """在指定全域座標彈出環形選單，並確保不超出 bounds_rect。"""
@@ -122,7 +131,7 @@ class RadialMenuWidget(QWidget):
         if angle < 0:
             angle += 360.0
 
-        for sector in self.SECTORS:
+        for sector in self.sectors:
             rel = (angle - sector['start_deg']) % 360.0
             if rel < sector['span_deg']:
                 return sector['id']
@@ -131,7 +140,7 @@ class RadialMenuWidget(QWidget):
     def _get_tooltip_for(self, target_id):
         if target_id == 'center':
             return '關閉選單'
-        for s in self.SECTORS:
+        for s in self.sectors:
             if s['id'] == target_id:
                 if target_id in self._disabled_ids:
                     reason = self._disabled_ids[target_id]
@@ -226,8 +235,8 @@ class RadialMenuWidget(QWidget):
         outer_rect = QRectF(cx - r_out, cy - r_out, r_out * 2, r_out * 2)
         inner_rect = QRectF(cx - r_in, cy - r_in, r_in * 2, r_in * 2)
 
-        # 繪製 4 個扇區
-        for sector in self.SECTORS:
+        # 繪製各扇區
+        for sector in self.sectors:
             sid = sector['id']
             is_disabled = sid in self._disabled_ids
             is_hovered = (self._hovered_id == sid) and not is_disabled
@@ -263,12 +272,12 @@ class RadialMenuWidget(QWidget):
             painter.setPen(QPen(border_color, 1.5))
             painter.drawPath(path)
 
-            # 繪製扇區中央的矢量 Icon
+            # 繪製扇區中央的向量 Icon
             mid_rad = math.radians(sector['mid_deg'])
             icon_r = (r_in + r_out) / 2.0
             ix = cx + icon_r * math.cos(mid_rad)
             iy = cy - icon_r * math.sin(mid_rad)
-            self._draw_sector_icon(painter, sid, ix, iy, icon_color)
+            self._draw_sector_icon(painter, sector, ix, iy, icon_color)
 
         # 繪製中心取消圓
         center_hover = (self._hovered_id == 'center')
@@ -286,7 +295,13 @@ class RadialMenuWidget(QWidget):
 
         painter.end()
 
-    def _draw_sector_icon(self, painter: QPainter, sid: str, cx: float, cy: float, color: QColor):
+    def _draw_sector_icon(self, painter: QPainter, sector: dict, cx: float, cy: float, color: QColor):
+        cutter: Optional[Cutter] = sector.get('cutter')
+        if cutter is not None:
+            cutter.draw_menu_icon(painter, cx, cy, color)
+            return
+
+        sid = sector['id']
         painter.save()
         if sid == 'select_box':
             # 虛線方框
@@ -296,43 +311,6 @@ class RadialMenuWidget(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(cx - 11, cy - 9, 22, 18))
 
-        elif sid == 'rect_mask':
-            # 實心方塊
-            painter.setPen(QPen(color, 1.5))
-            painter.setBrush(QBrush(color))
-            painter.drawRoundedRect(QRectF(cx - 10, cy - 10, 20, 20), 2.5, 2.5)
-
-        elif sid == 'polygon_mask':
-            # 多邊形輪廓＋頂點圓點
-            pts = [
-                QPointF(cx - 2.0, cy - 10.5),
-                QPointF(cx + 10.0, cy - 3.5),
-                QPointF(cx + 6.5, cy + 9.5),
-                QPointF(cx - 8.5, cy + 7.5),
-                QPointF(cx - 10.5, cy - 4.0),
-            ]
-            pen = QPen(color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPolygon(QPolygonF(pts))
-
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(color))
-            for pt in pts:
-                painter.drawEllipse(pt, 2.4, 2.4)
-
-        elif sid == 'one_cut':
-            # 剪刀／一刀切（雙環 + 交叉刀刃 + 虛線切痕）
-            pen = QPen(color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            # 兩個指環（左下）
-            painter.drawEllipse(QPointF(cx - 7.5, cy - 5.5), 3.6, 3.6)
-            painter.drawEllipse(QPointF(cx - 7.5, cy + 5.5), 3.6, 3.6)
-            # 交叉刀刃（向右延伸）
-            painter.drawLine(QPointF(cx - 4.2, cy - 4.0), QPointF(cx + 10.5, cy + 5.5))
-            painter.drawLine(QPointF(cx - 4.2, cy + 4.0), QPointF(cx + 10.5, cy - 5.5))
-
         elif sid == 'undo':
             # 常見的 Undo 圖示（逆時針彎曲返回箭頭）
             pen = QPen(color, 2.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
@@ -340,16 +318,13 @@ class RadialMenuWidget(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
 
             path = QPainterPath()
-            # 從左上箭頭起點向右橫移，再順圓弧向下繞回左側
             path.moveTo(cx - 9.5, cy - 4.5)
             path.lineTo(cx + 2.5, cy - 4.5)
-            # 右側半圓彎曲向下 (cx+2.5, cy-4.5) -> (cx+2.5, cy+8.5)
             arc_rect = QRectF(cx - 4.0, cy - 4.5, 13.0, 13.0)
             path.arcTo(arc_rect, 90, -180)
             path.lineTo(cx - 6.0, cy + 8.5)
             painter.drawPath(path)
 
-            # 左上箭頭尖端
             arrow = QPolygonF([
                 QPointF(cx - 11.5, cy - 4.5),
                 QPointF(cx - 5.5, cy - 9.2),

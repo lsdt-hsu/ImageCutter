@@ -1,10 +1,11 @@
 import os
+from typing import Optional
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QSplitter, QFrame, QMessageBox, QDialog
 )
-from PyQt6.QtGui import QPixmap, QKeySequence, QIcon, QShortcut, QImageReader
-from PyQt6.QtCore import Qt, QSize, QPoint, QRect, QTimer, QDateTime
+from PyQt6.QtGui import QPixmap, QKeySequence, QIcon, QShortcut, QImageReader, QCursor
+from PyQt6.QtCore import Qt, QSize, QPoint, QPointF, QRect, QTimer, QDateTime
 
 from src.constants import (
     ASSETS_DIR,
@@ -15,9 +16,11 @@ from src.constants import (
 from src.utils import natural_sort_key_fn
 from src.settings_manager import SettingsManager
 from src.exporter import ExportError, export_cropped_image
-from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG, normalize_points
+from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG
+from src.cutters import create_default_cutter_registry
+from src.cutters.base import Cutter, MaskItem
+from src.cutters.helpers import normalize_points
 from src.dialogs import (
-    CropConfirmDialog,
     RemoveSelectionConfirmDialog,
     ClearAllCropsConfirmDialog,
     SettingsDialog,
@@ -26,6 +29,56 @@ from src.widgets import (
     ImageDisplayLabel, ImageScrollArea, ExportSidebar, SourceSidebar,
     RadialMenuWidget, OperationHintWidget, SidebarToggleButton
 )
+
+
+class _MainWindowCanvasContext:
+    """實作 CanvasContext Protocol，橋接裁切器與 MainWindow／畫布元件。"""
+
+    def __init__(self, main_window: "MainWindow"):
+        self._mw = main_window
+
+    @property
+    def parent_widget(self) -> Optional[QWidget]:
+        return self._mw
+
+    def image_size(self) -> tuple[int, int]:
+        return self._mw.image_display.image_size()
+
+    def scale(self) -> float:
+        return self._mw.image_display.get_current_scale()
+
+    def widget_to_image(self, pos: QPointF) -> QPoint:
+        return self._mw.image_display._widget_to_image_point(pos)
+
+    def image_to_widget(self, pt: QPoint) -> QPointF:
+        return self._mw.image_display._image_to_widget_point(pt)
+
+    def hover_image_pos(self) -> Optional[QPoint]:
+        return self._mw.image_display._hover_img_pos
+
+    def request_repaint(self) -> None:
+        self._mw.image_display.update()
+
+    def set_cursor(self, cursor: QCursor | Qt.CursorShape) -> None:
+        self._mw.image_display.setCursor(cursor)
+
+    def restore_cursor(self) -> None:
+        self._mw.image_display.restore_default_cursor()
+
+    def sync_hint(self) -> None:
+        self._mw.update_operation_hint()
+
+    def commit_mask(self, mask: MaskItem) -> bool:
+        return self._mw.commit_mask(mask)
+
+    def cancel_cutter(self) -> None:
+        self._mw.exit_to_normal_mode()
+
+    def show_floating_action(self, text: str, anchor_p1: QPoint, anchor_p2: QPoint, on_click) -> None:
+        self._mw.image_scroll_area.show_floating_action(text, anchor_p1, anchor_p2, on_click)
+
+    def hide_floating_action(self) -> None:
+        self._mw.image_scroll_area.hide_floating_action()
 
 
 # Main Window application
@@ -67,7 +120,8 @@ class MainWindow(QMainWindow):
         self._last_left_sidebar_width = max(180, init_sizes[0]) if len(init_sizes) >= 1 else 220
         self._last_right_sidebar_width = max(180, init_sizes[2]) if len(init_sizes) >= 3 else 220
 
-        # 集中管理的畫布編輯狀態（工具模式、選取框、遮罩草稿與已套用遮罩）
+        # 集中管理的畫布編輯狀態與裁切器註冊表
+        self.cutter_registry = create_default_cutter_registry()
         self.state = EditorState()
         self.state.set_mask_style(self.mask_color, self.mask_transparent)
         self.last_esc_time = 0
@@ -160,18 +214,22 @@ class MainWindow(QMainWindow):
         self.image_display.hovering_yellow_edge_changed.connect(self.set_hovering_yellow_edge)
         self.image_display.pixmap_changed.connect(self.update_crop_export_button_visibility)
         self.image_display.tool_left_clicked.connect(self.handle_tool_left_click)
-        self.image_display.polygon_close_requested.connect(self.close_polygon_draft)
         self.image_display.back_or_cancel_requested.connect(self.handle_back_or_cancel)
         self.image_display.radial_menu_requested.connect(self.show_radial_menu)
         self.image_display.remove_selection_requested.connect(self.confirm_remove_selection)
 
-        # Custom scroll area for panning and zooming (also manages floating rect-mask apply button)
+        # Custom scroll area for panning and zooming (also manages floating action button)
         self.image_scroll_area = ImageScrollArea(self.image_display)
         self.image_scroll_area.setObjectName("ImageScrollArea")
-        self.image_scroll_area.apply_rect_mask_requested.connect(self.apply_rect_mask)
 
-        # 點擊式 4 格環形選單
-        self.radial_menu = RadialMenuWidget(self)
+        self._canvas_context = _MainWindowCanvasContext(self)
+        self.image_display.set_canvas_context(self._canvas_context)
+
+        # 點擊式動態環形選單
+        self.radial_menu = RadialMenuWidget(
+            cutters=self.cutter_registry.all_cutters(),
+            parent=self,
+        )
         self.radial_menu.action_selected.connect(self.on_radial_action)
 
         # Wrapped in a container for nicer layout padding
@@ -285,6 +343,11 @@ class MainWindow(QMainWindow):
                 self.op_hint.set_normal_hint()
             return
 
+        if self.state.is_cutter_mode and self.state.active_cutter is not None:
+            title, step, accent = self.state.active_cutter.get_hint()
+            self.op_hint.set_mode_hint(title, step, "→ 返回", accent=accent)
+            return
+
         hint = MODE_HINT_CONFIG.get((self.state.mode, self.state.phase))
         if hint:
             title, step, accent = hint
@@ -330,9 +393,8 @@ class MainWindow(QMainWindow):
             disabled_ids['undo'] = "無可復原的遮罩"
         if not self.state.can_add_mask:
             limit_msg = f"已達遮罩上限 ({MAX_MASKS})"
-            disabled_ids['one_cut'] = limit_msg
-            disabled_ids['rect_mask'] = limit_msg
-            disabled_ids['polygon_mask'] = limit_msg
+            for cutter_id in self.cutter_registry.cutter_ids():
+                disabled_ids[cutter_id] = limit_msg
 
         viewport = self.image_scroll_area.viewport()
         vp_top_left = viewport.mapToGlobal(QPoint(0, 0))
@@ -343,14 +405,12 @@ class MainWindow(QMainWindow):
     def on_radial_action(self, action_id: str):
         if action_id == ToolMode.SELECT_BOX.value:
             self.enter_select_box_mode()
-        elif action_id == ToolMode.ONE_CUT.value:
-            self.enter_one_cut_mode()
-        elif action_id == ToolMode.RECT_MASK.value:
-            self.enter_rect_mask_mode()
-        elif action_id == ToolMode.POLYGON_MASK.value:
-            self.enter_polygon_mask_mode()
         elif action_id == 'undo':
             self.undo_last_mask()
+        else:
+            cutter = self.cutter_registry.get(action_id)
+            if cutter is not None:
+                self.enter_cutter(cutter)
 
     # --- 模式進入／退出／互動 ---
 
@@ -371,50 +431,28 @@ class MainWindow(QMainWindow):
         self.state.enter_select_box()
         self._sync_ui_for_mode_change(enabled=False)
 
-    def enter_rect_mask_mode(self):
+    def enter_cutter(self, cutter: Cutter):
         if not self._check_mask_limit():
             return
-        self.state.enter_rect_mask()
-        self.image_scroll_area.hide_rect_mask_apply_button()
+        self.state.enter_cutter(cutter)
+        cutter.enter(self._canvas_context)
         self._sync_ui_for_mode_change(enabled=False)
 
-    def enter_one_cut_mode(self):
-        if not self._check_mask_limit():
-            return
-        self.state.enter_one_cut()
-        self._sync_ui_for_mode_change(enabled=False)
-
-    def enter_polygon_mask_mode(self):
-        if not self._check_mask_limit():
-            return
-        self.state.enter_polygon_mask()
-        self._sync_ui_for_mode_change(enabled=False)
-
-    def close_polygon_draft(self):
-        if self.state.mode != ToolMode.POLYGON_MASK or self.state.phase != 0:
-            return
-        if not self.state.has_valid_polygon_draft:
-            return
-        # 剛封閉時預設切框內
-        self.state.polygon_invert = False
-        self.state.phase = 1
-        self.update_operation_hint()
-        self.image_display.restore_default_cursor()
-        self.image_display.update()
-
-    def apply_polygon_mask(self):
-        if not self.state.is_polygon_adjusting:
-            return
-        if self.state.apply_polygon_mask():
+    def commit_mask(self, mask: MaskItem) -> bool:
+        if self.state.add_mask(mask):
             self.exit_to_normal_mode()
+            return True
+        return False
 
     def exit_to_normal_mode(self):
+        if self.state.active_cutter is not None:
+            self.state.active_cutter.exit(self._canvas_context)
         self.state.exit_to_normal()
-        self.image_scroll_area.hide_rect_mask_apply_button()
+        self.image_scroll_area.hide_floating_action()
         self._sync_ui_for_mode_change(enabled=True)
 
     def handle_tool_left_click(self, click_pt: QPoint):
-        """處理作業模式下位移 < 6px 的原地點擊事件。"""
+        """處理框選範圍模式下位移 < 6px 的原地點擊事件。"""
         if self.state.mode == ToolMode.SELECT_BOX:
             if self.state.phase == 0:
                 self.state.crop_topleft = click_pt
@@ -428,46 +466,6 @@ class MainWindow(QMainWindow):
                 self.state.saved_crop_before_reselect = None
                 self.exit_to_normal_mode()
 
-        elif self.state.mode == ToolMode.RECT_MASK:
-            if self.state.phase == 0:
-                self.state.rect_mask_topleft = click_pt
-                self.state.phase = 1
-                self.update_operation_hint()
-                self.image_display.update()
-            elif self.state.phase == 1:
-                self.state.rect_mask_topleft, self.state.rect_mask_bottomright = normalize_points(
-                    self.state.rect_mask_topleft, click_pt
-                )
-                self.state.phase = 2
-                self.update_operation_hint()
-                self.image_display.restore_default_cursor()
-                self.image_display.update()
-                self.image_scroll_area.update_rect_mask_apply_button_pos()
-
-        elif self.state.mode == ToolMode.ONE_CUT:
-            if self.state.phase == 0:
-                self.state.one_cut_p1 = click_pt
-                self.state.one_cut_mouse_pos = click_pt
-                self.state.phase = 1
-                self.update_operation_hint()
-                self.image_display.update()
-            elif self.state.phase == 1:
-                self.state.one_cut_p2 = click_pt
-                self.state.one_cut_mouse_pos = click_pt
-                self.state.phase = 2
-                self.update_operation_hint()
-                self.image_display.update()
-            elif self.state.phase == 2:
-                self.show_crop_confirmation_dialog()
-
-        elif self.state.mode == ToolMode.POLYGON_MASK:
-            if self.state.phase == 0:
-                if not self.state.polygon_points or self.state.polygon_points[-1] != click_pt:
-                    self.state.polygon_points.append(click_pt)
-                    self.image_display.update()
-            elif self.state.phase == 1:
-                self.apply_polygon_mask()
-
     def handle_back_or_cancel(self):
         """所有作業模式統一的右鍵／Esc「上一步／退出」行為。"""
         if self.state.mode == ToolMode.SELECT_BOX:
@@ -479,68 +477,11 @@ class MainWindow(QMainWindow):
             else:
                 self.state.restore_saved_crop()
                 self.exit_to_normal_mode()
-
-        elif self.state.mode == ToolMode.RECT_MASK:
-            if self.state.phase == 2:
-                self.state.rect_mask_bottomright = None
-                self.state.phase = 1
-                self.image_scroll_area.hide_rect_mask_apply_button()
-                self.update_operation_hint()
-                self.image_display.restore_default_cursor()
-                self.image_display.update()
-            elif self.state.phase == 1:
-                self.state.rect_mask_topleft = None
-                self.state.phase = 0
-                self.update_operation_hint()
-                self.image_display.update()
-            else:
-                self.exit_to_normal_mode()
-
-        elif self.state.mode == ToolMode.POLYGON_MASK:
-            if self.state.phase == 1:
-                self.state.phase = 0
-                self.state.polygon_invert = False
-                self.update_operation_hint()
-                self.image_display.restore_default_cursor()
-                self.image_display.update()
-            elif self.state.polygon_points:
-                self.state.polygon_points.pop()
-                self.image_display.update()
-            else:
-                self.exit_to_normal_mode()
-
-        elif self.state.mode == ToolMode.ONE_CUT:
-            if self.state.phase == 2:
-                self.state.one_cut_p2 = None
-                self.state.phase = 1
-                self.update_operation_hint()
-                self.image_display.update()
-            elif self.state.phase == 1:
-                self.state.one_cut_p1 = None
-                self.state.phase = 0
-                self.update_operation_hint()
-                self.image_display.update()
-            else:
-                self.exit_to_normal_mode()
-
-        elif self.state.mode == ToolMode.POLYGON_MASK:
-            if self.state.phase == 1:
-                self.state.phase = 0
-                self.state.polygon_invert = False
-                self.update_operation_hint()
-                self.image_display.restore_default_cursor()
-                self.image_display.update()
-            elif self.state.polygon_points:
-                self.state.polygon_points.pop()
-                self.image_display.update()
-            else:
-                self.exit_to_normal_mode()
-
-    def apply_rect_mask(self):
-        if self.state.mode != ToolMode.RECT_MASK or not self.state.has_rect_mask_draft:
             return
-        self.state.apply_rect_mask()
-        self.exit_to_normal_mode()
+
+        if self.state.is_cutter_mode and self.state.active_cutter is not None:
+            if not self.state.active_cutter.on_back_or_cancel(self._canvas_context):
+                self.exit_to_normal_mode()
 
     def undo_last_mask(self):
         if self.state.undo_last_mask():
@@ -560,18 +501,6 @@ class MainWindow(QMainWindow):
         dialog.exec()
         if dialog.result_code == 'yes':
             self._clear_crop_selection_and_sync()
-
-    def show_crop_confirmation_dialog(self):
-        dialog = CropConfirmDialog(self)
-        dialog.exec()
-
-        if dialog.result_code == 'ok':
-            self.state.apply_one_cut_mask()
-            self.exit_to_normal_mode()
-        elif dialog.result_code == 'not_ready':
-            pass
-        elif dialog.result_code == 'abandon':
-            self.exit_to_normal_mode()
 
     # --- 來源與輸出資料夾 ---
 
@@ -789,26 +718,19 @@ class MainWindow(QMainWindow):
         if event.key() == Qt.Key.Key_Escape:
             self.handle_esc_pressed()
             event.accept()
-        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if self.state.is_rect_mask_adjusting:
-                self.apply_rect_mask()
+            return
+
+        if self.state.is_cutter_mode and self.state.active_cutter is not None:
+            if self.state.active_cutter.on_key_press(self._canvas_context, event.key()):
                 event.accept()
                 return
-            if self.state.mode == ToolMode.POLYGON_MASK:
-                if self.state.phase == 0 and self.state.has_valid_polygon_draft:
-                    self.close_polygon_draft()
-                    event.accept()
-                    return
-                if self.state.is_polygon_adjusting:
-                    self.apply_polygon_mask()
-                    event.accept()
-                    return
-            super().keyPressEvent(event)
+            event.accept()
+            return
+
+        if not self.state.is_normal:
+            event.accept()
         else:
-            if not self.state.is_normal:
-                event.accept()
-            else:
-                super().keyPressEvent(event)
+            super().keyPressEvent(event)
 
     def handle_esc_pressed(self):
         if not self.state.is_normal:

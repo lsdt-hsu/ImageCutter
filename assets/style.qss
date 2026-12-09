@@ -197,8 +197,8 @@ QPushButton#SettingsPickColorButton:hover {
     border-color: #6366f1;
 }
 
-/* Floating Apply Button for Rect Mask (semi-transparent dark pill for crisp contrast on white preview) */
-QPushButton#btn_apply_rect_mask {
+/* Floating Apply Button for Cutters (semi-transparent dark pill for crisp contrast on white preview) */
+QPushButton#btn_floating_apply {
     background-color: rgba(15, 23, 42, 200);
     color: #ffffff;
     border: 1.5px solid rgba(226, 232, 240, 180);
@@ -207,11 +207,11 @@ QPushButton#btn_apply_rect_mask {
     font-size: 12px;
     font-weight: 700;
 }
-QPushButton#btn_apply_rect_mask:hover {
+QPushButton#btn_floating_apply:hover {
     background-color: rgba(30, 41, 59, 230);
     border-color: #ffffff;
 }
-QPushButton#btn_apply_rect_mask:pressed {
+QPushButton#btn_floating_apply:pressed {
     background-color: rgba(15, 23, 42, 245);
     border-color: #34d399;
 }

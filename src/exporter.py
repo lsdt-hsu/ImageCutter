@@ -12,7 +12,8 @@ from src.constants import (
     EXT_TO_QT_FORMAT,
 )
 from src.utils import natural_sort_key_fn
-from src.mask_renderer import draw_mask_polygon
+from src.cutters.base import MaskItem
+from src.cutters.helpers import normalize_inclusive_rect
 
 
 class ExportError(Exception):
@@ -21,9 +22,7 @@ class ExportError(Exception):
 
 def normalize_crop_rect(p1: QPoint, p2: QPoint) -> tuple[int, int, int, int]:
     """將兩角點正規化為含端點的 (left, top, width, height)。"""
-    left, right = min(p1.x(), p2.x()), max(p1.x(), p2.x())
-    top, bottom = min(p1.y(), p2.y()), max(p1.y(), p2.y())
-    return left, top, right - left + 1, bottom - top + 1
+    return normalize_inclusive_rect(p1, p2)
 
 
 def resolve_export_target(source_path: str, export_format: str) -> tuple[str, str, int]:
@@ -74,7 +73,7 @@ def export_cropped_image(
     source_path: str,
     p1: QPoint,
     p2: QPoint,
-    applied_masks: list,
+    applied_masks: list[MaskItem],
     export_folder: str,
     export_format: str = DEFAULT_EXPORT_FORMAT,
     fallback_bg_color: str = DEFAULT_MASK_COLOR,
@@ -103,7 +102,7 @@ def export_cropped_image(
         image_painter = QPainter(original_image)
         image_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         for mask in applied_masks:
-            draw_mask_polygon(image_painter, mask, alpha=255, scale=1.0, margin_offset=0)
+            mask.draw(image_painter, alpha=255, scale=1.0, margin_offset=0.0)
         image_painter.end()
 
     cropped_image = original_image.copy(left, top, w, h)
