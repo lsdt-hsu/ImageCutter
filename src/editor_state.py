@@ -2,8 +2,13 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 from PyQt6.QtCore import QPoint
+from PyQt6.QtGui import QColor
 
-from src.constants import MAX_MASKS
+from src.constants import (
+    MAX_MASKS,
+    DEFAULT_MASK_COLOR,
+    DEFAULT_MASK_TRANSPARENT,
+)
 from src.exporter import normalize_crop_rect
 from src.utils import get_line_abc
 
@@ -45,8 +50,12 @@ class EditorState:
     phase: int = 0
     hovering_yellow_edge: bool = False
 
-    # 已套用的遮罩清單
+    # 已套用的遮罩清單（每筆遮罩獨立記錄建立當下的 transparent 與 color）
     applied_masks: list[dict] = field(default_factory=list)
+
+    # 當前新建遮罩使用的底色設定（變更設定不影響已套用的遮罩）
+    mask_color: QColor = field(default_factory=lambda: QColor(DEFAULT_MASK_COLOR))
+    mask_transparent: bool = DEFAULT_MASK_TRANSPARENT
 
     # 一般裁切選取框（黃框）
     crop_topleft: Optional[QPoint] = None
@@ -151,12 +160,28 @@ class EditorState:
                 self.rect_mask_topleft, self.rect_mask_bottomright
             )
 
+    def set_mask_style(self, color: QColor | str, transparent: bool):
+        c = QColor(color) if isinstance(color, str) else QColor(color)
+        if not c.isValid():
+            c = QColor(DEFAULT_MASK_COLOR)
+        c.setAlpha(255)
+        self.mask_color = c
+        self.mask_transparent = bool(transparent)
+
+    def _current_mask_style_dict(self) -> dict:
+        return {
+            'transparent': self.mask_transparent,
+            'color': self.mask_color.name(QColor.NameFormat.HexRgb),
+        }
+
     def apply_rect_mask(self) -> bool:
         if self.mode != ToolMode.RECT_MASK or not self.has_rect_mask_draft:
             return False
         left, top, w, h = normalize_crop_rect(self.rect_mask_topleft, self.rect_mask_bottomright)
         if w > 0 and h > 0:
-            self.applied_masks.append({'rect': (left, top, w, h)})
+            mask_entry = {'rect': (left, top, w, h)}
+            mask_entry.update(self._current_mask_style_dict())
+            self.applied_masks.append(mask_entry)
             return True
         return False
 
@@ -166,7 +191,9 @@ class EditorState:
         A, B, C = get_line_abc(self.one_cut_p1, self.one_cut_p2)
         xm, ym = self.one_cut_mouse_pos.x(), self.one_cut_mouse_pos.y()
         S = 1.0 if (A * xm + B * ym + C) >= 0 else -1.0
-        self.applied_masks.append({'line': (A, B, C), 'side': S})
+        mask_entry = {'line': (A, B, C), 'side': S}
+        mask_entry.update(self._current_mask_style_dict())
+        self.applied_masks.append(mask_entry)
         return True
 
     def undo_last_mask(self) -> bool:

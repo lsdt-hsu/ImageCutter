@@ -1,17 +1,27 @@
 import os
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QSplitter, QFrame, QMessageBox
+    QPushButton, QSplitter, QFrame, QMessageBox, QDialog
 )
-from PyQt6.QtGui import QPixmap, QKeySequence, QIcon, QShortcut
+from PyQt6.QtGui import QPixmap, QKeySequence, QIcon, QShortcut, QImageReader
 from PyQt6.QtCore import Qt, QSize, QPoint, QRect, QTimer, QDateTime
 
-from src.constants import ASSETS_DIR, VALID_IMAGE_EXTS, MAX_MASKS
+from src.constants import (
+    ASSETS_DIR,
+    VALID_IMAGE_EXTS,
+    MAX_MASKS,
+    EXPORT_FORMAT_PNG,
+)
 from src.utils import natural_sort_key_fn
 from src.settings_manager import SettingsManager
 from src.exporter import ExportError, export_cropped_image
 from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG, normalize_points
-from src.dialogs import CropConfirmDialog, RemoveSelectionConfirmDialog, ClearAllCropsConfirmDialog
+from src.dialogs import (
+    CropConfirmDialog,
+    RemoveSelectionConfirmDialog,
+    ClearAllCropsConfirmDialog,
+    SettingsDialog,
+)
 from src.widgets import (
     ImageDisplayLabel, ImageScrollArea, ExportSidebar, SourceSidebar,
     RadialMenuWidget, OperationHintWidget, SidebarToggleButton
@@ -43,6 +53,15 @@ class MainWindow(QMainWindow):
         self.export_folder = self.settings["export_folder"]
         self.selected_file_path = None     # Currently active displayed source image path
 
+        # 輸出格式與新建遮罩底色設定
+        self.export_format = self.settings["export_format"]
+        self.mask_transparent = self.settings["mask_transparent"]
+        self.mask_color = self.settings["mask_color"]
+
+        # GIF 提示狀態（僅於本次執行期間有效）
+        self._has_shown_gif_open_notice = False
+        self._has_shown_gif_save_notice_for_current = False
+
         # 記住左右側邊欄展開時的寬度，收合再展開時還原
         init_sizes = self.settings["splitter_sizes"]
         self._last_left_sidebar_width = max(180, init_sizes[0]) if len(init_sizes) >= 1 else 220
@@ -50,6 +69,7 @@ class MainWindow(QMainWindow):
 
         # 集中管理的畫布編輯狀態（工具模式、選取框、遮罩草稿與已套用遮罩）
         self.state = EditorState()
+        self.state.set_mask_style(self.mask_color, self.mask_transparent)
         self.last_esc_time = 0
 
         self.setup_ui()
@@ -118,6 +138,14 @@ class MainWindow(QMainWindow):
         self.btn_crop_export.clicked.connect(self.on_crop_export_clicked)
         self.btn_crop_export.hide()
         center_toolbar_layout.addWidget(self.btn_crop_export)
+
+        # 設定按鈕（點擊開啟設定對話框）
+        self.btn_settings = QPushButton("⚙ 設定")
+        self.btn_settings.setObjectName("btn_settings")
+        self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_settings.clicked.connect(self.open_settings_dialog)
+        self._update_settings_button_tooltip()
+        center_toolbar_layout.addWidget(self.btn_settings)
 
         # 右側邊欄開關按鈕
         self.btn_toggle_export_sidebar = SidebarToggleButton(side="right")
@@ -265,8 +293,28 @@ class MainWindow(QMainWindow):
         self.source_sidebar.set_interaction_enabled(enabled)
         self.export_sidebar.set_export_button_enabled(enabled)
         self.btn_crop_export.setEnabled(enabled)
+        self.btn_settings.setEnabled(enabled)
         self.shortcut_left.setEnabled(enabled)
         self.shortcut_right.setEnabled(enabled)
+
+    def _update_settings_button_tooltip(self):
+        fmt_label = "PNG" if self.export_format == EXPORT_FORMAT_PNG else "原格式"
+        color_label = "透明底色" if self.mask_transparent else self.mask_color.upper()
+        self.btn_settings.setToolTip(f"設定（{fmt_label}｜{color_label}）")
+
+    def open_settings_dialog(self):
+        dialog = SettingsDialog(
+            export_format=self.export_format,
+            mask_transparent=self.mask_transparent,
+            mask_color=self.mask_color,
+            parent=self,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.export_format, self.mask_transparent, self.mask_color = dialog.get_settings()
+            self.state.set_mask_style(self.mask_color, self.mask_transparent)
+            self._update_settings_button_tooltip()
+            self._persist_settings()
+            self.image_display.update()
 
     # --- 環形選單 ---
 
@@ -505,12 +553,42 @@ class MainWindow(QMainWindow):
             return
         self.select_source_image(index, scroll_sidebar=False)
 
+    def _is_special_gif(self, file_path: str) -> bool:
+        """檢查 GIF 是否為動態／多幀等特殊 GIF。"""
+        reader = QImageReader(file_path)
+        image_count = reader.imageCount()
+        if image_count > 1:
+            return True
+        if image_count <= 0 and reader.supportsAnimation():
+            if not reader.read().isNull() and reader.jumpToNextImage():
+                return True
+        return False
+
+    def _check_and_notify_gif_open(self, file_path: str):
+        if not file_path or not file_path.lower().endswith(".gif"):
+            return
+        if self._is_special_gif(file_path):
+            self._has_shown_gif_open_notice = True
+            QMessageBox.information(
+                self,
+                "GIF 檔案提示",
+                "此 GIF 檔案將以 PNG 處理。\n\n偵測到動態／特殊 GIF，僅能提供有限支援（僅載入首幀）。",
+            )
+        elif not self._has_shown_gif_open_notice:
+            self._has_shown_gif_open_notice = True
+            QMessageBox.information(
+                self,
+                "GIF 檔案提示",
+                "GIF 檔案將以 PNG 處理。",
+            )
+
     def select_source_image(self, index, scroll_sidebar: bool = True):
         if 0 <= index < len(self.source_images):
             if not self.state.is_normal:
                 self.exit_to_normal_mode()
             self.current_source_index = index
             self.selected_file_path = self.source_images[index]
+            self._has_shown_gif_save_notice_for_current = False
             self.state.clear_all_masks()
 
             pixmap = QPixmap(self.selected_file_path)
@@ -520,6 +598,7 @@ class MainWindow(QMainWindow):
                 scroll_into_view=scroll_sidebar
             )
             self.update_crop_export_button_visibility()
+            self._check_and_notify_gif_open(self.selected_file_path)
 
     def on_export_folder_changed(self, folder_path: str):
         self.export_folder = folder_path
@@ -557,10 +636,7 @@ class MainWindow(QMainWindow):
             self.last_x = self.x()
             self.last_y = self.y()
 
-    def closeEvent(self, event):
-        self.source_sidebar.stop_loader()
-        self.export_sidebar.stop_loader()
-
+    def _persist_settings(self):
         is_maximized = self.isMaximized()
         width = self.last_width if is_maximized else self.width()
         height = self.last_height if is_maximized else self.height()
@@ -586,9 +662,18 @@ class MainWindow(QMainWindow):
             "show_source_sidebar": self.source_sidebar.isVisible(),
             "show_export_sidebar": self.export_sidebar.isVisible(),
             "source_folder": self.source_folder,
-            "export_folder": self.export_folder
+            "export_folder": self.export_folder,
+            "export_format": self.export_format,
+            "mask_transparent": self.mask_transparent,
+            "mask_color": self.mask_color,
         }
+        self.settings = settings
         SettingsManager.save_settings(settings)
+
+    def closeEvent(self, event):
+        self.source_sidebar.stop_loader()
+        self.export_sidebar.stop_loader()
+        self._persist_settings()
         event.accept()
 
     # --- 導出裁切影像 ---
@@ -609,6 +694,14 @@ class MainWindow(QMainWindow):
         ):
             return
 
+        if (
+            self.selected_file_path
+            and self.selected_file_path.lower().endswith(".gif")
+            and not self._has_shown_gif_save_notice_for_current
+        ):
+            self._has_shown_gif_save_notice_for_current = True
+            QMessageBox.information(self, "GIF 輸出提示", "此 GIF 檔案將輸出成 PNG。")
+
         try:
             new_file_path, pixmap = export_cropped_image(
                 source_path=self.selected_file_path,
@@ -616,6 +709,8 @@ class MainWindow(QMainWindow):
                 p2=self.state.crop_bottomright,
                 applied_masks=self.state.applied_masks,
                 export_folder=self.export_folder,
+                export_format=self.export_format,
+                fallback_bg_color=self.mask_color,
             )
             self.export_sidebar.append_thumbnail(new_file_path, pixmap)
             self._clear_crop_selection_and_sync()

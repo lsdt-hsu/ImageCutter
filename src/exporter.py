@@ -1,9 +1,16 @@
 import os
 import re
-from PyQt6.QtGui import QImage, QPainter, QPixmap
+from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
 from PyQt6.QtCore import Qt, QPoint
 
-from src.constants import VALID_IMAGE_EXTS, THUMBNAIL_SIZE
+from src.constants import (
+    VALID_IMAGE_EXTS,
+    THUMBNAIL_SIZE,
+    EXPORT_FORMAT_PNG,
+    DEFAULT_EXPORT_FORMAT,
+    DEFAULT_MASK_COLOR,
+    EXT_TO_QT_FORMAT,
+)
 from src.utils import natural_sort_key_fn
 from src.mask_renderer import draw_mask_polygon
 
@@ -17,6 +24,22 @@ def normalize_crop_rect(p1: QPoint, p2: QPoint) -> tuple[int, int, int, int]:
     left, right = min(p1.x(), p2.x()), max(p1.x(), p2.x())
     top, bottom = min(p1.y(), p2.y()), max(p1.y(), p2.y())
     return left, top, right - left + 1, bottom - top + 1
+
+
+def resolve_export_target(source_path: str, export_format: str) -> tuple[str, str, int]:
+    """
+    依輸出格式設定與來源副檔名決定實際輸出的 (副檔名, Qt 格式名稱, 壓縮品質)。
+    GIF 在原格式設定下亦固定以 PNG 輸出。
+    """
+    if export_format == EXPORT_FORMAT_PNG:
+        return ".png", "PNG", -1
+
+    src_ext = os.path.splitext(source_path)[1].lower()
+    if src_ext == ".gif" or src_ext not in EXT_TO_QT_FORMAT:
+        return ".png", "PNG", -1
+
+    qt_fmt, quality = EXT_TO_QT_FORMAT[src_ext]
+    return src_ext, qt_fmt, quality
 
 
 def get_next_export_filename(export_folder: str, ext: str = ".png") -> str:
@@ -53,9 +76,11 @@ def export_cropped_image(
     p2: QPoint,
     applied_masks: list,
     export_folder: str,
+    export_format: str = DEFAULT_EXPORT_FORMAT,
+    fallback_bg_color: str = DEFAULT_MASK_COLOR,
 ) -> tuple[str, QPixmap]:
     """
-    讀取原圖、套用遮罩、裁切指定區域並以自動編號儲存為 PNG，同時回傳縮圖。
+    讀取原圖、依序套用各遮罩（依每筆遮罩獨立記錄的實色或全透明）、裁切指定區域並以自動編號儲存，同時回傳縮圖。
 
     Returns:
         (output_file_path, thumbnail_pixmap)
@@ -72,7 +97,9 @@ def export_cropped_image(
         raise ExportError("無法讀取原始影像。")
 
     if applied_masks:
-        original_image = original_image.convertToFormat(QImage.Format.Format_ARGB32)
+        original_image = original_image.convertToFormat(
+            QImage.Format.Format_ARGB32_Premultiplied
+        )
         image_painter = QPainter(original_image)
         image_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         for mask in applied_masks:
@@ -82,10 +109,24 @@ def export_cropped_image(
     cropped_image = original_image.copy(left, top, w, h)
     original_image = None
 
-    filename = get_next_export_filename(export_folder, ext=".png")
+    target_ext, qt_format, quality = resolve_export_target(source_path, export_format)
+
+    # 非透明格式（JPEG / BMP）若含有 Alpha 通道，先合成至不透明底色避免透明區變黑
+    if qt_format in ("JPEG", "BMP") and cropped_image.hasAlphaChannel():
+        bg = QColor(fallback_bg_color)
+        if not bg.isValid():
+            bg = QColor(DEFAULT_MASK_COLOR)
+        rgb_image = QImage(cropped_image.size(), QImage.Format.Format_RGB888)
+        rgb_image.fill(bg)
+        bg_painter = QPainter(rgb_image)
+        bg_painter.drawImage(0, 0, cropped_image)
+        bg_painter.end()
+        cropped_image = rgb_image
+
+    filename = get_next_export_filename(export_folder, ext=target_ext)
     new_file_path = os.path.join(export_folder, filename)
 
-    if not cropped_image.save(new_file_path, "PNG"):
+    if not cropped_image.save(new_file_path, qt_format, quality):
         raise ExportError("儲存剪裁影像失敗。")
 
     thumb_size = cropped_image.size().scaled(

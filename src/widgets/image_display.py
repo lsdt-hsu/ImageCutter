@@ -1,8 +1,13 @@
 import math
 from PyQt6.QtWidgets import QLabel, QScrollArea, QPushButton
-from PyQt6.QtGui import QPixmap, QPen, QColor, QPainter, QCursor
+from PyQt6.QtGui import QBrush, QImage, QPixmap, QPen, QColor, QPainter, QCursor
 from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QPoint, pyqtSignal
 
+from src.constants import (
+    CHECKERBOARD_TILE_SIZE,
+    CHECKERBOARD_COLOR_LIGHT,
+    CHECKERBOARD_COLOR_DARK,
+)
 from src.utils import get_line_abc, get_line_intersections
 from src.mask_renderer import draw_mask_polygon
 from src.editor_state import EditorState, ToolMode
@@ -39,6 +44,10 @@ class ImageDisplayLabel(QLabel):
         self.setMinimumSize(100, 100)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.original_pixmap = None
+        self._scaled_pixmap = None
+        self._composited_cache: QImage | None = None
+        self._composited_cache_key = None
+        self._checkerboard_brush: QBrush | None = None
         self.zoom_progress = 0.0
         self.setText("請點擊「來源...」以載入影像")
         self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
@@ -65,6 +74,9 @@ class ImageDisplayLabel(QLabel):
             _old = self.original_pixmap
             self.original_pixmap = None
             del _old  # 強制觸發 C++ 端 pixel buffer 釋放
+        self._scaled_pixmap = None
+        self._composited_cache = None
+        self._composited_cache_key = None
         self.original_pixmap = pixmap
 
         # 切換影像時，清除所有選取與互動狀態
@@ -85,6 +97,8 @@ class ImageDisplayLabel(QLabel):
             self.setFixedSize(QSize())
             super().setPixmap(QPixmap())
         else:
+            self.setText("")
+            super().setPixmap(QPixmap())
             self.reset_zoom()
             self.update_image()
 
@@ -256,30 +270,131 @@ class ImageDisplayLabel(QLabel):
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation
                 )
-                super().setPixmap(scaled)
+                self._scaled_pixmap = scaled
             else:
-                super().setPixmap(self.original_pixmap)
+                self._scaled_pixmap = self.original_pixmap
 
+            self._composited_cache = None
+            self._composited_cache_key = None
+            self.update()
             self.overlay_layout_changed.emit()
 
-    def paintEvent(self, event):
-        super().paintEvent(event)
+    def _get_checkerboard_brush(self) -> QBrush:
+        if self._checkerboard_brush is None:
+            tile = CHECKERBOARD_TILE_SIZE
+            pm = QPixmap(tile * 2, tile * 2)
+            p = QPainter(pm)
+            light = QColor(CHECKERBOARD_COLOR_LIGHT)
+            dark = QColor(CHECKERBOARD_COLOR_DARK)
+            p.fillRect(0, 0, tile, tile, light)
+            p.fillRect(tile, tile, tile, tile, light)
+            p.fillRect(tile, 0, tile, tile, dark)
+            p.fillRect(0, tile, tile, tile, dark)
+            p.end()
+            self._checkerboard_brush = QBrush(pm)
+        return self._checkerboard_brush
 
-        if not self.original_pixmap or self.original_pixmap.isNull():
+    def _get_composited_image(self, scale: float) -> QImage:
+        """取得離屏合成（縮放原圖 + 所有已套用遮罩）的快取 QImage，確保透明遮罩可正確透出下方棋盤格。"""
+        base_pm = self._scaled_pixmap
+        mask_sig = tuple(
+            (m.get('rect'), m.get('line'), m.get('side'), m.get('transparent'), m.get('color'))
+            for m in self.state.applied_masks
+        )
+        cache_key = (id(base_pm), base_pm.width(), base_pm.height(), mask_sig)
+
+        if self._composited_cache is not None and self._composited_cache_key == cache_key:
+            return self._composited_cache
+
+        img = QImage(base_pm.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.drawPixmap(0, 0, base_pm)
+        for mask in self.state.applied_masks:
+            draw_mask_polygon(p, mask, alpha=255, scale=scale, margin_offset=0.0)
+        p.end()
+
+        self._composited_cache = img
+        self._composited_cache_key = cache_key
+        return img
+
+    def paintEvent(self, event):
+        if not self.original_pixmap or self.original_pixmap.isNull() or not self._scaled_pixmap:
+            super().paintEvent(event)
             return
 
         scale = self.get_current_scale()
+        img_w = float(self._scaled_pixmap.width())
+        img_h = float(self._scaled_pixmap.height())
+        img_rect = QRectF(8.0, 8.0, img_w, img_h)
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setClipRect(img_rect)
 
-        img_w = self.original_pixmap.width() * scale
-        img_h = self.original_pixmap.height() * scale
-        painter.setClipRect(QRectF(8, 8, img_w, img_h))
+        # 0. 圖片下方繪製淺灰棋盤格底色（用於辨識原圖與遮罩的透明區）
+        painter.save()
+        painter.setBrushOrigin(8, 8)
+        painter.fillRect(img_rect, self._get_checkerboard_brush())
+        painter.restore()
 
-        # 1. 繪製已套用的遮罩 (不透明白 alpha = 255)
-        for mask in self.state.applied_masks:
-            draw_mask_polygon(painter, mask, alpha=255, scale=scale, margin_offset=8)
+        # 1. 準備已套用遮罩的離屏圖層（若當前草稿為透明遮罩，於離屏圖層上做半透明擦除預覽）
+        base_img = self._get_composited_image(scale)
+        preview_mask = None
+        preview_alpha = 178
+        if self.state.mode == ToolMode.ONE_CUT:
+            if (
+                self.state.phase == 2
+                and self.state.one_cut_p1
+                and self.state.one_cut_p2
+                and self.state.one_cut_mouse_pos
+            ):
+                A, B, C = get_line_abc(self.state.one_cut_p1, self.state.one_cut_p2)
+                xm, ym = self.state.one_cut_mouse_pos.x(), self.state.one_cut_mouse_pos.y()
+                S = 1.0 if (A * xm + B * ym + C) >= 0 else -1.0
+                preview_mask = {'line': (A, B, C), 'side': S}
+                preview_alpha = 178
+        elif self.state.mode == ToolMode.RECT_MASK:
+            if self.state.has_rect_mask_draft:
+                tl, br = self.state.rect_mask_topleft, self.state.rect_mask_bottomright
+                left, top = min(tl.x(), br.x()), min(tl.y(), br.y())
+                w, h = abs(br.x() - tl.x()), abs(br.y() - tl.y())
+                preview_mask = {'rect': (left, top, w, h)}
+                preview_alpha = 178
+            elif self.state.rect_mask_topleft is not None and self._hover_img_pos is not None:
+                tl, br = self.state.rect_mask_topleft, self._hover_img_pos
+                left, top = min(tl.x(), br.x()), min(tl.y(), br.y())
+                w, h = abs(br.x() - tl.x()), abs(br.y() - tl.y())
+                preview_mask = {'rect': (left, top, w, h)}
+                preview_alpha = 110
+
+        if preview_mask is not None and self.state.mask_transparent:
+            display_img = base_img.copy()
+            p_prev = QPainter(display_img)
+            p_prev.setRenderHint(QPainter.RenderHint.Antialiasing)
+            draw_mask_polygon(
+                p_prev,
+                preview_mask,
+                alpha=preview_alpha,
+                scale=scale,
+                margin_offset=0.0,
+                transparent=True,
+            )
+            p_prev.end()
+            painter.drawImage(QPointF(8.0, 8.0), display_img)
+        else:
+            painter.drawImage(QPointF(8.0, 8.0), base_img)
+            if preview_mask is not None:
+                draw_mask_polygon(
+                    painter,
+                    preview_mask,
+                    alpha=preview_alpha,
+                    scale=scale,
+                    margin_offset=8.0,
+                    color=self.state.mask_color,
+                    transparent=False,
+                )
 
         def draw_marker(cx, cy):
             pen_black = QPen(QColor("black"), 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
@@ -292,15 +407,8 @@ class ImageDisplayLabel(QLabel):
             painter.drawLine(cx - 10, cy, cx + 10, cy)
             painter.drawLine(cx, cy - 10, cx, cy + 10)
 
-        # 2. 一刀切模式即時指示線與預覽遮罩
+        # 2. 一刀切模式即時指示線與起點標記
         if self.state.mode == ToolMode.ONE_CUT:
-            if self.state.phase == 2 and self.state.one_cut_p1 and self.state.one_cut_p2 and self.state.one_cut_mouse_pos:
-                A, B, C = get_line_abc(self.state.one_cut_p1, self.state.one_cut_p2)
-                xm, ym = self.state.one_cut_mouse_pos.x(), self.state.one_cut_mouse_pos.y()
-                S = 1.0 if (A * xm + B * ym + C) >= 0 else -1.0
-                preview_mask = {'line': (A, B, C), 'side': S}
-                draw_mask_polygon(painter, preview_mask, alpha=178, scale=scale, margin_offset=8)
-
             if self.state.one_cut_p1:
                 p1 = self.state.one_cut_p1
                 p2 = self.state.one_cut_mouse_pos if self.state.phase == 1 else self.state.one_cut_p2
@@ -336,7 +444,7 @@ class ImageDisplayLabel(QLabel):
                 cy = int(round(8 + self.state.one_cut_p1.y() * scale))
                 draw_marker(cx, cy)
 
-        # 3. 方塊遮罩模式預覽（半透明白色隱含白色覆蓋效果，搭配深淺雙色虛線邊框確保白底與深底皆可辨識邊界）
+        # 3. 方塊遮罩模式邊框與起點標記（深淺雙色虛線邊框確保白底、深底與棋盤格皆可辨識邊界）
         if self.state.mode == ToolMode.RECT_MASK:
             if self.state.has_rect_mask_draft:
                 rw_left, rw_top, rw_right, rw_bottom = self.get_rect_widget_coords(
@@ -344,10 +452,9 @@ class ImageDisplayLabel(QLabel):
                 )
                 rect_mask = QRectF(rw_left, rw_top, rw_right - rw_left, rw_bottom - rw_top)
                 painter.save()
-                painter.setBrush(QColor(255, 255, 255, 178))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(QColor("#0f172a"), 4, Qt.PenStyle.DashLine))
                 painter.drawRect(rect_mask)
-                painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(QColor("#f59e0b"), 2, Qt.PenStyle.DashLine))
                 painter.drawRect(rect_mask)
                 painter.restore()
@@ -358,10 +465,9 @@ class ImageDisplayLabel(QLabel):
                     )
                     rect_preview = QRectF(rw_left, rw_top, rw_right - rw_left, rw_bottom - rw_top)
                     painter.save()
-                    painter.setBrush(QColor(255, 255, 255, 110))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.setPen(QPen(QColor("#0f172a"), 4, Qt.PenStyle.DashLine))
                     painter.drawRect(rect_preview)
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.setPen(QPen(QColor("#f59e0b"), 2, Qt.PenStyle.DashLine))
                     painter.drawRect(rect_preview)
                     painter.restore()

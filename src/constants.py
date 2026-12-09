@@ -9,6 +9,38 @@ ASSETS_DIR = os.path.join(PROJECT_ROOT, "assets")
 # 支援的影像副檔名
 VALID_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif')
 
+# 輸出格式設定
+EXPORT_FORMAT_PNG = "png"
+EXPORT_FORMAT_ORIGINAL = "original"
+VALID_EXPORT_FORMATS = (EXPORT_FORMAT_PNG, EXPORT_FORMAT_ORIGINAL)
+
+# 預設輸出與遮罩底色設定（預設 PNG + 全透明，實色備援為白色）
+DEFAULT_EXPORT_FORMAT = EXPORT_FORMAT_PNG
+DEFAULT_MASK_TRANSPARENT = True
+DEFAULT_MASK_COLOR = "#ffffff"
+
+# 設定對話框預設常用色塊
+MASK_COLOR_PRESETS = (
+    ("#ffffff", "白色"),
+    ("#000000", "黑色"),
+    ("#cbd5e1", "淺灰"),
+    ("#334155", "深灰"),
+)
+
+# 副檔名對應 Qt 儲存格式與品質（GIF 由程式強制改以 PNG 輸出）
+EXT_TO_QT_FORMAT = {
+    ".png": ("PNG", -1),
+    ".jpg": ("JPEG", 95),
+    ".jpeg": ("JPEG", 95),
+    ".bmp": ("BMP", -1),
+    ".webp": ("WEBP", 95),
+}
+
+# 中央操作區圖片下方淺灰棋盤格設定
+CHECKERBOARD_TILE_SIZE = 8
+CHECKERBOARD_COLOR_LIGHT = "#e2e8f0"
+CHECKERBOARD_COLOR_DARK = "#cbd5e1"
+
 # 縮圖最大尺寸 (px)
 THUMBNAIL_SIZE = 320
 

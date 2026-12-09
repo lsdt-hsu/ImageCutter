@@ -134,6 +134,69 @@ QPushButton#btn_crop_export:pressed {
     border-color: #059669;
 }
 
+QPushButton#btn_settings {
+    background-color: #334155;
+    color: #e2e8f0;
+    border: 1px solid #475569;
+    padding: 6px 10px;
+}
+QPushButton#btn_settings:hover {
+    background-color: #475569;
+    border-color: #64748b;
+}
+QPushButton#btn_settings:pressed {
+    background-color: #1e293b;
+    border-color: #475569;
+}
+
+/* Settings Dialog */
+QDialog {
+    background-color: #0f172a;
+}
+QGroupBox#SettingsGroupBox {
+    background-color: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    margin-top: 10px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #f1f5f9;
+}
+QGroupBox#SettingsGroupBox::title {
+    subcontrol-origin: margin;
+    left: 12px;
+    padding: 0 6px;
+}
+QRadioButton {
+    font-size: 13px;
+    color: #e2e8f0;
+    spacing: 8px;
+}
+QRadioButton:disabled {
+    color: #64748b;
+}
+QLabel#SettingsHexLabel {
+    font-family: Consolas, monospace;
+    font-size: 12px;
+    font-weight: 600;
+    color: #cbd5e1;
+}
+QLabel#SettingsHintLabel {
+    font-size: 11px;
+    color: #94a3b8;
+}
+QPushButton#SettingsPickColorButton {
+    background-color: #334155;
+    color: #e2e8f0;
+    border: 1px solid #475569;
+    padding: 4px 10px;
+    font-size: 12px;
+}
+QPushButton#SettingsPickColorButton:hover {
+    background-color: #475569;
+    border-color: #6366f1;
+}
+
 /* Floating Apply Button for Rect Mask (semi-transparent dark pill for crisp contrast on white preview) */
 QPushButton#btn_apply_rect_mask {
     background-color: rgba(15, 23, 42, 200);

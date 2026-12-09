@@ -1,10 +1,48 @@
 import math
-from PyQt6.QtGui import QColor, QPolygonF
+from PyQt6.QtGui import QColor, QPainter, QPolygonF
 from PyQt6.QtCore import Qt, QRectF, QPointF
 
+from src.constants import DEFAULT_MASK_COLOR
 
-def draw_mask_polygon(painter, mask: dict, alpha: int, scale: float, margin_offset: float = 8.0):
-    """在指定的 QPainter 上繪製方塊遮罩或半平面（一刀切）白色遮罩。"""
+
+def _configure_mask_painter(
+    painter: QPainter,
+    *,
+    alpha: int,
+    color: QColor | str | None,
+    transparent: bool,
+):
+    """依遮罩是否透明設定 QPainter 的混合模式與筆刷。"""
+    painter.setPen(Qt.PenStyle.NoPen)
+    if transparent:
+        if alpha >= 255:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+            painter.setBrush(QColor(0, 0, 0, 0))
+        else:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+            painter.setBrush(QColor(0, 0, 0, max(0, min(255, alpha))))
+    else:
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        c = QColor(color) if color is not None else QColor(DEFAULT_MASK_COLOR)
+        if not c.isValid():
+            c = QColor(DEFAULT_MASK_COLOR)
+        c.setAlpha(max(0, min(255, alpha)))
+        painter.setBrush(c)
+
+
+def draw_mask_polygon(
+    painter: QPainter,
+    mask: dict,
+    alpha: int = 255,
+    scale: float = 1.0,
+    margin_offset: float = 8.0,
+    color: QColor | str | None = None,
+    transparent: bool | None = None,
+):
+    """在指定的 QPainter 上繪製方塊遮罩或半平面（一刀切）遮罩（支援實色與全透明）。"""
+    is_transparent = bool(mask.get('transparent', False)) if transparent is None else bool(transparent)
+    mask_color = mask.get('color', DEFAULT_MASK_COLOR) if color is None else color
+
     if 'rect' in mask:
         left, top, w, h = mask['rect']
         r_left = margin_offset + left * scale
@@ -12,8 +50,12 @@ def draw_mask_polygon(painter, mask: dict, alpha: int, scale: float, margin_offs
         r_w = w * scale
         r_h = h * scale
         painter.save()
-        painter.setBrush(QColor(255, 255, 255, alpha))
-        painter.setPen(Qt.PenStyle.NoPen)
+        _configure_mask_painter(
+            painter,
+            alpha=alpha,
+            color=mask_color,
+            transparent=is_transparent,
+        )
         painter.drawRect(QRectF(r_left, r_top, r_w, r_h))
         painter.restore()
         return
@@ -56,7 +98,11 @@ def draw_mask_polygon(painter, mask: dict, alpha: int, scale: float, margin_offs
     poly = QPolygonF([p1, p2, p3, p4])
 
     painter.save()
-    painter.setBrush(QColor(255, 255, 255, alpha))
-    painter.setPen(Qt.PenStyle.NoPen)
+    _configure_mask_painter(
+        painter,
+        alpha=alpha,
+        color=mask_color,
+        transparent=is_transparent,
+    )
     painter.drawPolygon(poly)
     painter.restore()

@@ -1,15 +1,41 @@
 import os
 import json
+from PyQt6.QtGui import QColor
 from src.constants import (
     SETTINGS_FILE,
     DEFAULT_WIN_WIDTH,
     DEFAULT_WIN_HEIGHT,
     DEFAULT_WIN_X,
     DEFAULT_WIN_Y,
+    EXPORT_FORMAT_PNG,
+    VALID_EXPORT_FORMATS,
+    DEFAULT_EXPORT_FORMAT,
+    DEFAULT_MASK_TRANSPARENT,
+    DEFAULT_MASK_COLOR,
 )
 
 
 class SettingsManager:
+    @staticmethod
+    def _normalize_export_format(fmt) -> str:
+        if isinstance(fmt, str) and fmt in VALID_EXPORT_FORMATS:
+            return fmt
+        return DEFAULT_EXPORT_FORMAT
+
+    @staticmethod
+    def _normalize_mask_color(color_str) -> str:
+        if isinstance(color_str, str):
+            c = QColor(color_str)
+            if c.isValid():
+                return c.name(QColor.NameFormat.HexRgb)
+        return DEFAULT_MASK_COLOR
+
+    @staticmethod
+    def _normalize_mask_transparent(transparent, export_format: str) -> bool:
+        if export_format != EXPORT_FORMAT_PNG:
+            return False
+        return bool(transparent)
+
     @staticmethod
     def _normalize_splitter_sizes(sizes):
         default_sizes = [220, 660, 220]
@@ -36,7 +62,10 @@ class SettingsManager:
             "show_source_sidebar": True,
             "show_export_sidebar": True,
             "source_folder": "",
-            "export_folder": ""
+            "export_folder": "",
+            "export_format": DEFAULT_EXPORT_FORMAT,
+            "mask_transparent": DEFAULT_MASK_TRANSPARENT,
+            "mask_color": DEFAULT_MASK_COLOR,
         }
         if os.path.exists(SETTINGS_FILE):
             try:
@@ -47,6 +76,16 @@ class SettingsManager:
                 print(f"Error loading settings: {e}")
         defaults["splitter_sizes"] = SettingsManager._normalize_splitter_sizes(
             defaults.get("splitter_sizes")
+        )
+        defaults["export_format"] = SettingsManager._normalize_export_format(
+            defaults.get("export_format")
+        )
+        defaults["mask_color"] = SettingsManager._normalize_mask_color(
+            defaults.get("mask_color")
+        )
+        defaults["mask_transparent"] = SettingsManager._normalize_mask_transparent(
+            defaults.get("mask_transparent"),
+            defaults["export_format"],
         )
         return defaults
 
