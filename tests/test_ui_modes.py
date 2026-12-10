@@ -25,6 +25,7 @@ from src.dialogs import LowResolutionPromptDialog, SettingsDialog
 from src.main_window import MainWindow
 from src.settings_manager import SettingsManager
 from src.widgets.thumbnail import ThumbnailDelegate, ThumbnailListModel
+from src.widgets.toolbar_hint import MouseButtonIcon
 from tests.helpers import ensure_qapp
 
 
@@ -615,6 +616,21 @@ class TestUIModes(unittest.TestCase):
         delegate.set_compact_mode(False)
         self.assertEqual(delegate.outer_h_margin, 8)
         self.assertEqual(delegate.inner_padding, 6)
+
+    def test_mouse_button_icon_highlight_color(self):
+        expected = QColor("#f59e0b").name()
+
+        left_icon = MouseButtonIcon(highlight="left")
+        left_img = QImage(left_icon.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        left_img.fill(Qt.GlobalColor.transparent)
+        left_icon.render(left_img)
+        self.assertEqual(left_img.pixelColor(5, 5).name(), expected)
+
+        right_icon = MouseButtonIcon(highlight="right")
+        right_img = QImage(right_icon.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        right_img.fill(Qt.GlobalColor.transparent)
+        right_icon.render(right_img)
+        self.assertEqual(right_img.pixelColor(11, 5).name(), expected)
 
 
 if __name__ == "__main__":

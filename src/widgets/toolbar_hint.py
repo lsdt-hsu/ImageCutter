@@ -50,11 +50,9 @@ class MouseButtonIcon(QWidget):
             painter.setClipPath(clip_path)
             if self._highlight == 'left':
                 hi_rect = QRectF(1.5 * sx, 1.5 * sy, 6.5 * sx, 9.0 * sy)
-                hi_color = QColor('#6366f1')
             else:
                 hi_rect = QRectF(8.0 * sx, 1.5 * sy, 6.5 * sx, 9.0 * sy)
-                hi_color = QColor('#f59e0b')
-            painter.fillRect(hi_rect, hi_color)
+            painter.fillRect(hi_rect, QColor('#f59e0b'))
             painter.restore()
 
         # 滑鼠外框與分線
