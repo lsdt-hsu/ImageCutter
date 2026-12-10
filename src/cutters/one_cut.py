@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from PyQt6.QtCore import QPoint, QPointF, Qt
-from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from src.cutters.base import CanvasContext, Cutter, MaskItem
@@ -336,13 +336,50 @@ class OneCutCutter(Cutter):
         color: QColor,
     ) -> None:
         painter.save()
-        pen = QPen(color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
+
+        # 保留側（左下半，實線外框）
+        keep_poly = QPolygonF([
+            QPointF(cx - 4.8, cy - 7.2),
+            QPointF(cx - 8.8, cy - 7.2),
+            QPointF(cx - 8.8, cy + 7.6),
+            QPointF(cx + 3.2, cy + 7.6),
+        ])
+        keep_pen = QPen(color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(keep_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        # 兩個指環（左下）
-        painter.drawEllipse(QPointF(cx - 7.5, cy - 5.5), 3.6, 3.6)
-        painter.drawEllipse(QPointF(cx - 7.5, cy + 5.5), 3.6, 3.6)
-        # 交叉刀刃（向右延伸）
-        painter.drawLine(QPointF(cx - 4.2, cy - 4.0), QPointF(cx + 10.5, cy + 5.5))
-        painter.drawLine(QPointF(cx - 4.2, cy + 4.0), QPointF(cx + 10.5, cy - 5.5))
+        painter.drawPolyline(keep_poly)
+
+        # 切除側（右上半，錯位＋半透明底色＋虛線外框）
+        cut_poly = QPolygonF([
+            QPointF(cx - 2.4, cy - 8.6),
+            QPointF(cx + 9.6, cy - 8.6),
+            QPointF(cx + 9.6, cy + 6.2),
+            QPointF(cx + 5.6, cy + 6.2),
+        ])
+        fill_color = QColor(color)
+        fill_color.setAlpha(int(round(color.alpha() * 0.15)))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(fill_color))
+        painter.drawPolygon(cut_poly)
+
+        dash_color = QColor(color)
+        dash_color.setAlpha(int(round(color.alpha() * 0.60)))
+        dash_pen = QPen(dash_color, 1.6, Qt.PenStyle.CustomDashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        dash_pen.setDashPattern([1.5, 1.25])
+        painter.setPen(dash_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPolyline(cut_poly)
+
+        # 斜向貫穿主切線（\ 方向）
+        line_pen = QPen(color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(line_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawLine(QPointF(cx - 6.0, cy - 10.2), QPointF(cx + 6.0, cy + 10.2))
+
+        # 線上 2 顆實心控制點
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(color))
+        painter.drawEllipse(QPointF(cx - 2.9, cy - 4.9), 2.15, 2.15)
+        painter.drawEllipse(QPointF(cx + 2.9, cy + 4.9), 2.15, 2.15)
+
         painter.restore()
