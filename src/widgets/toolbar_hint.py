@@ -2,6 +2,8 @@ from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QSizePolicy
 from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath
 from PyQt6.QtCore import Qt, QRectF, QSize
 
+from src.i18n import t
+
 
 class MouseButtonIcon(QWidget):
     """繪製簡潔的滑鼠示意小圖示，可高亮左鍵或右鍵。"""
@@ -119,7 +121,7 @@ class OperationHintWidget(QWidget):
         super().__init__(parent)
         self._compact_mode = False
         self._mode_state = "normal"  # "normal", "hover_yellow", "tool"
-        self._stored_tool = ("", "", "→ 返回", "amber", "", "")
+        self._stored_tool = ("", "", t("hint.return"), "amber", "", "")
 
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(6, 0, 6, 0)
@@ -186,6 +188,9 @@ class OperationHintWidget(QWidget):
                 compact_left_text=c_left or None,
             )
 
+    def retranslate_ui(self) -> None:
+        self._refresh_current_hint()
+
     def _set_left_group_visible(self, visible: bool):
         self.icon_left.setVisible(visible)
         self.lbl_left.setVisible(visible)
@@ -195,27 +200,31 @@ class OperationHintWidget(QWidget):
         self._mode_state = "normal"
         self.lbl_badge.hide()
         self._set_left_group_visible(False)
-        self.lbl_right.setText("→ 選單" if self._compact_mode else "→ 環形選單")
-        self.setToolTip("右鍵點擊畫布開啟環形選單")
+        self.lbl_right.setText(t("hint.normal_right_compact") if self._compact_mode else t("hint.normal_right"))
+        self.setToolTip(t("hint.normal_tooltip"))
 
     def set_hover_yellow_edge_hint(self):
         self._mode_state = "hover_yellow"
         self.lbl_badge.hide()
         self._set_left_group_visible(True)
-        self.lbl_left.setText("拖曳微調")
-        self.lbl_right.setText("→ 移除" if self._compact_mode else "→ 移除框選")
-        self.setToolTip("左鍵拖曳微調框選範圍｜右鍵移除框選")
+        self.lbl_left.setText(t("hint.hover_yellow_left"))
+        self.lbl_right.setText(
+            t("hint.hover_yellow_right_compact") if self._compact_mode else t("hint.hover_yellow_right")
+        )
+        self.setToolTip(t("hint.hover_yellow_tooltip"))
 
     def set_mode_hint(
         self,
         badge_text: str,
         left_text: str,
-        right_text: str = "→ 返回",
+        right_text: str | None = None,
         accent: str = "amber",
         *,
         compact_badge_text: str | None = None,
         compact_left_text: str | None = None,
     ):
+        if right_text is None:
+            right_text = t("hint.return")
         self._mode_state = "tool"
         self._stored_tool = (
             badge_text,

@@ -6,6 +6,7 @@ from PyQt6.QtCore import Qt, QPoint, QPointF, QRectF, QTimer, pyqtSignal
 
 from src.cutters import create_default_cutter_registry
 from src.cutters.base import Cutter
+from src.i18n import t
 
 
 class RadialMenuWidget(QWidget):
@@ -114,12 +115,18 @@ class RadialMenuWidget(QWidget):
         self._hovered_id = None
         self.update()
 
+    def retranslate_ui(self) -> None:
+        self._rebuild_sectors()
+        if self._compact_mode:
+            self._rebuild_toolbar_layout(None)
+        self.update()
+
     def _rebuild_sectors(self) -> None:
         """重建雙圈固定幾何：內圈 3 鍵（120°）＋ 外圈固定 8 格（45°）。"""
         self.inner_sectors = [
             {
                 'id': 'select_box',
-                'label': '框選範圍',
+                'label': t('radial.select_box'),
                 'accent': QColor(self._INNER_COLOR),
                 'cutter': None,
                 'ring': 'inner',
@@ -131,7 +138,7 @@ class RadialMenuWidget(QWidget):
             },
             {
                 'id': 'undo',
-                'label': '復原 (Undo)',
+                'label': t('radial.undo'),
                 'accent': QColor(self._INNER_COLOR),
                 'cutter': None,
                 'ring': 'inner',
@@ -143,7 +150,7 @@ class RadialMenuWidget(QWidget):
             },
             {
                 'id': 'redo',
-                'label': '重做 (Redo)',
+                'label': t('radial.redo'),
                 'accent': QColor(self._INNER_COLOR),
                 'cutter': None,
                 'ring': 'inner',
@@ -199,9 +206,9 @@ class RadialMenuWidget(QWidget):
             else:
                 total = self.page_count
                 if total > 1:
-                    page_label = f'切換裁切器分頁 ({self._current_page + 1}/{total}｜Space)'
+                    page_label = t('radial.page_multi', current=self._current_page + 1, total=total)
                 else:
-                    page_label = '切換裁切器分頁（目前僅 1 頁）'
+                    page_label = t('radial.page_single')
                 outer.append(
                     {
                         'id': 'next_page',
@@ -247,9 +254,9 @@ class RadialMenuWidget(QWidget):
 
         items: list[dict] = []
         top_actions = [
-            ('select_box', '框選範圍', QColor(self._INNER_COLOR), None, 'action'),
-            ('undo', '復原 (Undo)', QColor(self._INNER_COLOR), None, 'action'),
-            ('redo', '重做 (Redo)', QColor(self._INNER_COLOR), None, 'action'),
+            ('select_box', t('radial.select_box'), QColor(self._INNER_COLOR), None, 'action'),
+            ('undo', t('radial.undo'), QColor(self._INNER_COLOR), None, 'action'),
+            ('redo', t('radial.redo'), QColor(self._INNER_COLOR), None, 'action'),
         ]
         for col, (tid, label, accent, cutter, kind) in enumerate(top_actions):
             rx = left_x + col * (btn_size + btn_gap)
@@ -268,7 +275,7 @@ class RadialMenuWidget(QWidget):
         items.append(
             {
                 'id': 'center',
-                'label': '關閉選單',
+                'label': t('radial.close_menu'),
                 'accent': QColor('#475569'),
                 'cutter': None,
                 'slot_kind': 'close',
@@ -457,7 +464,7 @@ class RadialMenuWidget(QWidget):
         if target_id is None or self._is_empty_target(target_id):
             return ''
         if target_id == 'center':
-            return '關閉選單'
+            return t('radial.close_menu')
         item = self._find_target_item(target_id)
         if item is None:
             return ''

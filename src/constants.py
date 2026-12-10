@@ -5,6 +5,31 @@ import os
 # 專案根目錄與資源目錄
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS_DIR = os.path.join(PROJECT_ROOT, "assets")
+LOCALES_DIR = os.path.join(ASSETS_DIR, "locales")
+
+# 多國語言設定
+LANG_ZH_TW = "zh_TW"
+LANG_ZH_CN = "zh_CN"
+LANG_EN = "en"
+LANG_JA = "ja"
+LANG_KO = "ko"
+
+SUPPORTED_LANGUAGES = (
+    LANG_ZH_TW,
+    LANG_ZH_CN,
+    LANG_EN,
+    LANG_JA,
+    LANG_KO,
+)
+DEFAULT_LANGUAGE = LANG_EN
+
+LANGUAGE_DISPLAY_NAMES = {
+    LANG_ZH_TW: "繁體中文",
+    LANG_ZH_CN: "简体中文",
+    LANG_EN: "English",
+    LANG_JA: "日本語",
+    LANG_KO: "한국어",
+}
 
 # 支援的影像副檔名
 VALID_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif')
@@ -21,10 +46,10 @@ DEFAULT_MASK_COLOR = "#ffffff"
 
 # 設定對話框預設常用色塊
 MASK_COLOR_PRESETS = (
-    ("#ffffff", "白色"),
-    ("#000000", "黑色"),
-    ("#cbd5e1", "淺灰"),
-    ("#334155", "深灰"),
+    ("#ffffff", "color.white"),
+    ("#000000", "color.black"),
+    ("#cbd5e1", "color.light_gray"),
+    ("#334155", "color.dark_gray"),
 )
 
 # 副檔名對應 Qt 儲存格式與品質（GIF 由程式強制改以 PNG 輸出）

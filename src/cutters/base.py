@@ -9,6 +9,7 @@ from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QColor, QCursor, QImage, QPainter
 
 from src.constants import CUTTER_CONTROL_CURSOR, DEFAULT_MASK_COLOR
+from src.i18n import t
 
 if TYPE_CHECKING:
     from PyQt6.QtWidgets import QWidget
@@ -133,9 +134,16 @@ class Cutter(ABC):
     """裁切器操作流程抽象介面（由各裁切器模組各自實作階段狀態、預覽與輔助線繪製）。"""
 
     cutter_id: str = ""
-    display_name: str = ""
+    display_name_key: str = ""
     accent: str = "amber"
     menu_accent_hex: str = "#d97706"
+
+    @property
+    def display_name(self) -> str:
+        return t(self.display_name_key) if self.display_name_key else ""
+
+    def retranslate_ui(self) -> None:
+        """語系切換時更新裁切器內部浮動控制元件文字。"""
 
     @abstractmethod
     def draw_menu_icon(

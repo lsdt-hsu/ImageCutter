@@ -20,6 +20,7 @@ from src.cutters.helpers import (
     RegionCutControlWidget,
     configure_mask_painter,
 )
+from src.i18n import t
 
 
 @dataclass(frozen=True)
@@ -76,19 +77,19 @@ class PolygonCutter(Cutter):
     """多邊形裁切器：描點 -> 起點／Enter 閉合 -> 拖曳頂點微調並依內外切換套用。"""
 
     cutter_id = "polygon_cutter"
-    display_name = "多邊形裁切"
+    display_name_key = "cutter.polygon.name"
     accent = "amber"
     menu_accent_hex = "#d97706"
 
     VERTEX_HIT_TOLERANCE = 9.0
     EDGE_HIT_TOLERANCE = EDGE_HIT_TOLERANCE
 
-    _BASE_HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("多邊形裁切", "點選頂點（>=3 點後點起點或 Enter 閉合）", "amber"),
+    _BASE_HINT_KEYS: dict[int, str] = {
+        0: "cutter.polygon.step0",
     }
 
-    _BASE_COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("多邊形", "點頂點（點起點／Enter 閉合）", "amber"),
+    _BASE_COMPACT_HINT_KEYS: dict[int, str] = {
+        0: "cutter.polygon.step0_compact",
     }
 
     def __init__(
@@ -188,26 +189,26 @@ class PolygonCutter(Cutter):
         super().exit(ctx)
 
     def get_hint(self) -> tuple[str, str, str]:
+        title = t("cutter.polygon.name")
         if self.phase == 1:
             if self._control_mode == CUTTER_CONTROL_PANEL:
-                return (
-                    "多邊形裁切",
-                    "拖曳頂點微調，由控制列切內外並套用（Space 切指哪切哪）",
-                    "amber",
-                )
-            return (
-                "多邊形裁切",
-                "拖曳頂點微調，點框內／外套用（Space 切控制列）",
-                "amber",
-            )
-        return self._BASE_HINTS.get(self.phase, self._BASE_HINTS[0])
+                return (title, t("cutter.polygon.step1_panel"), "amber")
+            return (title, t("cutter.polygon.step1_cursor"), "amber")
+        step_key = self._BASE_HINT_KEYS.get(self.phase, self._BASE_HINT_KEYS[0])
+        return (title, t(step_key), "amber")
 
     def get_compact_hint(self) -> tuple[str, str, str]:
+        title = t("cutter.polygon.name_compact")
         if self.phase == 1:
             if self._control_mode == CUTTER_CONTROL_PANEL:
-                return ("多邊形", "拖頂點，面板切內外", "amber")
-            return ("多邊形", "拖頂點，點內外套用", "amber")
-        return self._BASE_COMPACT_HINTS.get(self.phase, self._BASE_COMPACT_HINTS[0])
+                return (title, t("cutter.polygon.step1_panel_compact"), "amber")
+            return (title, t("cutter.polygon.step1_cursor_compact"), "amber")
+        step_key = self._BASE_COMPACT_HINT_KEYS.get(self.phase, self._BASE_COMPACT_HINT_KEYS[0])
+        return (title, t(step_key), "amber")
+
+    def retranslate_ui(self) -> None:
+        if self._control_widget is not None:
+            self._control_widget.retranslate_ui()
 
     def uses_hand_cursor(self) -> bool:
         return self.is_adjusting and self._control_mode == CUTTER_CONTROL_PANEL

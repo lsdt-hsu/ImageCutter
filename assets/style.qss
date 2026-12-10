@@ -1,6 +1,6 @@
 /* Universal Style Settings */
 * {
-    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", sans-serif;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", "Microsoft YaHei", "Yu Gothic UI", "Malgun Gothic", sans-serif;
     color: #e2e8f0;
 }
 
@@ -195,6 +195,37 @@ QPushButton#SettingsPickColorButton {
 QPushButton#SettingsPickColorButton:hover {
     background-color: #475569;
     border-color: #6366f1;
+}
+QComboBox#SettingsLanguageCombo {
+    background-color: #0f172a;
+    color: #f1f5f9;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 13px;
+    min-width: 150px;
+}
+QComboBox#SettingsLanguageCombo:hover {
+    border-color: #6366f1;
+}
+QComboBox#SettingsLanguageCombo::drop-down {
+    border: none;
+    width: 24px;
+}
+QComboBox#SettingsLanguageCombo::down-arrow {
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid #cbd5e1;
+}
+QComboBox#SettingsLanguageCombo QAbstractItemView {
+    background-color: #1e293b;
+    color: #f1f5f9;
+    border: 1px solid #475569;
+    selection-background-color: #4f46e5;
+    selection-color: #ffffff;
+    outline: none;
 }
 
 /* Floating Apply Button for Cutters (semi-transparent dark pill for crisp contrast on white preview) */

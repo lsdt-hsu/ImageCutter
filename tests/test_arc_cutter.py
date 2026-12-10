@@ -19,6 +19,7 @@ from src.cutters.arc_cutter import (
     chord_ratio_to_world,
     world_to_chord_ratio,
 )
+from src.i18n import t
 from tests.helpers import FakeCanvasContext, create_solid_image, ensure_qapp
 
 
@@ -368,8 +369,8 @@ class TestArcCutter(unittest.TestCase):
         # 三段密度切換驗證
         for density in ("normal", "compact", "mini"):
             widget.set_density(density)
-        self.assertEqual(widget.btn_inside.text(), "框內")
-        self.assertEqual(widget.btn_bezier.text(), "自由")
+        self.assertEqual(widget.btn_inside.text(), t("cutter.common.cut_inside_mini"))
+        self.assertEqual(widget.btn_bezier.text(), t("cutter.arc.bezier_mini"))
 
         # Enter 套用遮罩
         self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Return))

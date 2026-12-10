@@ -32,6 +32,7 @@ from src.cutters.helpers import (
     configure_mask_painter,
     draw_cross_marker,
 )
+from src.i18n import t
 
 # 正圓弧最大正規化弧高比例（0.5 為標準 180° 半月，1.5 允許深優弧且避免退化失控）
 ARC_MAX_CIRCULAR_H = 1.5
@@ -327,14 +328,14 @@ class ArcCutControlWidget(QWidget):
         self._mode_row.setContentsMargins(0, 0, 0, 0)
         self._mode_row.setSpacing(6)
 
-        self.btn_inside = QPushButton("切框內", self)
+        self.btn_inside = QPushButton(t("cutter.common.cut_inside"), self)
         self.btn_inside.setObjectName("RegionCutModeButton")
         self.btn_inside.setCheckable(True)
         self.btn_inside.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_inside.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._mode_row.addWidget(self.btn_inside)
 
-        self.btn_outside = QPushButton("切框外", self)
+        self.btn_outside = QPushButton(t("cutter.common.cut_outside"), self)
         self.btn_outside.setObjectName("RegionCutModeButton")
         self.btn_outside.setCheckable(True)
         self.btn_outside.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -348,25 +349,25 @@ class ArcCutControlWidget(QWidget):
         self._curve_row.setContentsMargins(0, 0, 0, 0)
         self._curve_row.setSpacing(6)
 
-        self.btn_bezier = QPushButton("自由弧", self)
+        self.btn_bezier = QPushButton(t("cutter.arc.bezier"), self)
         self.btn_bezier.setObjectName("RegionCutModeButton")
         self.btn_bezier.setCheckable(True)
-        self.btn_bezier.setToolTip("自由 Quadratic Bézier 弓型（可向任意方向斜拉）")
+        self.btn_bezier.setToolTip(t("cutter.arc.bezier_tooltip"))
         self.btn_bezier.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_bezier.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._curve_row.addWidget(self.btn_bezier)
 
-        self.btn_circular = QPushButton("圓弧", self)
+        self.btn_circular = QPushButton(t("cutter.arc.circular"), self)
         self.btn_circular.setObjectName("RegionCutModeButton")
         self.btn_circular.setCheckable(True)
-        self.btn_circular.setToolTip("對稱正圓弧／半月型（拖曳時按住 Shift 亦可切換）")
+        self.btn_circular.setToolTip(t("cutter.arc.circular_tooltip"))
         self.btn_circular.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_circular.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._curve_row.addWidget(self.btn_circular)
 
-        self.btn_straighten = QPushButton("直邊", self)
+        self.btn_straighten = QPushButton(t("cutter.arc.straighten"), self)
         self.btn_straighten.setObjectName("RegionCutSwitchButton")
-        self.btn_straighten.setToolTip("將副邊拉直為直線")
+        self.btn_straighten.setToolTip(t("cutter.arc.straighten_tooltip"))
         self.btn_straighten.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_straighten.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._curve_row.addWidget(self.btn_straighten)
@@ -378,16 +379,16 @@ class ArcCutControlWidget(QWidget):
         self._action_row.setContentsMargins(0, 0, 0, 0)
         self._action_row.setSpacing(6)
 
-        self.btn_cursor_mode = QPushButton("指哪切哪", self)
+        self.btn_cursor_mode = QPushButton(t("cutter.common.cursor_mode"), self)
         self.btn_cursor_mode.setObjectName("RegionCutSwitchButton")
-        self.btn_cursor_mode.setToolTip("切回指哪切哪模式（Space）")
+        self.btn_cursor_mode.setToolTip(t("cutter.common.cursor_mode_tooltip"))
         self.btn_cursor_mode.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cursor_mode.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._action_row.addWidget(self.btn_cursor_mode)
 
         self._action_row.addStretch()
 
-        self.btn_apply = QPushButton("✓ 套用", self)
+        self.btn_apply = QPushButton(t("cutter.common.apply"), self)
         self.btn_apply.setObjectName("RegionCutApplyButton")
         self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -405,6 +406,13 @@ class ArcCutControlWidget(QWidget):
         self.btn_cursor_mode.clicked.connect(self.switch_to_cursor_requested)
         self.btn_apply.clicked.connect(self.apply_requested)
 
+    def retranslate_ui(self) -> None:
+        self.btn_bezier.setToolTip(t("cutter.arc.bezier_tooltip"))
+        self.btn_circular.setToolTip(t("cutter.arc.circular_tooltip"))
+        self.btn_straighten.setToolTip(t("cutter.arc.straighten_tooltip"))
+        self.btn_cursor_mode.setToolTip(t("cutter.common.cursor_mode_tooltip"))
+        self.set_density(self._density)
+
     def set_density(self, density: str) -> None:
         if density not in ("normal", "compact", "mini"):
             density = "normal"
@@ -414,37 +422,37 @@ class ArcCutControlWidget(QWidget):
             self._mode_row.setSpacing(4)
             self._curve_row.setSpacing(4)
             self._action_row.setSpacing(4)
-            self.btn_inside.setText("框內")
-            self.btn_outside.setText("框外")
-            self.btn_bezier.setText("自由")
-            self.btn_circular.setText("圓弧")
-            self.btn_straighten.setText("直邊")
-            self.btn_cursor_mode.setText("指哪切哪")
-            self.btn_apply.setText("✓ 套用")
+            self.btn_inside.setText(t("cutter.common.cut_inside_mini"))
+            self.btn_outside.setText(t("cutter.common.cut_outside_mini"))
+            self.btn_bezier.setText(t("cutter.arc.bezier_mini"))
+            self.btn_circular.setText(t("cutter.arc.circular_mini"))
+            self.btn_straighten.setText(t("cutter.arc.straighten_mini"))
+            self.btn_cursor_mode.setText(t("cutter.common.cursor_mode_mini"))
+            self.btn_apply.setText(t("cutter.common.apply_mini"))
         elif density == "compact":
             self._root_layout.setSpacing(5)
             self._mode_row.setSpacing(5)
             self._curve_row.setSpacing(5)
             self._action_row.setSpacing(5)
-            self.btn_inside.setText("切框內")
-            self.btn_outside.setText("切框外")
-            self.btn_bezier.setText("自由弧")
-            self.btn_circular.setText("圓弧")
-            self.btn_straighten.setText("直邊")
-            self.btn_cursor_mode.setText("指哪切哪")
-            self.btn_apply.setText("✓ 套用")
+            self.btn_inside.setText(t("cutter.common.cut_inside"))
+            self.btn_outside.setText(t("cutter.common.cut_outside"))
+            self.btn_bezier.setText(t("cutter.arc.bezier"))
+            self.btn_circular.setText(t("cutter.arc.circular"))
+            self.btn_straighten.setText(t("cutter.arc.straighten"))
+            self.btn_cursor_mode.setText(t("cutter.common.cursor_mode"))
+            self.btn_apply.setText(t("cutter.common.apply"))
         else:
             self._root_layout.setSpacing(6)
             self._mode_row.setSpacing(6)
             self._curve_row.setSpacing(6)
             self._action_row.setSpacing(6)
-            self.btn_inside.setText("切框內")
-            self.btn_outside.setText("切框外")
-            self.btn_bezier.setText("自由弧")
-            self.btn_circular.setText("圓弧")
-            self.btn_straighten.setText("直邊")
-            self.btn_cursor_mode.setText("指哪切哪")
-            self.btn_apply.setText("✓ 套用")
+            self.btn_inside.setText(t("cutter.common.cut_inside"))
+            self.btn_outside.setText(t("cutter.common.cut_outside"))
+            self.btn_bezier.setText(t("cutter.arc.bezier"))
+            self.btn_circular.setText(t("cutter.arc.circular"))
+            self.btn_straighten.setText(t("cutter.arc.straighten"))
+            self.btn_cursor_mode.setText(t("cutter.common.cursor_mode"))
+            self.btn_apply.setText(t("cutter.common.apply"))
         self.updateGeometry()
 
     def sync_state(self, invert: bool, curve_mode: str, can_straighten: bool) -> None:
@@ -500,23 +508,23 @@ class ArcCutter(Cutter):
     """弧形裁切器：起點 -> 終點 -> 拉出主弧 -> 拖曳 4 控制點微調（預設自由弓型，Shift/面板切換圓弧，副邊可拉彎成新月／葉片）。"""
 
     cutter_id = "arc_cutter"
-    display_name = "弧形裁切"
+    display_name_key = "cutter.arc.name"
     accent = "amber"
     menu_accent_hex = "#d97706"
 
     VERTEX_HIT_TOLERANCE = 9.0
     EDGE_HIT_TOLERANCE = EDGE_HIT_TOLERANCE
 
-    _BASE_HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("弧形裁切", "點選直線起點", "amber"),
-        1: ("弧形裁切", "點選直線終點", "amber"),
-        2: ("弧形裁切", "拖曳直線或點擊拉出弧度（Shift 圓弧）", "amber"),
+    _BASE_HINT_KEYS: dict[int, str] = {
+        0: "cutter.arc.step0",
+        1: "cutter.arc.step1",
+        2: "cutter.arc.step2",
     }
 
-    _BASE_COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("弧形", "點起點", "amber"),
-        1: ("弧形", "點終點", "amber"),
-        2: ("弧形", "拉出弧度", "amber"),
+    _BASE_COMPACT_HINT_KEYS: dict[int, str] = {
+        0: "cutter.arc.step0_compact",
+        1: "cutter.arc.step1_compact",
+        2: "cutter.arc.step2_compact",
     }
 
     def __init__(
@@ -633,26 +641,26 @@ class ArcCutter(Cutter):
         super().exit(ctx)
 
     def get_hint(self) -> tuple[str, str, str]:
+        title = t("cutter.arc.name")
         if self.phase == 3:
             if self._control_mode == CUTTER_CONTROL_PANEL:
-                return (
-                    "弧形裁切",
-                    "拖曳控點微調，由控制列切換並套用（Space 指哪切哪）",
-                    "amber",
-                )
-            return (
-                "弧形裁切",
-                "拖曳控點微調，點內／外套用（Shift 圓弧／Space 控制列）",
-                "amber",
-            )
-        return self._BASE_HINTS.get(self.phase, self._BASE_HINTS[0])
+                return (title, t("cutter.arc.step3_panel"), "amber")
+            return (title, t("cutter.arc.step3_cursor"), "amber")
+        step_key = self._BASE_HINT_KEYS.get(self.phase, self._BASE_HINT_KEYS[0])
+        return (title, t(step_key), "amber")
 
     def get_compact_hint(self) -> tuple[str, str, str]:
+        title = t("cutter.arc.name_compact")
         if self.phase == 3:
             if self._control_mode == CUTTER_CONTROL_PANEL:
-                return ("弧形", "拖控點，面板切內外", "amber")
-            return ("弧形", "拖控點，點內外套用", "amber")
-        return self._BASE_COMPACT_HINTS.get(self.phase, self._BASE_COMPACT_HINTS[0])
+                return (title, t("cutter.arc.step3_panel_compact"), "amber")
+            return (title, t("cutter.arc.step3_cursor_compact"), "amber")
+        step_key = self._BASE_COMPACT_HINT_KEYS.get(self.phase, self._BASE_COMPACT_HINT_KEYS[0])
+        return (title, t(step_key), "amber")
+
+    def retranslate_ui(self) -> None:
+        if self._control_widget is not None:
+            self._control_widget.retranslate_ui()
 
     def uses_hand_cursor(self) -> bool:
         return self.is_adjusting and self._control_mode == CUTTER_CONTROL_PANEL

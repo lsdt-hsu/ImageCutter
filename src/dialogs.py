@@ -1,6 +1,6 @@
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QRadioButton, QButtonGroup, QGroupBox, QFrame, QColorDialog, QCheckBox
+    QRadioButton, QButtonGroup, QGroupBox, QFrame, QColorDialog, QCheckBox, QComboBox
 )
 from PyQt6.QtGui import QColor
 from PyQt6.QtCore import Qt
@@ -14,15 +14,19 @@ from src.constants import (
     UI_MODE_COMPACT,
     DEFAULT_UI_MODE,
     DEFAULT_SUPPRESS_LOW_RES_PROMPT,
+    SUPPORTED_LANGUAGES,
+    DEFAULT_LANGUAGE,
+    LANGUAGE_DISPLAY_NAMES,
 )
+from src.i18n import get_language, normalize_language, t
 
 
 class RemoveSelectionConfirmDialog(QDialog):
     """「移除框選範圍」確認對話框（於黃框邊線／角落按右鍵時彈出）"""
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("確認")
-        self.setFixedSize(320, 130)
+        self.setWindowTitle(t("dialog.title.confirm"))
+        self.setMinimumSize(340, 130)
         self.result_code = None  # 'yes', 'no'
 
         self.setModal(True)
@@ -32,21 +36,22 @@ class RemoveSelectionConfirmDialog(QDialog):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(15)
 
-        label = QLabel("確定移除框選範圍？", self)
+        label = QLabel(t("dialog.remove_selection.message"), self)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setWordWrap(True)
         label.setStyleSheet("font-size: 14px; font-weight: bold; color: #ffffff;")
         layout.addWidget(label)
 
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(16)
 
-        self.btn_no = QPushButton("取消", self)
+        self.btn_no = QPushButton(t("common.cancel"), self)
         self.btn_no.setStyleSheet("background-color: #4b5563; border: 1px solid #6b7280;")
         self.btn_no.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_no.clicked.connect(self.on_no_clicked)
         btn_layout.addWidget(self.btn_no)
 
-        self.btn_yes = QPushButton("移除", self)
+        self.btn_yes = QPushButton(t("dialog.remove_selection.confirm"), self)
         self.btn_yes.setDefault(True)
         self.btn_yes.setStyleSheet("background-color: #ef4444; border: 1px solid #f87171;")
         self.btn_yes.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -102,8 +107,8 @@ class ClearAllCropsConfirmDialog(QDialog):
     """
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("確認")
-        self.setFixedSize(320, 130)
+        self.setWindowTitle(t("dialog.title.confirm"))
+        self.setMinimumSize(340, 130)
         self.result_code = None  # 'yes', 'no'
 
         self.setModal(True)
@@ -113,21 +118,22 @@ class ClearAllCropsConfirmDialog(QDialog):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(15)
 
-        label = QLabel("確定要清除所有遮罩？", self)
+        label = QLabel(t("dialog.clear_masks.message"), self)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setWordWrap(True)
         label.setStyleSheet("font-size: 14px; font-weight: bold; color: #ffffff;")
         layout.addWidget(label)
 
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(20)
 
-        self.btn_no = QPushButton("否 (保留)", self)
+        self.btn_no = QPushButton(t("dialog.clear_masks.no"), self)
         self.btn_no.setStyleSheet("background-color: #4b5563; border: 1px solid #6b7280;")
         self.btn_no.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_no.clicked.connect(self.on_no_clicked)
         btn_layout.addWidget(self.btn_no)
 
-        self.btn_yes = QPushButton("是 (清除)", self)
+        self.btn_yes = QPushButton(t("dialog.clear_masks.yes"), self)
         self.btn_yes.setDefault(True)
         self.btn_yes.setStyleSheet("background-color: #ef4444; border: 1px solid #f87171;")
         self.btn_yes.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -179,7 +185,7 @@ class LowResolutionPromptDialog(QDialog):
 
     def __init__(self, screen_width: int, screen_height: int, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("低解析度偵測")
+        self.setWindowTitle(t("dialog.title.low_res"))
         self.setModal(True)
         self.setMinimumWidth(360)
         self.setMaximumWidth(420)
@@ -192,16 +198,14 @@ class LowResolutionPromptDialog(QDialog):
         layout.setSpacing(12)
 
         msg = QLabel(
-            f"偵測到目前螢幕邏輯解析度為 {screen_width} × {screen_height}，"
-            "建議切換至「精簡模式」以維持介面完整並增加畫布操作空間。\n\n"
-            "之後隨時可在「設定」中切回標準模式。",
+            t("dialog.low_res.message", width=screen_width, height=screen_height),
             self,
         )
         msg.setWordWrap(True)
         msg.setStyleSheet("font-size: 13px; color: #e2e8f0;")
         layout.addWidget(msg)
 
-        self.chk_dont_ask = QCheckBox("不再詢問", self)
+        self.chk_dont_ask = QCheckBox(t("dialog.low_res.dont_ask"), self)
         self.chk_dont_ask.setStyleSheet("font-size: 12px; color: #cbd5e1;")
         layout.addWidget(self.chk_dont_ask)
 
@@ -209,13 +213,13 @@ class LowResolutionPromptDialog(QDialog):
         btn_layout.addStretch()
         btn_layout.setSpacing(10)
 
-        self.btn_keep = QPushButton("維持標準模式", self)
+        self.btn_keep = QPushButton(t("dialog.low_res.keep_standard"), self)
         self.btn_keep.setStyleSheet("background-color: #4b5563; border: 1px solid #6b7280;")
         self.btn_keep.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_keep.clicked.connect(self.on_keep_clicked)
         btn_layout.addWidget(self.btn_keep)
 
-        self.btn_switch = QPushButton("切換至精簡模式", self)
+        self.btn_switch = QPushButton(t("dialog.low_res.switch_compact"), self)
         self.btn_switch.setDefault(True)
         self.btn_switch.setStyleSheet("background-color: #4f46e5; border: 1px solid #6366f1;")
         self.btn_switch.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -265,7 +269,7 @@ class LowResolutionPromptDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    """「設定」對話框：管理輸出格式（PNG／原格式）、新建遮罩底色與介面模式。"""
+    """「設定」對話框：管理輸出格式（PNG／原格式）、新建遮罩底色、介面模式與語言。"""
 
     def __init__(
         self,
@@ -276,11 +280,13 @@ class SettingsDialog(QDialog):
         *,
         ui_mode: str = DEFAULT_UI_MODE,
         suppress_low_res_prompt: bool = DEFAULT_SUPPRESS_LOW_RES_PROMPT,
+        language: str | None = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("設定")
+        self.setWindowTitle(t("dialog.title.settings"))
         self.setModal(True)
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(420)
+        self.setMaximumWidth(560)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
         self._export_format = export_format
@@ -290,24 +296,25 @@ class SettingsDialog(QDialog):
         self._mask_transparent = bool(mask_transparent) and (export_format == EXPORT_FORMAT_PNG)
         self._ui_mode = ui_mode if ui_mode in (UI_MODE_STANDARD, UI_MODE_COMPACT) else DEFAULT_UI_MODE
         self._suppress_low_res_prompt = bool(suppress_low_res_prompt)
+        self._language = normalize_language(language) or get_language()
 
         self._setup_ui()
         self._sync_ui_state()
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setSpacing(8)
 
         # --- 區塊 1：輸出格式 ---
-        fmt_group = QGroupBox("輸出格式", self)
+        fmt_group = QGroupBox(t("settings.fmt.group"), self)
         fmt_group.setObjectName("SettingsGroupBox")
         fmt_layout = QVBoxLayout(fmt_group)
-        fmt_layout.setContentsMargins(12, 14, 12, 10)
-        fmt_layout.setSpacing(6)
+        fmt_layout.setContentsMargins(12, 10, 12, 8)
+        fmt_layout.setSpacing(5)
 
-        self.rb_png = QRadioButton("以 PNG 輸出", fmt_group)
-        self.rb_original = QRadioButton("照原格式輸出（GIF 將以 PNG 輸出）", fmt_group)
+        self.rb_png = QRadioButton(t("settings.fmt.png_option"), fmt_group)
+        self.rb_original = QRadioButton(t("settings.fmt.original_option"), fmt_group)
         self.fmt_btn_group = QButtonGroup(self)
         self.fmt_btn_group.addButton(self.rb_png)
         self.fmt_btn_group.addButton(self.rb_original)
@@ -325,14 +332,14 @@ class SettingsDialog(QDialog):
         layout.addWidget(fmt_group)
 
         # --- 區塊 2：裁切（遮罩）底色 ---
-        mask_group = QGroupBox("裁切（遮罩）底色", self)
+        mask_group = QGroupBox(t("settings.mask_bg.group"), self)
         mask_group.setObjectName("SettingsGroupBox")
         mask_layout = QVBoxLayout(mask_group)
-        mask_layout.setContentsMargins(12, 14, 12, 10)
-        mask_layout.setSpacing(6)
+        mask_layout.setContentsMargins(12, 10, 12, 8)
+        mask_layout.setSpacing(5)
 
-        self.rb_transparent = QRadioButton("透明（全透明，僅 PNG 輸出可用）", mask_group)
-        self.rb_solid = QRadioButton("實色", mask_group)
+        self.rb_transparent = QRadioButton(t("settings.mask_bg.transparent_option"), mask_group)
+        self.rb_solid = QRadioButton(t("settings.mask_bg.solid_option"), mask_group)
         self.mask_btn_group = QButtonGroup(self)
         self.mask_btn_group.addButton(self.rb_transparent)
         self.mask_btn_group.addButton(self.rb_solid)
@@ -365,10 +372,10 @@ class SettingsDialog(QDialog):
         solid_row.addWidget(self.lbl_color_hex)
 
         # 常用預設色塊
-        for hex_code, tooltip in MASK_COLOR_PRESETS:
+        for hex_code, tooltip_key in MASK_COLOR_PRESETS:
             btn_preset = QPushButton("", self.solid_controls)
             btn_preset.setFixedSize(22, 22)
-            btn_preset.setToolTip(f"{tooltip} ({hex_code.upper()})")
+            btn_preset.setToolTip(f"{t(tooltip_key)} ({hex_code.upper()})")
             btn_preset.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_preset.setStyleSheet(
                 f"QPushButton {{ background-color: {hex_code}; border: 1.5px solid #64748b; border-radius: 4px; padding: 0px; }}"
@@ -379,7 +386,7 @@ class SettingsDialog(QDialog):
 
         solid_row.addStretch()
 
-        self.btn_pick_color = QPushButton("選擇顏色...", self.solid_controls)
+        self.btn_pick_color = QPushButton(t("settings.mask_bg.pick_color_btn"), self.solid_controls)
         self.btn_pick_color.setObjectName("SettingsPickColorButton")
         self.btn_pick_color.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_pick_color.clicked.connect(self._on_pick_color_clicked)
@@ -387,24 +394,24 @@ class SettingsDialog(QDialog):
 
         mask_layout.addWidget(self.solid_controls)
 
-        hint_lbl = QLabel("變更底色僅套用於之後新增的遮罩，已套用的遮罩維持原底色。", mask_group)
+        hint_lbl = QLabel(t("settings.mask_bg.hint"), mask_group)
         hint_lbl.setObjectName("SettingsHintLabel")
         hint_lbl.setWordWrap(True)
         mask_layout.addWidget(hint_lbl)
 
         layout.addWidget(mask_group)
 
-        # --- 區塊 3：介面模式 ---
-        mode_group = QGroupBox("介面模式", self)
+        # --- 區塊 3：介面模式與語言 ---
+        mode_group = QGroupBox(t("settings.ui_mode.group"), self)
         mode_group.setObjectName("SettingsGroupBox")
         mode_layout = QVBoxLayout(mode_group)
-        mode_layout.setContentsMargins(12, 14, 12, 10)
-        mode_layout.setSpacing(6)
+        mode_layout.setContentsMargins(12, 10, 12, 8)
+        mode_layout.setSpacing(5)
 
         mode_row = QHBoxLayout()
         mode_row.setSpacing(12)
-        self.rb_ui_standard = QRadioButton("標準模式（高解析度／遠距）", mode_group)
-        self.rb_ui_compact = QRadioButton("精簡模式（低解析度／大畫布）", mode_group)
+        self.rb_ui_standard = QRadioButton(t("settings.ui_mode.standard_option"), mode_group)
+        self.rb_ui_compact = QRadioButton(t("settings.ui_mode.compact_option"), mode_group)
         self.ui_mode_btn_group = QButtonGroup(self)
         self.ui_mode_btn_group.addButton(self.rb_ui_standard)
         self.ui_mode_btn_group.addButton(self.rb_ui_compact)
@@ -419,11 +426,28 @@ class SettingsDialog(QDialog):
         mode_row.addStretch()
         mode_layout.addLayout(mode_row)
 
-        self.chk_low_res_prompt = QCheckBox("啟動時於低解析度螢幕提示切換精簡模式", mode_group)
+        self.chk_low_res_prompt = QCheckBox(t("settings.ui_mode.low_res_prompt_chk"), mode_group)
         self.chk_low_res_prompt.setObjectName("SettingsCheckBox")
         self.chk_low_res_prompt.setStyleSheet("font-size: 12px; color: #cbd5e1;")
         self.chk_low_res_prompt.setChecked(not self._suppress_low_res_prompt)
         mode_layout.addWidget(self.chk_low_res_prompt)
+
+        lang_row = QHBoxLayout()
+        lang_row.setSpacing(10)
+        lbl_lang = QLabel(t("settings.language.label"), mode_group)
+        lbl_lang.setStyleSheet("font-size: 13px; color: #e2e8f0;")
+        lang_row.addWidget(lbl_lang)
+
+        self.combo_language = QComboBox(mode_group)
+        self.combo_language.setObjectName("SettingsLanguageCombo")
+        self.combo_language.setCursor(Qt.CursorShape.PointingHandCursor)
+        for code in SUPPORTED_LANGUAGES:
+            self.combo_language.addItem(LANGUAGE_DISPLAY_NAMES.get(code, code), code)
+        idx = self.combo_language.findData(self._language)
+        if idx >= 0:
+            self.combo_language.setCurrentIndex(idx)
+        lang_row.addWidget(self.combo_language, 1)
+        mode_layout.addLayout(lang_row)
 
         layout.addWidget(mode_group)
 
@@ -432,13 +456,13 @@ class SettingsDialog(QDialog):
         btn_layout.addStretch()
         btn_layout.setSpacing(10)
 
-        self.btn_cancel = QPushButton("取消", self)
+        self.btn_cancel = QPushButton(t("common.cancel"), self)
         self.btn_cancel.setStyleSheet("background-color: #4b5563; border: 1px solid #6b7280;")
         self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cancel.clicked.connect(self.reject)
         btn_layout.addWidget(self.btn_cancel)
 
-        self.btn_ok = QPushButton("確定", self)
+        self.btn_ok = QPushButton(t("common.ok"), self)
         self.btn_ok.setDefault(True)
         self.btn_ok.setStyleSheet("background-color: #4f46e5; border: 1px solid #6366f1;")
         self.btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -458,7 +482,7 @@ class SettingsDialog(QDialog):
         is_png = self.rb_png.isChecked()
         self.rb_transparent.setEnabled(is_png)
         if not is_png:
-            self.rb_transparent.setToolTip("僅 PNG 輸出支援透明底色")
+            self.rb_transparent.setToolTip(t("settings.mask_bg.png_only_tooltip"))
         else:
             self.rb_transparent.setToolTip("")
 
@@ -473,7 +497,9 @@ class SettingsDialog(QDialog):
 
     def _on_pick_color_clicked(self):
         # 不開啟 ShowAlphaChannel，確保僅能選擇不透明實色
-        color = QColorDialog.getColor(self._selected_color, self, "選擇遮罩底色")
+        color = QColorDialog.getColor(
+            self._selected_color, self, t("settings.mask_bg.pick_color_title")
+        )
         if color.isValid():
             self._select_solid_color(color)
 
@@ -494,3 +520,7 @@ class SettingsDialog(QDialog):
         ui_mode = UI_MODE_COMPACT if self.rb_ui_compact.isChecked() else UI_MODE_STANDARD
         suppress_prompt = not self.chk_low_res_prompt.isChecked()
         return ui_mode, suppress_prompt
+
+    def get_language(self) -> str:
+        data = self.combo_language.currentData()
+        return normalize_language(data) or DEFAULT_LANGUAGE

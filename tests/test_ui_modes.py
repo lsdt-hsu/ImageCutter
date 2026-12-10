@@ -22,6 +22,7 @@ from src.constants import (
     UI_MODE_STANDARD,
 )
 from src.dialogs import LowResolutionPromptDialog, SettingsDialog
+from src.i18n import t
 from src.main_window import MainWindow
 from src.settings_manager import SettingsManager
 from src.widgets.thumbnail import ThumbnailDelegate, ThumbnailListModel
@@ -434,7 +435,7 @@ class TestUIModes(unittest.TestCase):
             try:
                 self.assertEqual(win.ui_mode, UI_MODE_STANDARD)
                 self.assertEqual(win.source_sidebar.minimumWidth(), 180)
-                self.assertEqual(win.btn_settings.text(), "⚙ 設定")
+                self.assertEqual(win.btn_settings.text(), f"⚙ {t('toolbar.settings')}")
                 margins_std = win._image_container_layout.contentsMargins()
                 self.assertEqual((margins_std.left(), margins_std.top()), (24, 24))
 
@@ -450,7 +451,7 @@ class TestUIModes(unittest.TestCase):
                 win.apply_ui_mode(UI_MODE_STANDARD, adjust_splitter=True)
                 self.assertEqual(win.ui_mode, UI_MODE_STANDARD)
                 self.assertEqual(win.source_sidebar.minimumWidth(), 180)
-                self.assertEqual(win.btn_settings.text(), "⚙ 設定")
+                self.assertEqual(win.btn_settings.text(), f"⚙ {t('toolbar.settings')}")
                 self.assertEqual(win.btn_toggle_source_sidebar.width(), 30)
                 margins_restored = win._image_container_layout.contentsMargins()
                 self.assertEqual((margins_restored.left(), margins_restored.top()), (24, 24))

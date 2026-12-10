@@ -7,6 +7,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from src.constants import DEFAULT_MASK_COLOR
+from src.i18n import t
 
 EDGE_HIT_TOLERANCE = 8.0
 
@@ -189,14 +190,14 @@ class RegionCutControlWidget(QWidget):
         self._mode_row.setContentsMargins(0, 0, 0, 0)
         self._mode_row.setSpacing(6)
 
-        self.btn_inside = QPushButton("切框內", self)
+        self.btn_inside = QPushButton(t("cutter.common.cut_inside"), self)
         self.btn_inside.setObjectName("RegionCutModeButton")
         self.btn_inside.setCheckable(True)
         self.btn_inside.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_inside.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._mode_row.addWidget(self.btn_inside)
 
-        self.btn_outside = QPushButton("切框外", self)
+        self.btn_outside = QPushButton(t("cutter.common.cut_outside"), self)
         self.btn_outside.setObjectName("RegionCutModeButton")
         self.btn_outside.setCheckable(True)
         self.btn_outside.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -209,16 +210,16 @@ class RegionCutControlWidget(QWidget):
         self._action_row.setContentsMargins(0, 0, 0, 0)
         self._action_row.setSpacing(6)
 
-        self.btn_cursor_mode = QPushButton("指哪切哪", self)
+        self.btn_cursor_mode = QPushButton(t("cutter.common.cursor_mode"), self)
         self.btn_cursor_mode.setObjectName("RegionCutSwitchButton")
-        self.btn_cursor_mode.setToolTip("切回指哪切哪模式（Space）")
+        self.btn_cursor_mode.setToolTip(t("cutter.common.cursor_mode_tooltip"))
         self.btn_cursor_mode.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cursor_mode.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._action_row.addWidget(self.btn_cursor_mode)
 
         self._action_row.addStretch()
 
-        self.btn_apply = QPushButton("✓ 套用", self)
+        self.btn_apply = QPushButton(t("cutter.common.apply"), self)
         self.btn_apply.setObjectName("RegionCutApplyButton")
         self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -233,6 +234,10 @@ class RegionCutControlWidget(QWidget):
         self.btn_cursor_mode.clicked.connect(self.switch_to_cursor_requested)
         self.btn_apply.clicked.connect(self.apply_requested)
 
+    def retranslate_ui(self) -> None:
+        self.btn_cursor_mode.setToolTip(t("cutter.common.cursor_mode_tooltip"))
+        self.set_density(self._density)
+
     def set_density(self, density: str) -> None:
         if density not in ("normal", "compact", "mini"):
             density = "normal"
@@ -241,26 +246,26 @@ class RegionCutControlWidget(QWidget):
             self._root_layout.setSpacing(4)
             self._mode_row.setSpacing(4)
             self._action_row.setSpacing(4)
-            self.btn_inside.setText("框內")
-            self.btn_outside.setText("框外")
-            self.btn_cursor_mode.setText("指哪切哪")
-            self.btn_apply.setText("✓ 套用")
+            self.btn_inside.setText(t("cutter.common.cut_inside_mini"))
+            self.btn_outside.setText(t("cutter.common.cut_outside_mini"))
+            self.btn_cursor_mode.setText(t("cutter.common.cursor_mode_mini"))
+            self.btn_apply.setText(t("cutter.common.apply_mini"))
         elif density == "compact":
             self._root_layout.setSpacing(5)
             self._mode_row.setSpacing(5)
             self._action_row.setSpacing(5)
-            self.btn_inside.setText("切框內")
-            self.btn_outside.setText("切框外")
-            self.btn_cursor_mode.setText("指哪切哪")
-            self.btn_apply.setText("✓ 套用")
+            self.btn_inside.setText(t("cutter.common.cut_inside"))
+            self.btn_outside.setText(t("cutter.common.cut_outside"))
+            self.btn_cursor_mode.setText(t("cutter.common.cursor_mode"))
+            self.btn_apply.setText(t("cutter.common.apply"))
         else:
             self._root_layout.setSpacing(6)
             self._mode_row.setSpacing(6)
             self._action_row.setSpacing(6)
-            self.btn_inside.setText("切框內")
-            self.btn_outside.setText("切框外")
-            self.btn_cursor_mode.setText("指哪切哪")
-            self.btn_apply.setText("✓ 套用")
+            self.btn_inside.setText(t("cutter.common.cut_inside"))
+            self.btn_outside.setText(t("cutter.common.cut_outside"))
+            self.btn_cursor_mode.setText(t("cutter.common.cursor_mode"))
+            self.btn_apply.setText(t("cutter.common.apply"))
         self.updateGeometry()
 
     def sync_invert(self, invert: bool) -> None:

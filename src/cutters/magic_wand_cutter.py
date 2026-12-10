@@ -28,6 +28,7 @@ from src.constants import (
 )
 from src.cutters.base import CanvasContext, Cutter, MaskItem
 from src.cutters.helpers import draw_cross_marker
+from src.i18n import t
 
 try:
     import cv2  # type: ignore
@@ -260,7 +261,7 @@ def flood_fill_region(
     use_cv2 = (engine == "cv2") or (engine == "auto" and HAS_CV2_ACCEL)
     if use_cv2:
         if not HAS_CV2_ACCEL:
-            raise RuntimeError("cv2/numpy 尚未安裝，無法使用 cv2 Flood Fill 引擎。")
+            raise RuntimeError(t("error.cv2_not_installed"))
         rgba_arr = qimage_rgba_to_numpy(rgba_img)
         dist_map = compute_distance_map_np(rgba_arr, sx, sy, consider_alpha=consider_alpha)
         return flood_fill_from_dist_map_cv2(dist_map, sx, sy, tolerance)
@@ -441,7 +442,7 @@ class _MagicWandOptionWidget(QWidget):
         self._tol_row.setContentsMargins(0, 0, 0, 0)
         self._tol_row.setSpacing(8)
 
-        self.lbl_tol = QLabel("門檻", self)
+        self.lbl_tol = QLabel(t("cutter.magic_wand.tolerance"), self)
         self.lbl_tol.setObjectName("MagicWandLabel")
         self._tol_row.addWidget(self.lbl_tol)
 
@@ -465,14 +466,14 @@ class _MagicWandOptionWidget(QWidget):
         self._action_row.setContentsMargins(0, 0, 0, 0)
         self._action_row.setSpacing(10)
 
-        self.chk_consider_alpha = QCheckBox("考量透明度", self)
+        self.chk_consider_alpha = QCheckBox(t("cutter.magic_wand.consider_alpha"), self)
         self.chk_consider_alpha.setObjectName("MagicWandCheckBox")
         self.chk_consider_alpha.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._action_row.addWidget(self.chk_consider_alpha)
 
         self._action_row.addStretch()
 
-        self.btn_apply = QPushButton("✓ 套用", self)
+        self.btn_apply = QPushButton(t("cutter.common.apply"), self)
         self.btn_apply.setObjectName("MagicWandApplyButton")
         self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -491,6 +492,9 @@ class _MagicWandOptionWidget(QWidget):
         self.chk_consider_alpha.toggled.connect(self._on_alpha_toggled)
         self.btn_apply.clicked.connect(self.apply_requested)
 
+    def retranslate_ui(self) -> None:
+        self.set_density(self._density)
+
     def set_density(self, density: str) -> None:
         if density not in ("normal", "compact", "mini"):
             density = "normal"
@@ -499,26 +503,32 @@ class _MagicWandOptionWidget(QWidget):
             self._root_layout.setSpacing(5)
             self._tol_row.setSpacing(5)
             self._action_row.setSpacing(6)
+            self.lbl_tol.setText(t("cutter.magic_wand.tolerance_mini"))
             self.slider_tolerance.setFixedWidth(68)
             self.spin_tolerance.setFixedSize(52, 21)
-            self.chk_consider_alpha.setText("含透明")
-            self.chk_consider_alpha.setToolTip("考量透明度")
+            self.chk_consider_alpha.setText(t("cutter.magic_wand.consider_alpha_mini"))
+            self.chk_consider_alpha.setToolTip(t("cutter.magic_wand.consider_alpha"))
+            self.btn_apply.setText(t("cutter.common.apply_mini"))
         elif density == "compact":
             self._root_layout.setSpacing(6)
             self._tol_row.setSpacing(6)
             self._action_row.setSpacing(8)
+            self.lbl_tol.setText(t("cutter.magic_wand.tolerance"))
             self.slider_tolerance.setFixedWidth(92)
             self.spin_tolerance.setFixedSize(58, 22)
-            self.chk_consider_alpha.setText("考量透明度")
+            self.chk_consider_alpha.setText(t("cutter.magic_wand.consider_alpha"))
             self.chk_consider_alpha.setToolTip("")
+            self.btn_apply.setText(t("cutter.common.apply"))
         else:
             self._root_layout.setSpacing(8)
             self._tol_row.setSpacing(8)
             self._action_row.setSpacing(10)
+            self.lbl_tol.setText(t("cutter.magic_wand.tolerance"))
             self.slider_tolerance.setFixedWidth(120)
             self.spin_tolerance.setFixedSize(74, 26)
-            self.chk_consider_alpha.setText("考量透明度")
+            self.chk_consider_alpha.setText(t("cutter.magic_wand.consider_alpha"))
             self.chk_consider_alpha.setToolTip("")
+            self.btn_apply.setText(t("cutter.common.apply"))
         self.updateGeometry()
 
     def sync_values(self, tolerance: int, consider_alpha: bool) -> None:
@@ -568,18 +578,18 @@ class MagicWandCutter(Cutter):
     """近似色裁切器：點擊取樣 -> 旁側浮動列調整門檻與 Alpha -> Enter 或套用確認。"""
 
     cutter_id = "magic_wand"
-    display_name = "近似色裁切"
+    display_name_key = "cutter.magic_wand.name"
     accent = "amber"
     menu_accent_hex = "#d97706"
 
-    _HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("近似色裁切", "點擊欲選取的近似色區域", "amber"),
-        1: ("近似色裁切", "調整門檻或改點其他位置，按 Enter／套用確認", "amber"),
+    _HINT_KEYS: dict[int, str] = {
+        0: "cutter.magic_wand.step0",
+        1: "cutter.magic_wand.step1",
     }
 
-    _COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("近似色", "點選近似色區域", "amber"),
-        1: ("近似色", "調門檻或重選，Enter 套用", "amber"),
+    _COMPACT_HINT_KEYS: dict[int, str] = {
+        0: "cutter.magic_wand.step0_compact",
+        1: "cutter.magic_wand.step1_compact",
     }
 
     def __init__(
@@ -651,10 +661,16 @@ class MagicWandCutter(Cutter):
         super().exit(ctx)
 
     def get_hint(self) -> tuple[str, str, str]:
-        return self._HINTS.get(self.phase, self._HINTS[0])
+        step_key = self._HINT_KEYS.get(self.phase, self._HINT_KEYS[0])
+        return (t("cutter.magic_wand.name"), t(step_key), "amber")
 
     def get_compact_hint(self) -> tuple[str, str, str]:
-        return self._COMPACT_HINTS.get(self.phase, self._COMPACT_HINTS[0])
+        step_key = self._COMPACT_HINT_KEYS.get(self.phase, self._COMPACT_HINT_KEYS[0])
+        return (t("cutter.magic_wand.name_compact"), t(step_key), "amber")
+
+    def retranslate_ui(self) -> None:
+        if self._option_widget is not None:
+            self._option_widget.retranslate_ui()
 
     def _notify_settings_changed(self) -> None:
         if self._on_settings_changed is not None:
@@ -725,7 +741,7 @@ class MagicWandCutter(Cutter):
 
         if self._use_cv2_engine():
             if not HAS_CV2_ACCEL:
-                raise RuntimeError("cv2/numpy 尚未安裝，無法使用 cv2 Flood Fill 引擎。")
+                raise RuntimeError(t("error.cv2_not_installed"))
             if self._cached_rgba_arr is None:
                 self._cached_rgba_arr = qimage_rgba_to_numpy(self._sampled_rgba)
             dist_key = (sx, sy, self.consider_alpha)

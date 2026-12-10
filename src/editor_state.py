@@ -11,6 +11,7 @@ from src.constants import (
 )
 from src.cutters.base import Cutter, MaskItem
 from src.cutters.helpers import normalize_points
+from src.i18n import t
 
 
 class ToolMode(Enum):
@@ -30,6 +31,26 @@ COMPACT_MODE_HINT_CONFIG: dict[tuple[ToolMode, int], tuple[str, str, str]] = {
     (ToolMode.SELECT_BOX, 0): ("框選", "點第 1 角", "indigo"),
     (ToolMode.SELECT_BOX, 1): ("框選", "點第 2 角", "indigo"),
 }
+
+
+def get_mode_hint(mode: ToolMode, phase: int) -> Optional[tuple[str, str, str]]:
+    """取得目前語系的工具模式標準提示 (標題, 步驟提示, 強調色)。"""
+    if mode == ToolMode.SELECT_BOX:
+        if phase == 0:
+            return (t("hint.select_box.title"), t("hint.select_box.step0"), "indigo")
+        if phase == 1:
+            return (t("hint.select_box.title"), t("hint.select_box.step1"), "indigo")
+    return MODE_HINT_CONFIG.get((mode, phase))
+
+
+def get_compact_mode_hint(mode: ToolMode, phase: int) -> Optional[tuple[str, str, str]]:
+    """取得目前語系的工具模式精簡提示 (短標題, 精簡步驟提示, 強調色)。"""
+    if mode == ToolMode.SELECT_BOX:
+        if phase == 0:
+            return (t("hint.select_box.title_compact"), t("hint.select_box.step0_compact"), "indigo")
+        if phase == 1:
+            return (t("hint.select_box.title_compact"), t("hint.select_box.step1_compact"), "indigo")
+    return COMPACT_MODE_HINT_CONFIG.get((mode, phase))
 
 
 @dataclass

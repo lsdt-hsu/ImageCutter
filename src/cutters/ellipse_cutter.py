@@ -23,6 +23,7 @@ from src.cutters.helpers import (
     normalize_inclusive_rect,
     normalize_points,
 )
+from src.i18n import t
 
 
 @dataclass(frozen=True)
@@ -81,18 +82,18 @@ class EllipseCutter(Cutter):
     """圓形／橢圓裁切器：點選兩角（Shift 鎖定正圓）-> 拖曳外框邊線／控制點微調，支援指哪切哪與浮動控制列雙模式切換內外並套用。"""
 
     cutter_id = "ellipse_cutter"
-    display_name = "圓形／橢圓裁切"
+    display_name_key = "cutter.ellipse.name"
     accent = "amber"
     menu_accent_hex = "#d97706"
 
-    _BASE_HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("圓形／橢圓", "點選第 1 角", "amber"),
-        1: ("圓形／橢圓", "點選第 2 角（按住 Shift 鎖定正圓）", "amber"),
+    _BASE_HINT_KEYS: dict[int, str] = {
+        0: "cutter.ellipse.step0",
+        1: "cutter.ellipse.step1",
     }
 
-    _BASE_COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("橢圓", "點第 1 角", "amber"),
-        1: ("橢圓", "點第 2 角", "amber"),
+    _BASE_COMPACT_HINT_KEYS: dict[int, str] = {
+        0: "cutter.ellipse.step0_compact",
+        1: "cutter.ellipse.step1_compact",
     }
 
     def __init__(
@@ -190,26 +191,26 @@ class EllipseCutter(Cutter):
         super().exit(ctx)
 
     def get_hint(self) -> tuple[str, str, str]:
+        title = t("cutter.ellipse.name")
         if self.phase == 2:
             if self._control_mode == CUTTER_CONTROL_PANEL:
-                return (
-                    "圓形／橢圓",
-                    "拖曳邊線微調，由控制列切內外並套用（Space 切指哪切哪）",
-                    "amber",
-                )
-            return (
-                "圓形／橢圓",
-                "拖曳邊線微調，點框內／外套用（Space 切控制列）",
-                "amber",
-            )
-        return self._BASE_HINTS.get(self.phase, self._BASE_HINTS[0])
+                return (title, t("cutter.ellipse.step2_panel"), "amber")
+            return (title, t("cutter.ellipse.step2_cursor"), "amber")
+        step_key = self._BASE_HINT_KEYS.get(self.phase, self._BASE_HINT_KEYS[0])
+        return (title, t(step_key), "amber")
 
     def get_compact_hint(self) -> tuple[str, str, str]:
+        title = t("cutter.ellipse.name_compact")
         if self.phase == 2:
             if self._control_mode == CUTTER_CONTROL_PANEL:
-                return ("橢圓", "拖邊線，面板切內外", "amber")
-            return ("橢圓", "拖邊線，點內外套用", "amber")
-        return self._BASE_COMPACT_HINTS.get(self.phase, self._BASE_COMPACT_HINTS[0])
+                return (title, t("cutter.ellipse.step2_panel_compact"), "amber")
+            return (title, t("cutter.ellipse.step2_cursor_compact"), "amber")
+        step_key = self._BASE_COMPACT_HINT_KEYS.get(self.phase, self._BASE_COMPACT_HINT_KEYS[0])
+        return (title, t(step_key), "amber")
+
+    def retranslate_ui(self) -> None:
+        if self._control_widget is not None:
+            self._control_widget.retranslate_ui()
 
     def uses_hand_cursor(self) -> bool:
         return self.is_adjusting and self._control_mode == CUTTER_CONTROL_PANEL

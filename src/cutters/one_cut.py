@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayo
 
 from src.cutters.base import CanvasContext, Cutter, MaskItem
 from src.cutters.helpers import configure_mask_painter, draw_cross_marker
+from src.i18n import t
 from src.utils import get_line_abc, get_line_intersections
 
 
@@ -19,8 +20,8 @@ class CropConfirmDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("確認")
-        self.setFixedSize(320, 130)
+        self.setWindowTitle(t("dialog.title.confirm"))
+        self.setMinimumSize(340, 130)
         self.result_code: Optional[str] = None  # 'ok', 'not_ready', 'abandon'
 
         self.setModal(True)
@@ -30,28 +31,29 @@ class CropConfirmDialog(QDialog):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(15)
 
-        label = QLabel("確定一刀切？", self)
+        label = QLabel(t("cutter.one_cut.confirm_msg"), self)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setWordWrap(True)
         label.setStyleSheet("font-size: 14px; font-weight: bold; color: #ffffff;")
         layout.addWidget(label)
 
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(10)
 
-        self.btn_ok = QPushButton("確定", self)
+        self.btn_ok = QPushButton(t("common.ok"), self)
         self.btn_ok.setDefault(True)
         self.btn_ok.setStyleSheet("background-color: #10b981; border: 1px solid #34d399;")
         self.btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ok.clicked.connect(self.on_ok_clicked)
         btn_layout.addWidget(self.btn_ok)
 
-        self.btn_not_ready = QPushButton("還沒好", self)
+        self.btn_not_ready = QPushButton(t("cutter.one_cut.btn_not_ready"), self)
         self.btn_not_ready.setStyleSheet("background-color: #4b5563; border: 1px solid #6b7280;")
         self.btn_not_ready.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_not_ready.clicked.connect(self.on_not_ready_clicked)
         btn_layout.addWidget(self.btn_not_ready)
 
-        self.btn_abandon = QPushButton("放棄", self)
+        self.btn_abandon = QPushButton(t("cutter.one_cut.btn_abandon"), self)
         self.btn_abandon.setStyleSheet("background-color: #ef4444; border: 1px solid #f87171;")
         self.btn_abandon.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_abandon.clicked.connect(self.on_abandon_clicked)
@@ -190,20 +192,20 @@ class OneCutCutter(Cutter):
     """一刀切裁切器：起點 -> 切線方向 -> 選擇留白側並確認套用。"""
 
     cutter_id = "one_cut"
-    display_name = "一刀切"
+    display_name_key = "cutter.one_cut.name"
     accent = "amber"
     menu_accent_hex = "#d97706"
 
-    _HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("一刀切", "點選起點", "amber"),
-        1: ("一刀切", "點選切線方向", "amber"),
-        2: ("一刀切", "點選去除留白側", "amber"),
+    _HINT_KEYS: dict[int, str] = {
+        0: "cutter.one_cut.step0",
+        1: "cutter.one_cut.step1",
+        2: "cutter.one_cut.step2",
     }
 
-    _COMPACT_HINTS: dict[int, tuple[str, str, str]] = {
-        0: ("一刀切", "點起點", "amber"),
-        1: ("一刀切", "點切線方向", "amber"),
-        2: ("一刀切", "點去除側", "amber"),
+    _COMPACT_HINT_KEYS: dict[int, str] = {
+        0: "cutter.one_cut.step0_compact",
+        1: "cutter.one_cut.step1_compact",
+        2: "cutter.one_cut.step2_compact",
     }
 
     def __init__(
@@ -223,10 +225,12 @@ class OneCutCutter(Cutter):
         self.mouse_pos = None
 
     def get_hint(self) -> tuple[str, str, str]:
-        return self._HINTS.get(self.phase, self._HINTS[0])
+        step_key = self._HINT_KEYS.get(self.phase, self._HINT_KEYS[0])
+        return (t("cutter.one_cut.name"), t(step_key), "amber")
 
     def get_compact_hint(self) -> tuple[str, str, str]:
-        return self._COMPACT_HINTS.get(self.phase, self._COMPACT_HINTS[0])
+        step_key = self._COMPACT_HINT_KEYS.get(self.phase, self._COMPACT_HINT_KEYS[0])
+        return (t("cutter.one_cut.name_compact"), t(step_key), "amber")
 
     def build_mask(self, ctx: CanvasContext) -> Optional[MaskItem]:
         """根據裁切器生成遮罩。"""

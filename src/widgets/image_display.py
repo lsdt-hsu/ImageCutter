@@ -19,6 +19,7 @@ from src.cutters.helpers import (
     HANDLE_CURSORS,
     draw_cross_marker,
 )
+from src.i18n import t
 
 
 # Custom widget to hold and resize the main image dynamically
@@ -45,7 +46,7 @@ class ImageDisplayLabel(QLabel):
         self._composited_cache_key = None
         self._checkerboard_brush: QBrush | None = None
         self.zoom_progress = 0.0
-        self.setText("請點擊「來源...」以載入影像")
+        self.setText(t("canvas.empty_placeholder"))
         self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
@@ -66,6 +67,10 @@ class ImageDisplayLabel(QLabel):
 
         self.setContentsMargins(8, 8, 8, 8)
         self.setMouseTracking(True)
+
+    def retranslate_ui(self) -> None:
+        if not self.original_pixmap or self.original_pixmap.isNull():
+            self.setText(t("canvas.empty_placeholder"))
 
     def set_canvas_context(self, ctx: Optional[CanvasContext]) -> None:
         self.canvas_context = ctx
@@ -99,7 +104,7 @@ class ImageDisplayLabel(QLabel):
         self.overlay_layout_changed.emit()
 
         if pixmap is None or pixmap.isNull():
-            self.setText("請點擊「來源...」以載入影像")
+            self.setText(t("canvas.empty_placeholder"))
             self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
             self.setMinimumSize(100, 100)
             self.setMaximumSize(16777215, 16777215)
@@ -712,7 +717,8 @@ class DraggableFloatingPanel(QFrame):
         self._header_layout.setContentsMargins(10, 4, 10, 4)
         self._header_layout.setSpacing(0)
 
-        self.lbl_title = QLabel("⋮⋮ 參數設定", self._header)
+        self._raw_title = ""
+        self.lbl_title = QLabel(f"⋮⋮ {t('canvas.floating_panel_default_title')}", self._header)
         self.lbl_title.setObjectName("FloatingPanelTitle")
         self._header_layout.addWidget(self.lbl_title)
         root.addWidget(self._header)
@@ -757,8 +763,13 @@ class DraggableFloatingPanel(QFrame):
         self.clamp_to_viewport()
 
     def set_title(self, title: str) -> None:
-        text = f"⋮⋮ {title}" if title else "⋮⋮ 參數設定"
+        self._raw_title = title or ""
+        text = f"⋮⋮ {self._raw_title}" if self._raw_title else f"⋮⋮ {t('canvas.floating_panel_default_title')}"
         self.lbl_title.setText(text)
+
+    def retranslate_ui(self) -> None:
+        if not self._raw_title:
+            self.lbl_title.setText(f"⋮⋮ {t('canvas.floating_panel_default_title')}")
 
     def set_content_widget(self, widget: QWidget) -> None:
         if self._content_widget is widget:
@@ -837,7 +848,7 @@ class ImageScrollArea(QScrollArea):
         self.setStyleSheet("QScrollArea { background-color: transparent; border: none; }")
 
         # 裁切器通用浮動套用按鈕（掛於 viewport 上，樣式由 assets/style.qss 的 #btn_floating_apply 定義）
-        self.btn_floating_action = QPushButton("✓ 套用", self.viewport())
+        self.btn_floating_action = QPushButton(t("common.apply"), self.viewport())
         self.btn_floating_action.setObjectName("btn_floating_apply")
         self.btn_floating_action.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_floating_action.clicked.connect(self._on_floating_action_clicked)
@@ -854,6 +865,11 @@ class ImageScrollArea(QScrollArea):
         self.horizontalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
         self.verticalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
         self.display_label.overlay_layout_changed.connect(self._on_viewport_layout_changed)
+
+    def retranslate_ui(self) -> None:
+        self.floating_panel.retranslate_ui()
+        if not self.btn_floating_action.isVisible():
+            self.btn_floating_action.setText(t("common.apply"))
 
     def compute_floating_panel_density(self) -> str:
         if not self._compact_mode:

@@ -21,6 +21,7 @@ from src.constants import (
     MAX_MASKS,
 )
 from src.settings_manager import SettingsManager
+from src.i18n import t
 from src.cutters import (
     ArcMaskItem,
     EllipseMaskItem,
@@ -664,7 +665,7 @@ class TestCutterIntegration(unittest.TestCase):
                     with patch.object(win.radial_menu, "show_at") as mock_show_at:
                         win.show_radial_menu(QPoint(100, 100))
                         disabled_ids = mock_show_at.call_args.kwargs["disabled_ids"]
-                        self.assertEqual(disabled_ids["undo"], "已退至暫存圖片，無法再復原")
+                        self.assertEqual(disabled_ids["undo"], t("radial.undo_baked_disabled"))
 
                     # 導出應保有已合併的第 1、2 層遮罩
                     win.on_crop_export_clicked()
@@ -785,7 +786,7 @@ class TestCutterIntegration(unittest.TestCase):
                     with patch.object(win.radial_menu, "show_at") as mock_show_at:
                         win.show_radial_menu(QPoint(100, 100))
                         disabled_ids = mock_show_at.call_args.kwargs["disabled_ids"]
-                        self.assertEqual(disabled_ids["redo"], "無可重做的遮罩")
+                        self.assertEqual(disabled_ids["redo"], t("radial.redo_empty_disabled"))
 
                     # 連續套用 12 層遮罩（2 層合併至 temp_image，10 層位於 applied_masks）
                     win.state.set_mask_style("#0000ff", False)
@@ -823,13 +824,13 @@ class TestCutterIntegration(unittest.TestCase):
                     with patch.object(win.radial_menu, "show_at") as mock_show_at:
                         win.show_radial_menu(QPoint(100, 100))
                         disabled_ids = mock_show_at.call_args.kwargs["disabled_ids"]
-                        self.assertEqual(disabled_ids["redo"], "無可重做的遮罩")
+                        self.assertEqual(disabled_ids["redo"], t("radial.redo_empty_disabled"))
 
                     # 驗證實際開啟選單時，點擊 Undo / Redo 會保持開啟並即時更新停用狀態
                     win.show_radial_menu(QPoint(150, 150))
                     self.assertTrue(win.radial_menu.isVisible())
                     self.assertNotIn("undo", win.radial_menu._disabled_ids)
-                    self.assertEqual(win.radial_menu._disabled_ids["redo"], "無可重做的遮罩")
+                    self.assertEqual(win.radial_menu._disabled_ids["redo"], t("radial.redo_empty_disabled"))
                     cx_m = win.radial_menu.width() / 2.0
                     cy_m = win.radial_menu.height() / 2.0
                     undo_pt = QPointF(
@@ -853,7 +854,7 @@ class TestCutterIntegration(unittest.TestCase):
                     ))
                     self.assertTrue(win.radial_menu.isVisible())
                     self.assertEqual(len(win.state.applied_masks), MAX_MASKS)
-                    self.assertEqual(win.radial_menu._disabled_ids["redo"], "無可重做的遮罩")
+                    self.assertEqual(win.radial_menu._disabled_ids["redo"], t("radial.redo_empty_disabled"))
                     win.radial_menu.close()
 
                     # 重做後導出應包含重做恢復的遮罩

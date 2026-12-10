@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal
 
 from .thumbnail import ThumbnailListView, scan_image_files
+from src.i18n import t
 
 
 class SourceSidebar(QWidget):
@@ -23,6 +24,7 @@ class SourceSidebar(QWidget):
         self.source_folder = source_folder
         self.selected_path: str | None = None
         self._interaction_enabled = True
+        self._compact_mode = False
 
         self._setup_ui()
 
@@ -38,9 +40,9 @@ class SourceSidebar(QWidget):
         self._toolbar_layout.setContentsMargins(10, 8, 10, 8)
         self._toolbar_layout.setSpacing(6)
 
-        self.btn_source = QPushButton("📁 來源...")
+        self.btn_source = QPushButton(t("sidebar.source.btn"))
         self.btn_source.setObjectName("SidebarActionButton")
-        self.btn_source.setToolTip(self.source_folder or "選擇來源資料夾")
+        self.btn_source.setToolTip(self.source_folder or t("sidebar.source.tooltip"))
         self.btn_source.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_source.clicked.connect(self._on_choose_folder_clicked)
         self._toolbar_layout.addWidget(self.btn_source)
@@ -58,17 +60,24 @@ class SourceSidebar(QWidget):
         layout.addWidget(self.list_view, 1)
 
     def set_compact_mode(self, compact: bool) -> None:
-        if compact:
+        self._compact_mode = bool(compact)
+        if self._compact_mode:
             self.setMinimumWidth(124)
-            self.btn_source.setText("📁 來源")
+            self.btn_source.setText(t("sidebar.source.btn_compact"))
             self._toolbar_layout.setContentsMargins(6, 4, 6, 4)
             self._toolbar_layout.setSpacing(4)
         else:
             self.setMinimumWidth(180)
-            self.btn_source.setText("📁 來源...")
+            self.btn_source.setText(t("sidebar.source.btn"))
             self._toolbar_layout.setContentsMargins(10, 8, 10, 8)
             self._toolbar_layout.setSpacing(6)
-        self.list_view.set_compact_mode(compact)
+        self.list_view.set_compact_mode(self._compact_mode)
+
+    def retranslate_ui(self) -> None:
+        self.btn_source.setText(
+            t("sidebar.source.btn_compact") if self._compact_mode else t("sidebar.source.btn")
+        )
+        self.btn_source.setToolTip(self.source_folder or t("sidebar.source.tooltip"))
 
     def set_interaction_enabled(self, enabled: bool):
         """在工具模式（選取框／一刀切／遮罩）時停用資料夾切換與圖檔點擊。"""
@@ -82,7 +91,7 @@ class SourceSidebar(QWidget):
             if self.source_folder and os.path.exists(self.source_folder)
             else os.path.join(os.path.expanduser("~"), "Desktop")
         )
-        folder = QFileDialog.getExistingDirectory(self, "選擇要載入的來源資料夾", default_dir)
+        folder = QFileDialog.getExistingDirectory(self, t("sidebar.source.dialog_title"), default_dir)
         if folder:
             self.folder_selected.emit(folder)
 
@@ -92,7 +101,7 @@ class SourceSidebar(QWidget):
 
     def load_folder(self, folder_path: str, files: list[str] | None = None):
         self.source_folder = folder_path
-        self.btn_source.setToolTip(folder_path or "選擇來源資料夾")
+        self.btn_source.setToolTip(folder_path or t("sidebar.source.tooltip"))
         self.lbl_image_count.setToolTip(folder_path or "")
 
         file_list = list(files) if files is not None else scan_image_files(folder_path)

@@ -1,5 +1,6 @@
 import os
 import json
+from typing import Optional
 from PyQt6.QtGui import QColor
 from src.constants import (
     SETTINGS_FILE,
@@ -22,7 +23,9 @@ from src.constants import (
     DEFAULT_UI_MODE,
     DEFAULT_SUPPRESS_LOW_RES_PROMPT,
     DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT,
+    DEFAULT_LANGUAGE,
 )
+from src.i18n import detect_system_language, normalize_language
 
 
 class SettingsManager:
@@ -83,6 +86,10 @@ class SettingsManager:
         return DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT
 
     @staticmethod
+    def _normalize_language(val) -> Optional[str]:
+        return normalize_language(val)
+
+    @staticmethod
     def _normalize_splitter_sizes(sizes):
         default_sizes = [220, 660, 220]
         if not isinstance(sizes, list):
@@ -118,12 +125,16 @@ class SettingsManager:
             "ui_mode": DEFAULT_UI_MODE,
             "suppress_low_res_prompt": DEFAULT_SUPPRESS_LOW_RES_PROMPT,
             "suppress_optional_dep_prompt": DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT,
+            "language": DEFAULT_LANGUAGE,
         }
+        raw_data = None
         if os.path.exists(SETTINGS_FILE):
             try:
                 with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    defaults.update(data)
+                    loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        raw_data = loaded
+                        defaults.update(loaded)
             except Exception as e:
                 print(f"Error loading settings: {e}")
         defaults["splitter_sizes"] = SettingsManager._normalize_splitter_sizes(
@@ -159,6 +170,14 @@ class SettingsManager:
                 defaults.get("suppress_optional_dep_prompt")
             )
         )
+        saved_lang = SettingsManager._normalize_language(
+            raw_data.get("language") if isinstance(raw_data, dict) else None
+        )
+        if saved_lang is not None:
+            defaults["language"] = saved_lang
+        else:
+            defaults["language"] = detect_system_language()
+            SettingsManager.save_settings(defaults)
         return defaults
 
     @staticmethod

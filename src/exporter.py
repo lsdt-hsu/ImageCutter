@@ -15,6 +15,7 @@ from src.constants import (
 from src.utils import natural_sort_key_fn
 from src.cutters.base import MaskItem
 from src.cutters.helpers import normalize_inclusive_rect
+from src.i18n import t
 
 
 class ExportError(Exception):
@@ -103,7 +104,7 @@ def export_cropped_image(
     """
     left, top, w, h = normalize_crop_rect(p1, p2)
     if w <= 0 or h <= 0:
-        raise ValueError("裁切區域尺寸無效。")
+        raise ValueError(t("error.invalid_crop_size"))
 
     if base_image is not None and not base_image.isNull():
         if applied_masks:
@@ -115,7 +116,7 @@ def export_cropped_image(
     else:
         original_image = QImage(source_path)
         if original_image.isNull():
-            raise ExportError("無法讀取原始影像。")
+            raise ExportError(t("error.read_source_failed"))
 
         if applied_masks:
             original_image = _apply_masks_to_image(original_image, applied_masks)
@@ -141,7 +142,7 @@ def export_cropped_image(
     new_file_path = os.path.join(export_folder, filename)
 
     if not cropped_image.save(new_file_path, qt_format, quality):
-        raise ExportError("儲存剪裁影像失敗。")
+        raise ExportError(t("error.save_cropped_failed"))
 
     thumb_size = cropped_image.size().scaled(
         THUMBNAIL_SIZE, THUMBNAIL_SIZE, Qt.AspectRatioMode.KeepAspectRatio

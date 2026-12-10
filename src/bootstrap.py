@@ -15,6 +15,7 @@ import threading
 from typing import Callable, Optional, Sequence
 
 from src.constants import PROJECT_ROOT, SETTINGS_FILE
+from src.i18n import t
 
 
 ALTERNATIVE_DIST_NAMES: dict[str, tuple[str, ...]] = {
@@ -474,14 +475,14 @@ def run_pip_install(
         rc, lines = _execute_pip_subprocess(cmd, on_log=on_log, proc_holder=proc_holder)
     except OSError as exc:
         if on_log is not None:
-            on_log(f"[錯誤] 無法啟動 pip 子行程：{exc}")
+            on_log(t("bootstrap.pip_spawn_error", error=exc))
         return False, -1
 
     joined_lower = "\n".join(lines).lower()
     if rc != 0 and not _is_virtualenv():
         if any(kw in joined_lower for kw in _PERMISSION_ERROR_KEYWORDS):
             if on_log is not None:
-                on_log("\n偵測到權限不足，正在改以 --user 模式重試安裝...")
+                on_log(t("bootstrap.pip_retry_user"))
             retry_cmd = build_pip_command(specs, user_install=True)
             if on_log is not None:
                 on_log(f"> {' '.join(retry_cmd)}")
@@ -492,15 +493,13 @@ def run_pip_install(
                 joined_lower = "\n".join(retry_lines).lower()
             except OSError as exc:
                 if on_log is not None:
-                    on_log(f"[錯誤] 無法重試 pip 子行程：{exc}")
+                    on_log(t("bootstrap.pip_retry_error", error=exc))
                 return False, -1
 
     if rc != 0 and "no module named pip" in joined_lower:
         if on_log is not None:
             exe = resolve_pip_python()
-            on_log(
-                f"\n[提示] 目前環境缺少 pip，請先於終端機執行：{exe} -m ensurepip --upgrade"
-            )
+            on_log(t("bootstrap.pip_missing_hint", exe=exe))
 
     if rc == 0:
         refresh_import_paths()
@@ -558,7 +557,7 @@ class TkDependencyDialog:
         self._auto_close_after_id: Optional[str] = None
 
         self.root = tk.Tk()
-        self.root.title("ImageCutter — 啟動環境檢查")
+        self.root.title(t("bootstrap.window_title"))
         self.root.configure(bg=self.BG_ROOT)
         self.root.geometry("680x560")
         self.root.minsize(600, 480)
@@ -614,14 +613,14 @@ class TkDependencyDialog:
 
         # 標題區
         title_text = (
-            "偵測到缺少必要執行套件"
+            t("bootstrap.title_required")
             if self._has_required_missing
-            else "偵測到尚未安裝選用加速套件"
+            else t("bootstrap.title_optional")
         )
         subtitle_text = (
-            "ImageCutter 需要安裝下列必要元件才能啟動主程式；您也可一併勾選建議的加速套件。"
+            t("bootstrap.subtitle_required")
             if self._has_required_missing
-            else "核心元件已就緒。安裝下列選用套件可大幅加速近似色區域裁切，或您也可以略過並以純 Python 模式直接啟動。"
+            else t("bootstrap.subtitle_optional")
         )
 
         tk.Label(
@@ -682,7 +681,7 @@ class TkDependencyDialog:
                 chk.configure(state=tk.DISABLED)
             chk.pack(side=tk.LEFT)
 
-            tag_text = "[必要]" if not spec.optional else "[選用加速]"
+            tag_text = t("bootstrap.tag_required") if not spec.optional else t("bootstrap.tag_optional")
             tag_color = self.TAG_REQUIRED if not spec.optional else self.TAG_OPTIONAL
             tk.Label(
                 row,
@@ -694,9 +693,13 @@ class TkDependencyDialog:
             ).pack(side=tk.LEFT)
 
             if st.status == "missing":
-                status_desc = "未安裝"
+                status_desc = t("bootstrap.status_missing")
             else:
-                status_desc = f"目前 {st.installed_version}（需求 {spec.specifier}）"
+                status_desc = t(
+                    "bootstrap.status_outdated",
+                    installed=st.installed_version,
+                    specifier=spec.specifier,
+                )
 
             status_lbl = tk.Label(
                 row,
@@ -710,9 +713,14 @@ class TkDependencyDialog:
             self._row_status_labels[spec.name] = status_lbl
 
             if spec.description:
+                desc_text = (
+                    t("bootstrap.optional_dep_desc")
+                    if spec.name.lower() in ("numpy", "opencv-python")
+                    else spec.description
+                )
                 tk.Label(
                     list_card,
-                    text=f"    {spec.description}",
+                    text=f"    {desc_text}",
                     bg=self.BG_CARD,
                     fg=self.FG_SECONDARY,
                     font=("Microsoft JhengHei UI", 8),
@@ -723,7 +731,7 @@ class TkDependencyDialog:
         if not self._has_required_missing:
             tk.Checkbutton(
                 container,
-                text="之後啟動不再提醒選用套件（隨時可手動安裝 numpy 與 opencv-python）",
+                text=t("bootstrap.suppress_prompt"),
                 variable=self._suppress_var,
                 bg=self.BG_ROOT,
                 fg=self.FG_SECONDARY,
@@ -740,7 +748,7 @@ class TkDependencyDialog:
 
         tk.Label(
             cmd_frame,
-            text="手動安裝指令：",
+            text=t("bootstrap.manual_cmd_label"),
             bg=self.BG_ROOT,
             fg=self.FG_SECONDARY,
             font=("Microsoft JhengHei UI", 9),
@@ -759,7 +767,7 @@ class TkDependencyDialog:
 
         self._btn_copy = tk.Button(
             cmd_frame,
-            text="複製指令",
+            text=t("bootstrap.copy_btn"),
             command=self._copy_manual_command,
             bg=self.BTN_SECONDARY,
             fg=self.FG_PRIMARY,
@@ -807,7 +815,7 @@ class TkDependencyDialog:
         )
         self._status_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        secondary_text = "略過並直接啟動" if not self._has_required_missing else "結束程式"
+        secondary_text = t("bootstrap.btn_skip") if not self._has_required_missing else t("bootstrap.btn_exit")
         self._btn_secondary = tk.Button(
             footer,
             text=secondary_text,
@@ -826,7 +834,7 @@ class TkDependencyDialog:
 
         self._btn_install = tk.Button(
             footer,
-            text="立即安裝選取套件",
+            text=t("bootstrap.btn_install"),
             command=self._on_install_clicked,
             bg=self.ACCENT_PRIMARY,
             fg="#ffffff",
@@ -859,7 +867,7 @@ class TkDependencyDialog:
     def _sync_buttons(self) -> None:
         if self._install_completed_ok:
             self._btn_install.configure(
-                text="立即啟動 ImageCutter",
+                text=t("bootstrap.btn_launch"),
                 state=self._tk.NORMAL,
                 command=self._launch_now,
                 bg=self.STATUS_OK,
@@ -867,7 +875,7 @@ class TkDependencyDialog:
             return
 
         if self._is_installing:
-            self._btn_install.configure(text="安裝中...", state=self._tk.DISABLED)
+            self._btn_install.configure(text=t("bootstrap.btn_installing"), state=self._tk.DISABLED)
             return
 
         has_selected = bool(self._selected_specs())
@@ -881,8 +889,8 @@ class TkDependencyDialog:
             return
         self.root.clipboard_clear()
         self.root.clipboard_append(cmd_text)
-        self._btn_copy.configure(text="已複製 ✓")
-        self.root.after(1500, lambda: self._btn_copy.configure(text="複製指令"))
+        self._btn_copy.configure(text=t("bootstrap.copied_btn"))
+        self.root.after(1500, lambda: self._btn_copy.configure(text=t("bootstrap.copy_btn")))
 
     def _append_log(self, text: str) -> None:
         self._log_box.configure(state=self._tk.NORMAL)
@@ -897,8 +905,8 @@ class TkDependencyDialog:
 
         self._is_installing = True
         self._status_lbl.configure(fg=self.FG_SECONDARY)
-        self._status_msg_var.set("正在透過 pip 下載並安裝套件，請稍候...")
-        self._btn_install.configure(text="安裝中...", state=self._tk.DISABLED)
+        self._status_msg_var.set(t("bootstrap.status_installing"))
+        self._btn_install.configure(text=t("bootstrap.btn_installing"), state=self._tk.DISABLED)
         self._progressbar.start(12)
 
         def _worker() -> None:
@@ -947,12 +955,19 @@ class TkDependencyDialog:
             if lbl is None:
                 continue
             if st.is_satisfied:
-                lbl.configure(text=f"已就緒 ({st.installed_version})", fg=self.STATUS_OK)
+                lbl.configure(
+                    text=t("bootstrap.status_ok", installed=st.installed_version),
+                    fg=self.STATUS_OK,
+                )
             elif st.status == "missing":
-                lbl.configure(text="未安裝", fg=self.FG_SECONDARY)
+                lbl.configure(text=t("bootstrap.status_missing"), fg=self.FG_SECONDARY)
             else:
                 lbl.configure(
-                    text=f"目前 {st.installed_version}（需求 {st.spec.specifier}）",
+                    text=t(
+                        "bootstrap.status_outdated",
+                        installed=st.installed_version,
+                        specifier=st.spec.specifier,
+                    ),
                     fg=self.FG_SECONDARY,
                 )
 
@@ -961,10 +976,10 @@ class TkDependencyDialog:
             self._has_required_missing = False
             self._status_lbl.configure(fg=self.STATUS_OK)
             if not still_any_missing:
-                self._status_msg_var.set("所有套件已安裝完成，即將啟動 ImageCutter...")
+                self._status_msg_var.set(t("bootstrap.status_done_all"))
             else:
-                self._status_msg_var.set("必要套件已就緒，即將啟動 ImageCutter...")
-            self._append_log("\n[完成] 安裝成功，準備啟動程式。")
+                self._status_msg_var.set(t("bootstrap.status_done_required"))
+            self._append_log(t("bootstrap.log_done"))
             self._sync_buttons()
             self._auto_close_after_id = self.root.after(
                 self._auto_close_ms, self._launch_now
@@ -973,12 +988,10 @@ class TkDependencyDialog:
 
         self._status_lbl.configure(fg=self.TAG_REQUIRED)
         if still_required_missing and ok:
-            self._status_msg_var.set("安裝完成，但仍有必要套件版本不符，請檢查上方紀錄。")
+            self._status_msg_var.set(t("bootstrap.status_req_mismatch"))
         else:
-            self._status_msg_var.set(
-                f"安裝失敗（結束代碼 {return_code}），可檢視上方訊息或複製指令手動安裝。"
-            )
-        self._btn_install.configure(text="重試安裝")
+            self._status_msg_var.set(t("bootstrap.status_install_failed", rc=return_code))
+        self._btn_install.configure(text=t("bootstrap.btn_retry"))
         self._sync_buttons()
 
     def _launch_now(self) -> None:
@@ -1050,29 +1063,27 @@ def _run_cli_prompt(
     missing = [s for s in statuses if not s.is_satisfied]
     has_required_missing = any(not s.spec.optional for s in missing)
 
-    print("\n=== ImageCutter 啟動套件檢查 ===")
+    print(t("bootstrap.cli_header"))
     for st in missing:
-        tag = "必要" if not st.spec.optional else "選用"
+        tag = t("bootstrap.cli_tag_required") if not st.spec.optional else t("bootstrap.cli_tag_optional")
         detail = (
-            "未安裝"
+            t("bootstrap.status_missing")
             if st.status == "missing"
-            else f"目前版本 {st.installed_version}，需求 {st.spec.specifier}"
+            else t(
+                "bootstrap.cli_status_outdated",
+                installed=st.installed_version,
+                specifier=st.spec.specifier,
+            )
         )
         print(f"  - [{tag}] {st.spec.raw_spec} ({detail})")
 
     if has_required_missing:
-        ans = input("\n是否立即使用 pip 安裝以上套件？[Y/n]: ").strip().lower()
+        ans = input(t("bootstrap.cli_prompt_required")).strip().lower()
         if ans not in ("", "y", "yes"):
-            print(f"您也可手動執行：{format_manual_command([s.spec for s in missing])}")
+            print(t("bootstrap.cli_manual_hint", cmd=format_manual_command([s.spec for s in missing])))
             return False
     else:
-        ans = (
-            input(
-                "\n選擇操作：[I]立即安裝 / [S]略過並啟動 / [N]略過且不再提醒 (預設 S): "
-            )
-            .strip()
-            .lower()
-        )
+        ans = input(t("bootstrap.cli_prompt_optional")).strip().lower()
         if ans in ("", "s"):
             return True
         if ans == "n":
@@ -1099,23 +1110,21 @@ def _run_windows_messagebox(
     missing = [s for s in statuses if not s.is_satisfied]
     has_required_missing = any(not s.spec.optional for s in missing)
 
-    lines = ["ImageCutter 偵測到以下套件尚未安裝或版本不足：\n"]
+    lines = [t("bootstrap.win_msg_header")]
     for st in missing:
-        tag = "[必要]" if not st.spec.optional else "[選用]"
+        tag = t("bootstrap.tag_required") if not st.spec.optional else t("bootstrap.tag_optional")
         lines.append(f"• {tag} {st.spec.raw_spec}")
-    lines.append(f"\n手動指令：\n{format_manual_command([s.spec for s in missing])}")
+    lines.append(t("bootstrap.win_msg_manual", cmd=format_manual_command([s.spec for s in missing])))
 
     if has_required_missing:
-        lines.append("\n是否立即自動安裝這些套件？")
+        lines.append(t("bootstrap.win_msg_ask_required"))
         flags = 0x00000004 | 0x00000030  # MB_YESNO | MB_ICONWARNING
     else:
-        lines.append(
-            "\n按「是」立即自動安裝；\n按「否」略過並直接以純 Python 模式啟動；\n按「取消」結束程式。"
-        )
+        lines.append(t("bootstrap.win_msg_ask_optional"))
         flags = 0x00000003 | 0x00000040  # MB_YESNOCANCEL | MB_ICONINFORMATION
 
     user32 = ctypes.windll.user32
-    choice = user32.MessageBoxW(0, "\n".join(lines), "ImageCutter — 啟動環境檢查", flags)
+    choice = user32.MessageBoxW(0, "\n".join(lines), t("bootstrap.window_title"), flags)
 
     if choice == 6:  # IDYES
         ok, _ = run_pip_install([s.spec for s in missing])
@@ -1125,8 +1134,8 @@ def _run_windows_messagebox(
             return True
         user32.MessageBoxW(
             0,
-            f"自動安裝未完全成功，請手動執行：\n{format_manual_command([s.spec for s in missing])}",
-            "ImageCutter — 安裝失敗",
+            t("bootstrap.win_msg_fail_body", cmd=format_manual_command([s.spec for s in missing])),
+            t("bootstrap.win_msg_fail_title"),
             0x00000010,
         )
         return not still_req

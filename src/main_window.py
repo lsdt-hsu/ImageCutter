@@ -25,11 +25,25 @@ from src.constants import (
     DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT,
     LOW_RES_PROMPT_WIDTH_THRESHOLD,
     LOW_RES_PROMPT_HEIGHT_THRESHOLD,
+    SUPPORTED_LANGUAGES,
+    DEFAULT_LANGUAGE,
+)
+from src.i18n import (
+    get_language,
+    install_qt_translations,
+    normalize_language,
+    set_language,
+    t,
 )
 from src.utils import natural_sort_key_fn
 from src.settings_manager import SettingsManager
 from src.exporter import ExportError, _apply_masks_to_image, export_cropped_image
-from src.editor_state import EditorState, ToolMode, MODE_HINT_CONFIG, COMPACT_MODE_HINT_CONFIG
+from src.editor_state import (
+    EditorState,
+    ToolMode,
+    get_compact_mode_hint,
+    get_mode_hint,
+)
 from src.cutters import create_default_cutter_registry
 from src.cutters.base import Cutter, MaskItem
 from src.cutters.helpers import normalize_points
@@ -131,11 +145,20 @@ class _MainWindowCanvasContext:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Image Cutter - 影像檢視器")
-        self.setMinimumSize(720, 480)
 
         # Load settings
         self.settings = SettingsManager.load_settings()
+        saved_lang = normalize_language(self.settings.get("language"))
+        if saved_lang is not None:
+            self.language = set_language(saved_lang)
+        else:
+            self.language = get_language()
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            install_qt_translations(app_inst, self.language)
+
+        self.setWindowTitle(t("app.title"))
+        self.setMinimumSize(720, 480)
         self.resize(self.settings["width"], self.settings["height"])
         self.move(self.settings["x"], self.settings["y"])
 
@@ -282,7 +305,7 @@ class MainWindow(QMainWindow):
         self.btn_cutter_control_mode.hide()
         self._center_toolbar_layout.addWidget(self.btn_cutter_control_mode)
 
-        self.btn_crop_export = QPushButton(" 導出")
+        self.btn_crop_export = QPushButton(t("toolbar.export"))
         self.btn_crop_export.setObjectName("btn_crop_export")
         self.btn_crop_export.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -296,7 +319,7 @@ class MainWindow(QMainWindow):
         self._center_toolbar_layout.addWidget(self.btn_crop_export)
 
         # 設定按鈕（點擊開啟設定對話框）
-        self.btn_settings = QPushButton("⚙ 設定")
+        self.btn_settings = QPushButton(f"⚙ {t('toolbar.settings')}")
         self.btn_settings.setObjectName("btn_settings")
         self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_settings.clicked.connect(self.open_settings_dialog)
@@ -378,10 +401,10 @@ class MainWindow(QMainWindow):
 
     def _update_sidebar_toggle_tooltips(self):
         self.btn_toggle_source_sidebar.setToolTip(
-            "隱藏左側來源欄" if self.source_sidebar.isVisible() else "顯示左側來源欄"
+            t("toolbar.hide_source_sidebar") if self.source_sidebar.isVisible() else t("toolbar.show_source_sidebar")
         )
         self.btn_toggle_export_sidebar.setToolTip(
-            "隱藏右側輸出欄" if self.export_sidebar.isVisible() else "顯示右側輸出欄"
+            t("toolbar.hide_export_sidebar") if self.export_sidebar.isVisible() else t("toolbar.show_export_sidebar")
         )
 
     def _sidebar_min_width(self) -> int:
@@ -458,7 +481,7 @@ class MainWindow(QMainWindow):
             self._image_container_layout.setContentsMargins(6, 6, 6, 6)
             self._center_toolbar_layout.setContentsMargins(6, 4, 6, 4)
             self._center_toolbar_layout.setSpacing(6)
-            self.btn_crop_export.setText("導出")
+            self.btn_crop_export.setText(t("toolbar.export_compact"))
             self.btn_crop_export.setIconSize(QSize(14, 14))
             self.btn_settings.setText("⚙")
         else:
@@ -466,9 +489,9 @@ class MainWindow(QMainWindow):
             self._image_container_layout.setContentsMargins(24, 24, 24, 24)
             self._center_toolbar_layout.setContentsMargins(10, 8, 10, 8)
             self._center_toolbar_layout.setSpacing(10)
-            self.btn_crop_export.setText(" 導出")
+            self.btn_crop_export.setText(t("toolbar.export"))
             self.btn_crop_export.setIconSize(QSize(16, 16))
-            self.btn_settings.setText("⚙ 設定")
+            self.btn_settings.setText(f"⚙ {t('toolbar.settings')}")
 
         self._center_widget.setMinimumWidth(self._center_min_width())
         self.btn_toggle_source_sidebar.set_compact_mode(is_compact)
@@ -507,6 +530,41 @@ class MainWindow(QMainWindow):
 
         self.image_display.update_image()
 
+    def apply_language(self, language: str) -> None:
+        """即時切換應用程式語系與 Qt 內建翻譯並更新所有介面元件文字。"""
+        resolved = set_language(language)
+        self.language = resolved
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            install_qt_translations(app_inst, resolved)
+        self.retranslate_ui()
+
+    def retranslate_ui(self) -> None:
+        """依目前語系重新設定主視窗與所有子元件文字。"""
+        self.setWindowTitle(t("app.title"))
+        is_compact = (self.ui_mode == UI_MODE_COMPACT)
+        self.btn_crop_export.setText(
+            t("toolbar.export_compact") if is_compact else t("toolbar.export")
+        )
+        self.btn_settings.setText("⚙" if is_compact else f"⚙ {t('toolbar.settings')}")
+        self._update_settings_button_tooltip()
+        self._update_sidebar_toggle_tooltips()
+        self.source_sidebar.retranslate_ui()
+        self.export_sidebar.retranslate_ui()
+        self.image_display.retranslate_ui()
+        self.image_scroll_area.retranslate_ui()
+        self.radial_menu.retranslate_ui()
+        for cutter in self.cutter_registry.all_cutters():
+            cutter.retranslate_ui()
+        if self.state.is_cutter_mode and self.state.active_cutter is not None:
+            if self.image_scroll_area.floating_panel.isVisible():
+                self.image_scroll_area.floating_panel.set_title(self.state.active_cutter.display_name)
+                self.image_scroll_area.floating_panel.adjustSize()
+                self.image_scroll_area.floating_panel.clamp_to_viewport()
+        self.op_hint.retranslate_ui()
+        self.update_operation_hint()
+        self.update_cutter_control_mode_button()
+
     # --- 動態提示與模式 UI 同步 ---
 
     def set_hovering_yellow_edge(self, hovering: bool):
@@ -529,7 +587,7 @@ class MainWindow(QMainWindow):
             self.op_hint.set_mode_hint(
                 title,
                 step,
-                "→ 返回",
+                t("hint.return"),
                 accent=accent,
                 compact_badge_text=c_title,
                 compact_left_text=c_step,
@@ -537,15 +595,15 @@ class MainWindow(QMainWindow):
             self.update_cutter_control_mode_button()
             return
 
-        hint = MODE_HINT_CONFIG.get((self.state.mode, self.state.phase))
+        hint = get_mode_hint(self.state.mode, self.state.phase)
         if hint:
             title, step, accent = hint
-            c_hint = COMPACT_MODE_HINT_CONFIG.get((self.state.mode, self.state.phase))
+            c_hint = get_compact_mode_hint(self.state.mode, self.state.phase)
             c_title, c_step = (c_hint[0], c_hint[1]) if c_hint else (title, step)
             self.op_hint.set_mode_hint(
                 title,
                 step,
-                "→ 返回",
+                t("hint.return"),
                 accent=accent,
                 compact_badge_text=c_title,
                 compact_left_text=c_step,
@@ -569,11 +627,11 @@ class MainWindow(QMainWindow):
         mode = cutter.get_control_mode()
         is_compact = (self.ui_mode == UI_MODE_COMPACT)
         if mode == CUTTER_CONTROL_PANEL:
-            text = "控制列" if is_compact else "🎛 控制列"
-            tooltip = "目前為浮動控制列模式（按 Space 或點擊切換為指哪切哪）"
+            text = t("toolbar.control_panel_compact") if is_compact else t("toolbar.control_panel")
+            tooltip = t("toolbar.control_panel_tooltip")
         else:
-            text = "指哪切哪" if is_compact else "🎯 指哪切哪"
-            tooltip = "目前為指哪切哪模式（按 Space 或點擊切換為浮動控制列）"
+            text = t("toolbar.control_cursor_compact") if is_compact else t("toolbar.control_cursor")
+            tooltip = t("toolbar.control_cursor_tooltip")
 
         self.btn_cutter_control_mode.setText(text)
         self.btn_cutter_control_mode.setToolTip(tooltip)
@@ -638,10 +696,24 @@ class MainWindow(QMainWindow):
         self.magic_wand_consider_alpha = bool(consider_alpha)
 
     def _update_settings_button_tooltip(self):
-        fmt_label = "PNG" if self.export_format == EXPORT_FORMAT_PNG else "原格式"
-        color_label = "透明底色" if self.mask_transparent else self.mask_color.upper()
-        mode_label = "精簡模式" if self.ui_mode == UI_MODE_COMPACT else "標準模式"
-        self.btn_settings.setToolTip(f"設定（{fmt_label}｜{color_label}｜{mode_label}）")
+        fmt_label = (
+            t("settings.fmt.png_short")
+            if self.export_format == EXPORT_FORMAT_PNG
+            else t("settings.fmt.original_short")
+        )
+        color_label = (
+            t("settings.mask_bg.transparent_short")
+            if self.mask_transparent
+            else self.mask_color.upper()
+        )
+        mode_label = (
+            t("settings.ui_mode.compact_short")
+            if self.ui_mode == UI_MODE_COMPACT
+            else t("settings.ui_mode.standard_short")
+        )
+        self.btn_settings.setToolTip(
+            t("toolbar.settings_tooltip", fmt=fmt_label, color=color_label, mode=mode_label)
+        )
 
     def open_settings_dialog(self):
         dialog = SettingsDialog(
@@ -651,12 +723,16 @@ class MainWindow(QMainWindow):
             parent=self,
             ui_mode=self.ui_mode,
             suppress_low_res_prompt=self.suppress_low_res_prompt,
+            language=self.language,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.export_format, self.mask_transparent, self.mask_color = dialog.get_settings()
             new_ui_mode, new_suppress = dialog.get_ui_settings()
+            new_language = dialog.get_language()
             self.suppress_low_res_prompt = new_suppress
             self.state.set_mask_style(self.mask_color, self.mask_transparent)
+            if new_language != self.language:
+                self.apply_language(new_language)
             if new_ui_mode != self.ui_mode:
                 self.apply_ui_mode(new_ui_mode, adjust_splitter=True)
             else:
@@ -670,14 +746,14 @@ class MainWindow(QMainWindow):
         disabled_ids: dict[str, str] = {}
         if not self.state.can_undo:
             disabled_ids['undo'] = (
-                "已退至暫存圖片，無法再復原"
+                t("radial.undo_baked_disabled")
                 if self.state.has_baked_masks
-                else "無可復原的遮罩"
+                else t("radial.undo_empty_disabled")
             )
         if not self.state.can_redo:
-            disabled_ids['redo'] = "無可重做的遮罩"
+            disabled_ids['redo'] = t("radial.redo_empty_disabled")
         if not self.state.can_add_mask:
-            limit_msg = f"已達遮罩上限 ({MAX_MASKS})"
+            limit_msg = t("radial.mask_limit_disabled", max_masks=MAX_MASKS)
             for cutter_id in self.cutter_registry.cutter_ids():
                 disabled_ids[cutter_id] = limit_msg
         return disabled_ids
@@ -715,7 +791,9 @@ class MainWindow(QMainWindow):
 
     def _check_mask_limit(self) -> bool:
         if not self.state.can_add_mask:
-            QMessageBox.information(self, "提示", f"已達遮罩上限（{MAX_MASKS}）")
+            QMessageBox.information(
+                self, t("dialog.title.info"), t("msg.mask_limit_reached", max_masks=MAX_MASKS)
+            )
             return False
         return True
 
@@ -827,7 +905,9 @@ class MainWindow(QMainWindow):
             files.sort(key=natural_sort_key_fn)
             self.source_images = files
         except Exception as e:
-            QMessageBox.critical(self, "錯誤", f"讀取資料夾發生錯誤：\n{str(e)}")
+            QMessageBox.critical(
+                self, t("dialog.title.error"), t("msg.read_folder_error", error=str(e))
+            )
             self.source_images = []
 
         self.source_sidebar.load_folder(folder_path, files=self.source_images)
@@ -842,7 +922,9 @@ class MainWindow(QMainWindow):
             self.image_display.set_pixmap(None, sync_temp_image=False)
             self.source_sidebar.select_image(None, scroll_into_view=False)
             if show_empty_warning:
-                QMessageBox.information(self, "提示", "所選資料夾中未找到支援的影像檔案。")
+                QMessageBox.information(
+                    self, t("dialog.title.info"), t("msg.no_supported_images")
+                )
         self.update_crop_export_button_visibility()
 
     def on_source_image_selected(self, file_path: str):
@@ -874,15 +956,15 @@ class MainWindow(QMainWindow):
             self._has_shown_gif_open_notice = True
             QMessageBox.information(
                 self,
-                "GIF 檔案提示",
-                "此 GIF 檔案將以 PNG 處理。\n\n偵測到動態／特殊 GIF，僅能提供有限支援（僅載入首幀）。",
+                t("dialog.title.gif_notice"),
+                t("msg.gif_animated_notice"),
             )
         elif not self._has_shown_gif_open_notice:
             self._has_shown_gif_open_notice = True
             QMessageBox.information(
                 self,
-                "GIF 檔案提示",
-                "GIF 檔案將以 PNG 處理。",
+                t("dialog.title.gif_notice"),
+                t("msg.gif_static_notice"),
             )
 
     def select_source_image(self, index, scroll_sidebar: bool = True):
@@ -1057,6 +1139,7 @@ class MainWindow(QMainWindow):
             "ui_mode": self.ui_mode,
             "suppress_low_res_prompt": self.suppress_low_res_prompt,
             "suppress_optional_dep_prompt": self.suppress_optional_dep_prompt,
+            "language": self.language,
         }
         self.settings = settings
         SettingsManager.save_settings(settings)
@@ -1093,7 +1176,9 @@ class MainWindow(QMainWindow):
             and not self._has_shown_gif_save_notice_for_current
         ):
             self._has_shown_gif_save_notice_for_current = True
-            QMessageBox.information(self, "GIF 輸出提示", "此 GIF 檔案將輸出成 PNG。")
+            QMessageBox.information(
+                self, t("dialog.title.gif_export_notice"), t("msg.gif_export_notice")
+            )
 
         try:
             new_file_path, pixmap = export_cropped_image(
@@ -1111,9 +1196,11 @@ class MainWindow(QMainWindow):
         except ValueError:
             return
         except ExportError as e:
-            QMessageBox.critical(self, "錯誤", str(e))
+            QMessageBox.critical(self, t("dialog.title.error"), str(e))
         except Exception as e:
-            QMessageBox.critical(self, "錯誤", f"導出發生錯誤：\n{str(e)}")
+            QMessageBox.critical(
+                self, t("dialog.title.error"), t("msg.export_error", error=str(e))
+            )
 
     # --- 鍵盤事件 ---
 
@@ -1166,8 +1253,8 @@ class MainWindow(QMainWindow):
                     else:
                         QMessageBox.warning(
                             self,
-                            "提示",
-                            "無法重新讀取原始影像，暫存圖片保留已合併的遮罩。",
+                            t("dialog.title.info"),
+                            t("msg.reload_source_failed"),
                         )
                         self.image_display.update()
                 else:
