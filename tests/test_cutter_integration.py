@@ -289,8 +289,8 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertTrue(menu.isVisible())
             self.assertEqual(emitted, [])
 
-            # Space 換回第 1 頁，不關閉選單
-            menu.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier))
+            # Tab 換回第 1 頁，不關閉選單
+            menu.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
             self.assertTrue(menu.isVisible())
             self.assertEqual(menu.current_page, 0)
 
@@ -1131,7 +1131,7 @@ class TestCutterIntegration(unittest.TestCase):
 
                     # Normal 模式隱藏按鈕且停用 Space shortcut
                     self.assertFalse(win.btn_cutter_control_mode.isVisible())
-                    self.assertFalse(win.shortcut_space.isEnabled())
+                    self.assertFalse(win.shortcut_tab.isEnabled())
 
                     # 一刀切與魔術棒全階段皆不顯示
                     win.on_radial_action("one_cut")
@@ -1151,7 +1151,7 @@ class TestCutterIntegration(unittest.TestCase):
                     self.assertFalse(win.btn_cutter_control_mode.isVisible())
                     rect.on_left_click(win._canvas_context, QPointF(68, 68), QPoint(60, 60))
                     self.assertTrue(win.btn_cutter_control_mode.isVisible())
-                    self.assertTrue(win.shortcut_space.isEnabled())
+                    self.assertTrue(win.shortcut_tab.isEnabled())
                     self.assertEqual(win.btn_cutter_control_mode.property("mode"), CUTTER_CONTROL_CURSOR)
 
                     # 點擊工具列按鈕切至浮動控制列
@@ -1165,26 +1165,26 @@ class TestCutterIntegration(unittest.TestCase):
                     self.assertEqual(poly.get_control_mode(), CUTTER_CONTROL_PANEL)
 
                     # Space 鍵測試：可切回指哪切哪，長按 auto-repeat 應忽略
-                    space_repeat = QKeyEvent(
-                        QKeyEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier, "", True
+                    tab_repeat = QKeyEvent(
+                        QKeyEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier, "", True
                     )
-                    win.keyPressEvent(space_repeat)
+                    win.keyPressEvent(tab_repeat)
                     self.assertEqual(rect.get_control_mode(), CUTTER_CONTROL_PANEL)
 
-                    space_ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier)
-                    win.keyPressEvent(space_ev)
+                    tab_ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier)
+                    win.keyPressEvent(tab_ev)
                     self.assertEqual(rect.get_control_mode(), CUTTER_CONTROL_CURSOR)
                     self.assertFalse(win.image_scroll_area.floating_panel.isVisible())
 
                     # 再按一次 Space 切回浮動控制列，點「切框外」並按 Enter 套用
-                    win.keyPressEvent(space_ev)
+                    win.keyPressEvent(tab_ev)
                     self.assertEqual(rect.get_control_mode(), CUTTER_CONTROL_PANEL)
                     rect._control_widget.btn_outside.click()
                     enter_ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
                     win.keyPressEvent(enter_ev)
                     self.assertTrue(win.state.is_normal)
                     self.assertFalse(win.btn_cutter_control_mode.isVisible())
-                    self.assertFalse(win.shortcut_space.isEnabled())
+                    self.assertFalse(win.shortcut_tab.isEnabled())
                     self.assertTrue(win.state.applied_masks[-1].invert)
 
                     # 進入多邊形裁切 Phase 1 應沿用記憶的 panel 模式並顯示控制列

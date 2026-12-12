@@ -120,8 +120,8 @@ class OperationHintWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._compact_mode = False
-        self._mode_state = "normal"  # "normal", "hover_yellow", "tool"
-        self._stored_tool = ("", "", t("hint.return"), "amber", "", "")
+        self._mode_state = "normal"  # "normal", "hover_yellow", "tool", "pan_mode"
+        self._stored_tool = ("", "", t("hint.return"), "amber", "", "", "")
 
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(6, 0, 6, 0)
@@ -177,8 +177,10 @@ class OperationHintWidget(QWidget):
             self.set_normal_hint()
         elif self._mode_state == "hover_yellow":
             self.set_hover_yellow_edge_hint()
+        elif self._mode_state == "pan_mode":
+            self.set_pan_mode_hint()
         else:
-            badge, left, right, accent, c_badge, c_left = self._stored_tool
+            badge, left, right, accent, c_badge, c_left, c_right = self._stored_tool
             self.set_mode_hint(
                 badge,
                 left,
@@ -186,6 +188,7 @@ class OperationHintWidget(QWidget):
                 accent=accent,
                 compact_badge_text=c_badge or None,
                 compact_left_text=c_left or None,
+                compact_right_text=c_right or None,
             )
 
     def retranslate_ui(self) -> None:
@@ -200,6 +203,7 @@ class OperationHintWidget(QWidget):
         self._mode_state = "normal"
         self.lbl_badge.hide()
         self._set_left_group_visible(False)
+        self.icon_right.setVisible(True)
         self.lbl_right.setText(t("hint.normal_right_compact") if self._compact_mode else t("hint.normal_right"))
         self.setToolTip(t("hint.normal_tooltip"))
 
@@ -207,11 +211,39 @@ class OperationHintWidget(QWidget):
         self._mode_state = "hover_yellow"
         self.lbl_badge.hide()
         self._set_left_group_visible(True)
+        self.icon_right.setVisible(True)
         self.lbl_left.setText(t("hint.hover_yellow_left"))
         self.lbl_right.setText(
             t("hint.hover_yellow_right_compact") if self._compact_mode else t("hint.hover_yellow_right")
         )
         self.setToolTip(t("hint.hover_yellow_tooltip"))
+
+    def set_pan_mode_hint(self):
+        self._mode_state = "pan_mode"
+        badge = t("hint.pan_mode.badge_compact") if self._compact_mode else t("hint.pan_mode.badge")
+        left_text = t("hint.pan_mode.text_compact") if self._compact_mode else t("hint.pan_mode.text")
+        right_text = t("hint.pan_mode.exit_compact") if self._compact_mode else t("hint.pan_mode.exit")
+
+        self.lbl_badge.setText(badge)
+        bg = "#0284c7"
+        if self._compact_mode:
+            self.lbl_badge.setStyleSheet(
+                f"background-color: {bg}; color: #ffffff; border-radius: 4px;"
+                "padding: 1px 6px; font-size: 11px; font-weight: 700;"
+            )
+        else:
+            self.lbl_badge.setStyleSheet(
+                f"background-color: {bg}; color: #ffffff; border-radius: 4px;"
+                "padding: 2px 8px; font-size: 12px; font-weight: 700;"
+            )
+        self.lbl_badge.show()
+        self.icon_left.setVisible(False)
+        self.icon_right.setVisible(False)
+        self.lbl_left.setVisible(True)
+        self.lbl_sep.setVisible(True)
+        self.lbl_left.setText(left_text)
+        self.lbl_right.setText(right_text)
+        self.setToolTip(t("hint.pan_mode.tooltip"))
 
     def set_mode_hint(
         self,
@@ -222,6 +254,7 @@ class OperationHintWidget(QWidget):
         *,
         compact_badge_text: str | None = None,
         compact_left_text: str | None = None,
+        compact_right_text: str | None = None,
     ):
         if right_text is None:
             right_text = t("hint.return")
@@ -233,10 +266,12 @@ class OperationHintWidget(QWidget):
             accent,
             compact_badge_text or "",
             compact_left_text or "",
+            compact_right_text or "",
         )
 
         display_badge = (compact_badge_text or badge_text) if self._compact_mode else badge_text
         display_left = (compact_left_text or left_text) if self._compact_mode else left_text
+        display_right = (compact_right_text or right_text) if self._compact_mode else right_text
 
         self.lbl_badge.setText(display_badge)
         bg = "#4f46e5" if accent == "indigo" else "#d97706"
@@ -252,8 +287,9 @@ class OperationHintWidget(QWidget):
             )
         self.lbl_badge.show()
         self._set_left_group_visible(bool(display_left))
+        self.icon_right.setVisible(True)
         self.lbl_left.setText(display_left)
-        self.lbl_right.setText(right_text)
+        self.lbl_right.setText(display_right)
 
         full_parts = [p for p in (badge_text, left_text, right_text) if p]
         self.setToolTip("｜".join(full_parts))

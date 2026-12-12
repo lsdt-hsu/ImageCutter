@@ -164,8 +164,8 @@ class TestRectCutter(unittest.TestCase):
         self.assertEqual(cutter.phase, 2)
         self.assertFalse(ctx.floating_panel_visible)
 
-        # Space 切換至浮動控制列模式
-        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        # Tab 切換至浮動控制列模式
+        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Tab))
         self.assertEqual(cutter.get_control_mode(), CUTTER_CONTROL_PANEL)
         self.assertEqual(mode_changes, [CUTTER_CONTROL_PANEL])
         self.assertTrue(cutter.uses_hand_cursor())
@@ -199,8 +199,8 @@ class TestRectCutter(unittest.TestCase):
         self.assertFalse(ctx.floating_panel_visible)
         self.assertFalse(cutter.uses_hand_cursor())
 
-        # 再按 Space 切回控制列，面板按鈕應同步顯示切框外
-        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        # 再按 Tab 切回控制列，面板按鈕應同步顯示切框外
+        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Tab))
         self.assertTrue(ctx.floating_panel_visible)
         self.assertTrue(widget.btn_outside.isChecked())
 
@@ -229,8 +229,8 @@ class TestRectCutter(unittest.TestCase):
         # 命中右下角 (58, 58) 並拖曳至 (68, 78) -> 影像 (60, 70)
         self.assertTrue(cutter.on_mouse_press(ctx, QPointF(58, 58)))
         self.assertEqual(ctx.last_cursor, Qt.CursorShape.SizeFDiagCursor)
-        # 拖曳調整尺寸中按 Space 不應切換模式
-        self.assertFalse(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        # 拖曳調整尺寸中按 Tab 不應切換模式
+        self.assertFalse(cutter.on_key_press(ctx, Qt.Key.Key_Tab))
         self.assertTrue(cutter.on_mouse_move(ctx, QPointF(68, 78), QPoint(60, 70)))
         self.assertEqual(cutter.bottomright, QPoint(60, 70))
         self.assertTrue(cutter.on_mouse_release(ctx, QPointF(68, 78)))

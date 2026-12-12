@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QSplitter, QFrame, QMessageBox, QDialog
 )
 from PyQt6.QtGui import QImage, QPixmap, QKeySequence, QIcon, QShortcut, QImageReader, QCursor
-from PyQt6.QtCore import Qt, QSize, QPoint, QPointF, QRect, QTimer, QDateTime
+from PyQt6.QtCore import Qt, QEvent, QSize, QPoint, QPointF, QRect, QTimer, QDateTime
 
 from src.constants import (
     ASSETS_DIR,
@@ -82,6 +82,8 @@ class _MainWindowCanvasContext:
         return self._mw.image_display._image_to_widget_point(pt)
 
     def hover_image_pos(self) -> Optional[QPoint]:
+        if self._mw.image_display.should_hide_hover_overlay():
+            return None
         return self._mw.image_display._hover_img_pos
 
     def request_repaint(self) -> None:
@@ -239,12 +241,15 @@ class MainWindow(QMainWindow):
         self.state = EditorState()
         self.state.set_mask_style(self.mask_color, self.mask_transparent)
         self.last_esc_time = 0
+        self._swallow_mouse_release_buttons: set[Qt.MouseButton] = set()
 
         self.setup_ui()
         self.apply_ui_mode(self.ui_mode, adjust_splitter=False)
         self.main_splitter.setSizes(self.settings["splitter_sizes"])
         self._clamp_window_geometry_to_screen()
         self.setup_shortcuts()
+        if app_inst is not None:
+            app_inst.installEventFilter(self)
 
         # Apply maximized status
         if self.settings["is_maximized"]:
@@ -347,6 +352,7 @@ class MainWindow(QMainWindow):
         self.image_display.setObjectName("ImageDisplay")
         self.image_display.hovering_yellow_edge_changed.connect(self.set_hovering_yellow_edge)
         self.image_display.pixmap_changed.connect(self.update_crop_export_button_visibility)
+        self.image_display.pan_mode_changed.connect(self._on_pan_mode_changed)
         self.image_display.tool_left_clicked.connect(self.handle_tool_left_click)
         self.image_display.back_or_cancel_requested.connect(self.handle_back_or_cancel)
         self.image_display.radial_menu_requested.connect(self.show_radial_menu)
@@ -582,6 +588,11 @@ class MainWindow(QMainWindow):
             self.update_operation_hint()
 
     def update_operation_hint(self):
+        if self.image_display.is_pan_mode_active:
+            self.op_hint.set_pan_mode_hint()
+            self.update_cutter_control_mode_button()
+            return
+
         if self.state.is_normal:
             if self.state.hovering_yellow_edge:
                 self.op_hint.set_hover_yellow_edge_hint()
@@ -600,6 +611,7 @@ class MainWindow(QMainWindow):
                 accent=accent,
                 compact_badge_text=c_title,
                 compact_left_text=c_step,
+                compact_right_text=t("hint.return_compact"),
             )
             self.update_cutter_control_mode_button()
             return
@@ -616,6 +628,7 @@ class MainWindow(QMainWindow):
                 accent=accent,
                 compact_badge_text=c_title,
                 compact_left_text=c_step,
+                compact_right_text=t("hint.return_compact"),
             )
         self.update_cutter_control_mode_button()
 
@@ -626,8 +639,8 @@ class MainWindow(QMainWindow):
             and cutter is not None
             and cutter.can_toggle_control_mode()
         )
-        if hasattr(self, "shortcut_space"):
-            self.shortcut_space.setEnabled(visible)
+        if hasattr(self, "shortcut_tab"):
+            self.shortcut_tab.setEnabled(visible and not self.image_display.is_pan_mode_active)
 
         if not visible:
             self.btn_cutter_control_mode.hide()
@@ -699,6 +712,21 @@ class MainWindow(QMainWindow):
         self.btn_settings.setEnabled(enabled)
         self.shortcut_left.setEnabled(enabled)
         self.shortcut_right.setEnabled(enabled)
+
+    def _on_pan_mode_changed(self, active: bool) -> None:
+        if active:
+            self.set_widgets_enabled_for_tool_mode(False)
+            self.shortcut_undo.setEnabled(False)
+            self.shortcut_redo.setEnabled(False)
+            self.shortcut_redo_alt.setEnabled(False)
+            self.btn_cutter_control_mode.setEnabled(False)
+        else:
+            self.set_widgets_enabled_for_tool_mode(self.state.is_normal)
+            self.shortcut_undo.setEnabled(True)
+            self.shortcut_redo.setEnabled(True)
+            self.shortcut_redo_alt.setEnabled(True)
+            self.btn_cutter_control_mode.setEnabled(True)
+        self.update_operation_hint()
 
     def _on_magic_wand_settings_changed(self, tolerance: int, consider_alpha: bool) -> None:
         self.magic_wand_tolerance = int(tolerance)
@@ -1034,10 +1062,10 @@ class MainWindow(QMainWindow):
         self.shortcut_redo_alt = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
         self.shortcut_redo_alt.activated.connect(self.redo_last_mask)
 
-        self.shortcut_space = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
-        self.shortcut_space.setAutoRepeat(False)
-        self.shortcut_space.setEnabled(False)
-        self.shortcut_space.activated.connect(self.toggle_cutter_control_mode)
+        self.shortcut_tab = QShortcut(QKeySequence(Qt.Key.Key_Tab), self)
+        self.shortcut_tab.setAutoRepeat(False)
+        self.shortcut_tab.setEnabled(False)
+        self.shortcut_tab.activated.connect(self.toggle_cutter_control_mode)
 
     def _clamp_window_geometry_to_screen(self) -> None:
         screen = self.screen() or QApplication.primaryScreen()
@@ -1161,6 +1189,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._is_closed = True
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.removeEventFilter(self)
+        self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
         self.source_sidebar.stop_loader()
         self.export_sidebar.stop_loader()
         self.state.set_temp_image(None)
@@ -1217,15 +1249,96 @@ class MainWindow(QMainWindow):
                 self, t("dialog.title.error"), t("msg.export_error", error=str(e))
             )
 
-    # --- 鍵盤事件 ---
+    # --- 事件過濾與鍵盤事件 ---
+
+    def eventFilter(self, obj, event):
+        if self._is_closed:
+            return False
+        is_own_widget = obj is self or (isinstance(obj, QWidget) and obj.window() is self)
+        if not is_own_widget:
+            return False
+
+        etype = event.type()
+
+        if etype == QEvent.Type.WindowDeactivate and obj is self:
+            self.image_display.set_space_pan_held(False)
+            self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
+            self._swallow_mouse_release_buttons.clear()
+            return False
+
+        if (
+            etype == QEvent.Type.MouseButtonRelease
+            and event.button() in self._swallow_mouse_release_buttons
+        ):
+            self._swallow_mouse_release_buttons.discard(event.button())
+            return True
+
+        if self.image_display.is_pan_mode_active:
+            if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+                btn = event.button()
+                if btn in (
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.RightButton,
+                    Qt.MouseButton.MiddleButton,
+                ):
+                    self._swallow_mouse_release_buttons.add(btn)
+                    self.image_display.exit_middle_pan_mode(
+                        suppress_wheel_debounce=(btn == Qt.MouseButton.MiddleButton)
+                    )
+                    return True
+            if etype in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+                if etype == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                    self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
+                return True
+            if etype == QEvent.Type.Wheel:
+                return True
+            return False
+
+        if etype in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Space:
+            if (
+                QApplication.activePopupWidget() is not None
+                or QApplication.activeModalWidget() is not None
+            ):
+                return False
+            mods = event.modifiers() & (
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.AltModifier
+                | Qt.KeyboardModifier.MetaModifier
+            )
+            if mods:
+                return False
+            if etype == QEvent.Type.KeyPress:
+                if event.isAutoRepeat():
+                    return self.image_display.is_space_pan_held
+                if (
+                    self.image_display.can_start_pan()
+                    and not self.image_display.is_left_interaction_active
+                    and self.image_display._right_press_global_pos is None
+                ):
+                    self.image_display.set_space_pan_held(True)
+                    return True
+            else:
+                if event.isAutoRepeat():
+                    return self.image_display.is_space_pan_held
+                if self.image_display.is_space_pan_held:
+                    self.image_display.set_space_pan_held(False)
+                    return True
+
+        return False
 
     def keyPressEvent(self, event):
+        if self.image_display.is_pan_mode_active:
+            if event.key() == Qt.Key.Key_Escape:
+                self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
+            event.accept()
+            return
+
         if event.key() == Qt.Key.Key_Escape:
             self.handle_esc_pressed()
             event.accept()
             return
 
-        if event.key() == Qt.Key.Key_Space and event.isAutoRepeat():
+        if event.key() == Qt.Key.Key_Tab and event.isAutoRepeat():
             event.accept()
             return
 

@@ -2,7 +2,7 @@ import math
 from typing import Optional
 from PyQt6.QtWidgets import QWidget, QToolTip
 from PyQt6.QtGui import QPainter, QPainterPath, QColor, QPen, QBrush, QCursor, QPolygonF, QFont
-from PyQt6.QtCore import Qt, QPoint, QPointF, QRectF, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QEvent, QPoint, QPointF, QRectF, QTimer, pyqtSignal
 
 from src.cutters import create_default_cutter_registry
 from src.cutters.base import Cutter
@@ -15,7 +15,7 @@ class RadialMenuWidget(QWidget):
     - 標準模式（中心 + 內圈 + 固定 8 格可換頁外圈）：
       - 中心圓：取消關閉
       - 內圈 3 鍵（各 120°）：正上「框選範圍 (`select_box`)」、左下「復原 (`undo`)」、右下「重做 (`redo`)」
-      - 外圈固定 8 格（每頁最多 7 個裁切器 + 第 8 格固定為換頁鍵 `next_page`，支援 Space 換頁；未滿格維持停用空位）
+      - 外圈固定 8 格（每頁最多 7 個裁切器 + 第 8 格固定為換頁鍵 `next_page`，支援 Tab 換頁；未滿格維持停用空位）
     - 精簡模式（兩列浮動圖示列）：
       - 上列：框選、復原、重做、右側關閉鈕
       - 下列：所有裁切器
@@ -558,13 +558,19 @@ class RadialMenuWidget(QWidget):
 
         super().mousePressEvent(event)
 
+    def event(self, event):
+        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Tab:
+            self.keyPressEvent(event)
+            return True
+        return super().event(event)
+
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
             self._close_popup()
             event.accept()
             return
         if (
-            event.key() == Qt.Key.Key_Space
+            event.key() == Qt.Key.Key_Tab
             and not event.isAutoRepeat()
             and not self._compact_mode
         ):

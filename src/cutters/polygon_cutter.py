@@ -561,7 +561,7 @@ class PolygonCutter(Cutter):
         return False
 
     def on_key_press(self, ctx: CanvasContext, key: int) -> bool:
-        if key == Qt.Key.Key_Space and self.is_adjusting and self._dragging_vertex_idx is None:
+        if key == Qt.Key.Key_Tab and self.is_adjusting and self._dragging_vertex_idx is None:
             self.toggle_control_mode(ctx)
             return True
         if key not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):

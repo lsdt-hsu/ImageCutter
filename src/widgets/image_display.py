@@ -2,14 +2,48 @@ import math
 from collections.abc import Callable
 from typing import Optional
 
-from PyQt6.QtWidgets import QFrame, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
-from PyQt6.QtGui import QBrush, QImage, QPixmap, QPen, QColor, QPainter, QCursor
-from PyQt6.QtCore import Qt, QSize, QRectF, QPointF, QPoint, pyqtSignal
+from PyQt6.QtWidgets import (
+    QFrame,
+    QGraphicsOpacityEffect,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+from PyQt6.QtGui import (
+    QBrush,
+    QColor,
+    QCursor,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QPolygonF,
+)
+from PyQt6.QtCore import (
+    QDateTime,
+    QElapsedTimer,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
 
 from src.constants import (
     CHECKERBOARD_TILE_SIZE,
     CHECKERBOARD_COLOR_LIGHT,
     CHECKERBOARD_COLOR_DARK,
+    RIGHT_PAN_DRAG_THRESHOLD,
+    PAN_ORIGIN_DEADZONE_RADIUS,
+    PAN_ORIGIN_TIER_THRESHOLDS,
+    PAN_ORIGIN_TIER_SPEEDS,
+    PAN_ORIGIN_TICK_MS,
+    PAN_ORIGIN_EXIT_WHEEL_DEBOUNCE_MS,
 )
 from src.editor_state import EditorState, ToolMode
 from src.cutters.base import CanvasContext
@@ -24,13 +58,13 @@ from src.i18n import t
 
 # Custom widget to hold and resize the main image dynamically
 class ImageDisplayLabel(QLabel):
-    PAN_DRAG_THRESHOLD = 6.0   # 左鍵位移 >= 6px 視為拖曳平移，< 6px 視為原地點擊
     EDGE_HIT_TOLERANCE = EDGE_HIT_TOLERANCE
 
     # 單向事件訊號（解除對 MainWindow 的反向參考）
     hovering_yellow_edge_changed = pyqtSignal(bool)
     pixmap_changed = pyqtSignal()
     overlay_layout_changed = pyqtSignal()
+    pan_mode_changed = pyqtSignal(bool)
     tool_left_clicked = pyqtSignal(QPoint)
     back_or_cancel_requested = pyqtSignal()
     radial_menu_requested = pyqtSignal(QPoint)
@@ -48,25 +82,82 @@ class ImageDisplayLabel(QLabel):
         self.zoom_progress = 0.0
         self.setText(t("canvas.empty_placeholder"))
         self.setStyleSheet("font-size: 16px; color: #64748b; font-weight: bold;")
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
 
         # 與 MainWindow 共用的集中編輯狀態與畫布能力介面
         self.state = editor_state if editor_state is not None else EditorState()
         self.canvas_context: Optional[CanvasContext] = None
         self._synced_temp_image_version: int = self.state.temp_image_version
 
-        # 滑鼠互動狀態
+        # 滑鼠與平移互動狀態
         self._hover_img_pos: Optional[QPoint] = None
-        self._left_press_global_pos: Optional[QPoint] = None
         self._left_press_local_pos: Optional[QPointF] = None
-        self._last_pan_global_pos: Optional[QPoint] = None
-        self._left_dragging_pan = False
         self._resizing_crop_handle: Optional[str] = None
         self._cutter_drag_active = False
         self._is_hovering_yellow_edge = False
 
+        # 右鍵拖曳平移（>= 8px 拖曳平移，< 8px 執行原右鍵點擊）
+        self._right_press_global_pos: Optional[QPoint] = None
+        self._right_press_local_pos: Optional[QPointF] = None
+        self._last_right_pan_global_pos: Optional[QPoint] = None
+        self._right_dragging_pan = False
+
+        # Space + 左鍵拖曳平移
+        self._space_pan_held = False
+        self._space_dragging_pan = False
+        self._last_space_pan_global_pos: Optional[QPoint] = None
+        self._ignore_next_left_release = False
+
+        # 中鍵原點平移模式
+        self._middle_pan_active = False
+        self._pan_origin_viewport_pos: Optional[QPointF] = None
+        self._pan_accum_x = 0.0
+        self._pan_accum_y = 0.0
+        self._wheel_block_until_ms = 0
+        self._pan_elapsed = QElapsedTimer()
+        self._pan_timer = QTimer(self)
+        self._pan_timer.setInterval(PAN_ORIGIN_TICK_MS)
+        self._pan_timer.timeout.connect(self._on_pan_timer_tick)
+
         self.setContentsMargins(8, 8, 8, 8)
         self.setMouseTracking(True)
+
+    @staticmethod
+    def compute_origin_pan_speed(distance: float) -> float:
+        """依游標與原點距離回傳螢幕平移速度（px/s）：原點區靜止，外圈分 2 段速。"""
+        if distance <= PAN_ORIGIN_DEADZONE_RADIUS:
+            return 0.0
+        for threshold, speed in zip(PAN_ORIGIN_TIER_THRESHOLDS, PAN_ORIGIN_TIER_SPEEDS):
+            if distance <= threshold:
+                return speed
+        return PAN_ORIGIN_TIER_SPEEDS[-1]
+
+    @property
+    def is_pan_mode_active(self) -> bool:
+        return self._middle_pan_active
+
+    @property
+    def is_space_pan_held(self) -> bool:
+        return self._space_pan_held
+
+    @property
+    def is_panning(self) -> bool:
+        return self._right_dragging_pan or self._space_dragging_pan or self._middle_pan_active
+
+    @property
+    def is_left_interaction_active(self) -> bool:
+        return self._cutter_drag_active or bool(self._resizing_crop_handle)
+
+    def can_start_pan(self) -> bool:
+        return bool(self.original_pixmap and not self.original_pixmap.isNull())
+
+    def should_hide_hover_overlay(self) -> bool:
+        return (
+            self._space_pan_held
+            or self._space_dragging_pan
+            or self._right_dragging_pan
+            or self._middle_pan_active
+        )
 
     def retranslate_ui(self) -> None:
         if not self.original_pixmap or self.original_pixmap.isNull():
@@ -117,13 +208,20 @@ class ImageDisplayLabel(QLabel):
             self.update_image()
 
     def _reset_pointer_state(self):
-        self._left_press_global_pos = None
+        if self._middle_pan_active:
+            self.exit_middle_pan_mode(suppress_wheel_debounce=False)
         self._left_press_local_pos = None
-        self._last_pan_global_pos = None
-        self._left_dragging_pan = False
         self._resizing_crop_handle = None
         self._cutter_drag_active = False
         self._is_hovering_yellow_edge = False
+        self._right_press_global_pos = None
+        self._right_press_local_pos = None
+        self._last_right_pan_global_pos = None
+        self._right_dragging_pan = False
+        self._space_pan_held = False
+        self._space_dragging_pan = False
+        self._last_space_pan_global_pos = None
+        self._ignore_next_left_release = False
 
     def reset_zoom(self):
         if self.original_pixmap and not self.original_pixmap.isNull():
@@ -210,10 +308,42 @@ class ImageDisplayLabel(QLabel):
             self._crosshair_cursor = QCursor(pixmap, cx, cy)
         return self._crosshair_cursor
 
+    def _update_middle_pan_cursor(self, dx: float, dy: float) -> None:
+        dist = math.hypot(dx, dy)
+        if dist <= PAN_ORIGIN_DEADZONE_RADIUS:
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+            return
+        angle = math.degrees(math.atan2(dy, dx))
+        abs_angle = abs(angle)
+        if abs_angle <= 22.5 or abs_angle >= 157.5:
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        elif 67.5 <= abs_angle <= 112.5:
+            self.setCursor(Qt.CursorShape.SizeVerCursor)
+        elif (22.5 < angle < 67.5) or (-157.5 < angle < -112.5):
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        else:
+            self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+
     def restore_default_cursor(self):
+        if self._middle_pan_active:
+            scroll_area = self._get_scroll_area()
+            if scroll_area is not None and self._pan_origin_viewport_pos is not None:
+                vp_cur = scroll_area.viewport().mapFromGlobal(QCursor.pos())
+                dx = vp_cur.x() - self._pan_origin_viewport_pos.x()
+                dy = vp_cur.y() - self._pan_origin_viewport_pos.y()
+                self._update_middle_pan_cursor(dx, dy)
+            else:
+                self.setCursor(Qt.CursorShape.SizeAllCursor)
+            return
+        if self._right_dragging_pan or self._space_dragging_pan:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        if self._space_pan_held:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            return
         cutter = self.state.active_cutter
         if self.state.is_normal or (cutter is not None and cutter.uses_hand_cursor()):
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.setCursor(Qt.CursorShape.ArrowCursor)
         else:
             self.setCursor(self._get_crosshair_cursor())
 
@@ -413,7 +543,11 @@ class ImageDisplayLabel(QLabel):
             painter.drawRect(QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4))
             painter.restore()
         elif self.state.crop_topleft is not None:
-            if self.state.mode == ToolMode.SELECT_BOX and self._hover_img_pos is not None:
+            if (
+                self.state.mode == ToolMode.SELECT_BOX
+                and self._hover_img_pos is not None
+                and not self.should_hide_hover_overlay()
+            ):
                 w_left, w_top, w_right, w_bottom = self.get_rect_widget_coords(
                     self.state.crop_topleft, self._hover_img_pos
                 )
@@ -430,14 +564,192 @@ class ImageDisplayLabel(QLabel):
 
         painter.end()
 
+    def _get_scroll_area(self) -> Optional["ImageScrollArea"]:
+        viewport = self.parent()
+        if viewport:
+            parent_area = viewport.parent()
+            if isinstance(parent_area, QScrollArea):
+                return parent_area
+        return None
+
+    def _can_scroll(self) -> bool:
+        scroll_area = self._get_scroll_area()
+        if scroll_area is None:
+            return False
+        return (
+            scroll_area.horizontalScrollBar().maximum() > 0
+            or scroll_area.verticalScrollBar().maximum() > 0
+        )
+
+    def _scroll_by(self, dx: int, dy: int) -> bool:
+        scroll_area = self._get_scroll_area()
+        if scroll_area is None or (dx == 0 and dy == 0):
+            return False
+        h_bar = scroll_area.horizontalScrollBar()
+        v_bar = scroll_area.verticalScrollBar()
+        old_h, old_v = h_bar.value(), v_bar.value()
+        if dx != 0:
+            h_bar.setValue(old_h + dx)
+        if dy != 0:
+            v_bar.setValue(old_v + dy)
+        return h_bar.value() != old_h or v_bar.value() != old_v
+
+    def _pan_by(self, delta: QPoint):
+        self._scroll_by(-delta.x(), -delta.y())
+
+    def _sync_hover_from_cursor(self) -> None:
+        if not self.can_start_pan() or self.should_hide_hover_overlay():
+            return
+        local_pt = self.mapFromGlobal(QCursor.pos())
+        if self.rect().contains(local_pt):
+            pos_f = QPointF(local_pt)
+            img_pt = self._widget_to_image_point(pos_f)
+            self._hover_img_pos = img_pt
+            cutter = self.state.active_cutter
+            ctx = self.canvas_context
+            if self.state.is_cutter_mode and cutter is not None and ctx is not None:
+                cutter.on_mouse_move(ctx, pos_f, img_pt)
+        else:
+            self._hover_img_pos = None
+
+    def set_space_pan_held(self, held: bool) -> None:
+        if held:
+            if (
+                self._space_pan_held
+                or not self.can_start_pan()
+                or self._middle_pan_active
+                or self.is_left_interaction_active
+                or self._right_press_global_pos is not None
+            ):
+                return
+            self._space_pan_held = True
+            self.restore_default_cursor()
+            self.update()
+            return
+
+        if not self._space_pan_held and not self._space_dragging_pan:
+            return
+        if self._space_dragging_pan:
+            self._space_dragging_pan = False
+            self._last_space_pan_global_pos = None
+            self._ignore_next_left_release = True
+        self._space_pan_held = False
+        self._sync_hover_from_cursor()
+        self.restore_default_cursor()
+        self.update()
+
+    def enter_middle_pan_mode(self, viewport_pos: QPointF) -> bool:
+        if (
+            not self.can_start_pan()
+            or self._middle_pan_active
+            or self.is_left_interaction_active
+            or self._right_dragging_pan
+            or self._space_dragging_pan
+        ):
+            return False
+
+        self._space_pan_held = False
+        self._space_dragging_pan = False
+        self._last_space_pan_global_pos = None
+        self._right_press_global_pos = None
+        self._right_press_local_pos = None
+        self._last_right_pan_global_pos = None
+        self._left_press_local_pos = None
+        self._ignore_next_left_release = False
+
+        self._middle_pan_active = True
+        self._pan_origin_viewport_pos = QPointF(viewport_pos)
+        self._pan_accum_x = 0.0
+        self._pan_accum_y = 0.0
+        self._pan_elapsed.start()
+        self._pan_timer.start()
+
+        scroll_area = self._get_scroll_area()
+        if scroll_area is not None:
+            scroll_area.show_pan_origin(self._pan_origin_viewport_pos, self._can_scroll())
+            scroll_area.set_pan_mode_overlays_passthrough(True)
+
+        self.restore_default_cursor()
+        self.update()
+        self.pan_mode_changed.emit(True)
+        return True
+
+    def exit_middle_pan_mode(self, *, suppress_wheel_debounce: bool = False) -> None:
+        if not self._middle_pan_active:
+            return
+        self._pan_timer.stop()
+        self._middle_pan_active = False
+        self._pan_origin_viewport_pos = None
+        self._pan_accum_x = 0.0
+        self._pan_accum_y = 0.0
+        if suppress_wheel_debounce:
+            self._wheel_block_until_ms = (
+                QDateTime.currentMSecsSinceEpoch() + PAN_ORIGIN_EXIT_WHEEL_DEBOUNCE_MS
+            )
+
+        scroll_area = self._get_scroll_area()
+        if scroll_area is not None:
+            scroll_area.hide_pan_origin()
+            scroll_area.set_pan_mode_overlays_passthrough(False)
+
+        self._sync_hover_from_cursor()
+        self.restore_default_cursor()
+        self.update()
+        self.pan_mode_changed.emit(False)
+
+    def _on_pan_timer_tick(
+        self,
+        dt_sec: Optional[float] = None,
+        cursor_vp_pos: Optional[QPointF] = None,
+    ) -> None:
+        if not self._middle_pan_active or self._pan_origin_viewport_pos is None:
+            return
+        scroll_area = self._get_scroll_area()
+        if scroll_area is None:
+            return
+
+        if dt_sec is None:
+            elapsed_ms = self._pan_elapsed.restart()
+            dt = min(0.05, max(0.0, elapsed_ms / 1000.0))
+        else:
+            dt = max(0.0, float(dt_sec))
+
+        if cursor_vp_pos is None:
+            cur_pt = QPointF(scroll_area.viewport().mapFromGlobal(QCursor.pos()))
+        else:
+            cur_pt = QPointF(cursor_vp_pos)
+
+        dx = cur_pt.x() - self._pan_origin_viewport_pos.x()
+        dy = cur_pt.y() - self._pan_origin_viewport_pos.y()
+        dist = math.hypot(dx, dy)
+
+        self._update_middle_pan_cursor(dx, dy)
+        scroll_area.update_pan_origin_scrollable(self._can_scroll())
+
+        speed = self.compute_origin_pan_speed(dist)
+        if speed <= 0.0 or dist <= 0.0 or dt <= 0.0:
+            return
+
+        self._pan_accum_x += (dx / dist) * speed * dt
+        self._pan_accum_y += (dy / dist) * speed * dt
+
+        step_x = int(math.trunc(self._pan_accum_x))
+        step_y = int(math.trunc(self._pan_accum_y))
+        if step_x == 0 and step_y == 0:
+            return
+
+        self._pan_accum_x -= step_x
+        self._pan_accum_y -= step_y
+        if self._scroll_by(step_x, step_y):
+            self.overlay_layout_changed.emit()
+
     def wheelEvent(self, event):
+        if self._middle_pan_active or QDateTime.currentMSecsSinceEpoch() < self._wheel_block_until_ms:
+            event.accept()
+            return
+
         if self.original_pixmap and not self.original_pixmap.isNull():
-            viewport = self.parent()
-            scroll_area = None
-            if viewport:
-                parent_area = viewport.parent()
-                if isinstance(parent_area, QScrollArea):
-                    scroll_area = parent_area
+            scroll_area = self._get_scroll_area()
 
             if scroll_area:
                 global_pos = QCursor.pos()
@@ -479,34 +791,59 @@ class ImageDisplayLabel(QLabel):
         else:
             super().wheelEvent(event)
 
-    def _pan_by(self, delta: QPoint):
-        viewport = self.parent()
-        if viewport:
-            scroll_area = viewport.parent()
-            if isinstance(scroll_area, QScrollArea):
-                h_bar = scroll_area.horizontalScrollBar()
-                v_bar = scroll_area.verticalScrollBar()
-                h_bar.setValue(h_bar.value() - delta.x())
-                v_bar.setValue(v_bar.value() - delta.y())
-
     def mousePressEvent(self, event):
         if not self.original_pixmap or self.original_pixmap.isNull():
             super().mousePressEvent(event)
             return
 
-        if event.button() == Qt.MouseButton.RightButton:
-            if self.state.is_normal:
-                handle = self._hit_test_crop_box(event.position())
-                if handle:
-                    self.remove_selection_requested.emit()
-                else:
-                    self.radial_menu_requested.emit(event.globalPosition().toPoint())
+        if event.button() == Qt.MouseButton.MiddleButton:
+            if self._middle_pan_active:
+                self.exit_middle_pan_mode(suppress_wheel_debounce=True)
             else:
+                scroll_area = self._get_scroll_area()
+                if scroll_area is not None:
+                    vp_pos = scroll_area.viewport().mapFromGlobal(
+                        event.globalPosition().toPoint()
+                    )
+                    self.enter_middle_pan_mode(QPointF(vp_pos))
+            event.accept()
+            return
+
+        if self._middle_pan_active:
+            if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+                if event.button() == Qt.MouseButton.LeftButton:
+                    self._ignore_next_left_release = True
+                self.exit_middle_pan_mode(suppress_wheel_debounce=False)
+            event.accept()
+            return
+
+        if event.button() == Qt.MouseButton.RightButton:
+            if self._space_dragging_pan or self._resizing_crop_handle:
+                event.accept()
+                return
+            if self._cutter_drag_active:
                 self.back_or_cancel_requested.emit()
+                event.accept()
+                return
+            self._right_press_global_pos = event.globalPosition().toPoint()
+            self._right_press_local_pos = event.position()
+            self._last_right_pan_global_pos = self._right_press_global_pos
+            self._right_dragging_pan = False
             event.accept()
             return
 
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._right_press_global_pos is not None:
+                event.accept()
+                return
+
+            if self._space_pan_held:
+                self._space_dragging_pan = True
+                self._last_space_pan_global_pos = event.globalPosition().toPoint()
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return
+
             # 0. 活躍裁切器優先攔截專屬拖曳（例如頂點或邊線微調）
             cutter = self.state.active_cutter
             ctx = self.canvas_context
@@ -525,13 +862,8 @@ class ImageDisplayLabel(QLabel):
                 event.accept()
                 return
 
-            # 2. 其他區域：記錄按下位置，後續依移動距離分流（< 6px 點擊設點，>= 6px 拖曳平移）
-            self._left_press_global_pos = event.globalPosition().toPoint()
+            # 2. 其他區域：記錄按下位置，放開時僅作為原地點擊（不啟動左鍵拖曳平移）
             self._left_press_local_pos = event.position()
-            self._last_pan_global_pos = self._left_press_global_pos
-            self._left_dragging_pan = False
-            if self.state.is_normal:
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
 
@@ -540,6 +872,53 @@ class ImageDisplayLabel(QLabel):
     def mouseMoveEvent(self, event):
         if not self.original_pixmap or self.original_pixmap.isNull():
             super().mouseMoveEvent(event)
+            return
+
+        if self._middle_pan_active:
+            scroll_area = self._get_scroll_area()
+            if scroll_area is not None and self._pan_origin_viewport_pos is not None:
+                vp_cur = scroll_area.viewport().mapFromGlobal(
+                    event.globalPosition().toPoint()
+                )
+                self._update_middle_pan_cursor(
+                    vp_cur.x() - self._pan_origin_viewport_pos.x(),
+                    vp_cur.y() - self._pan_origin_viewport_pos.y(),
+                )
+            event.accept()
+            return
+
+        if self._space_dragging_pan:
+            current_global = event.globalPosition().toPoint()
+            if self._last_space_pan_global_pos is not None:
+                delta = current_global - self._last_space_pan_global_pos
+                self._pan_by(delta)
+                self.overlay_layout_changed.emit()
+            self._last_space_pan_global_pos = current_global
+            event.accept()
+            return
+
+        if self._space_pan_held:
+            event.accept()
+            return
+
+        if self._right_press_global_pos is not None:
+            current_global = event.globalPosition().toPoint()
+            if not self._right_dragging_pan:
+                dx = current_global.x() - self._right_press_global_pos.x()
+                dy = current_global.y() - self._right_press_global_pos.y()
+                if math.hypot(dx, dy) >= RIGHT_PAN_DRAG_THRESHOLD:
+                    self._right_dragging_pan = True
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self._last_right_pan_global_pos = current_global
+                    self._pan_by(current_global - self._right_press_global_pos)
+                    self.overlay_layout_changed.emit()
+                    self.update()
+            else:
+                delta = current_global - self._last_right_pan_global_pos
+                self._last_right_pan_global_pos = current_global
+                self._pan_by(delta)
+                self.overlay_layout_changed.emit()
+            event.accept()
             return
 
         # 0. 裁切器專屬拖曳中
@@ -568,29 +947,7 @@ class ImageDisplayLabel(QLabel):
             event.accept()
             return
 
-        # 2. 正在按住左鍵（判斷是否超過 6px 進入平移）
-        if self._left_press_global_pos is not None:
-            current_global = event.globalPosition().toPoint()
-            if not self._left_dragging_pan:
-                dx = current_global.x() - self._left_press_global_pos.x()
-                dy = current_global.y() - self._left_press_global_pos.y()
-                threshold = 2.0 if self.state.is_normal else self.PAN_DRAG_THRESHOLD
-                if math.hypot(dx, dy) >= threshold:
-                    self._left_dragging_pan = True
-                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
-                    self._last_pan_global_pos = current_global
-                    # 先補上起點到目前位置的位移，手感更跟手
-                    self._pan_by(current_global - self._left_press_global_pos)
-                    self.overlay_layout_changed.emit()
-            else:
-                delta = current_global - self._last_pan_global_pos
-                self._last_pan_global_pos = current_global
-                self._pan_by(delta)
-                self.overlay_layout_changed.emit()
-            event.accept()
-            return
-
-        # 3. 游標懸停狀態更新
+        # 2. 游標懸停狀態更新
         img_pt = self._widget_to_image_point(event.position())
         self._hover_img_pos = img_pt
 
@@ -618,7 +975,50 @@ class ImageDisplayLabel(QLabel):
         event.accept()
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.MiddleButton:
+            if self._middle_pan_active:
+                event.accept()
+                return
+
+        if event.button() == Qt.MouseButton.RightButton:
+            if self._right_press_global_pos is not None:
+                was_pan = self._right_dragging_pan
+                press_local = self._right_press_local_pos
+                press_global = self._right_press_global_pos
+                self._right_press_global_pos = None
+                self._right_press_local_pos = None
+                self._last_right_pan_global_pos = None
+                self._right_dragging_pan = False
+                self._sync_hover_from_cursor()
+                self.restore_default_cursor()
+                self.update()
+
+                if not was_pan and self.original_pixmap and not self.original_pixmap.isNull():
+                    if self.state.is_normal:
+                        handle = self._hit_test_crop_box(press_local)
+                        if handle:
+                            self.remove_selection_requested.emit()
+                        else:
+                            self.radial_menu_requested.emit(press_global)
+                    else:
+                        self.back_or_cancel_requested.emit()
+                event.accept()
+                return
+
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._ignore_next_left_release:
+                self._ignore_next_left_release = False
+                self.restore_default_cursor()
+                event.accept()
+                return
+
+            if self._space_dragging_pan:
+                self._space_dragging_pan = False
+                self._last_space_pan_global_pos = None
+                self.restore_default_cursor()
+                event.accept()
+                return
+
             cutter = self.state.active_cutter
             ctx = self.canvas_context
             if self._cutter_drag_active:
@@ -639,16 +1039,11 @@ class ImageDisplayLabel(QLabel):
                 event.accept()
                 return
 
-            if self._left_press_global_pos is not None:
-                was_pan = self._left_dragging_pan
+            if self._left_press_local_pos is not None:
                 press_local = self._left_press_local_pos
-                self._left_press_global_pos = None
                 self._left_press_local_pos = None
-                self._last_pan_global_pos = None
-                self._left_dragging_pan = False
 
-                if not was_pan and self.original_pixmap and not self.original_pixmap.isNull():
-                    # 位移 < 6px：視為原地點擊，執行當前作業模式的點擊動作
+                if self.original_pixmap and not self.original_pixmap.isNull():
                     click_pt = self._widget_to_image_point(press_local)
                     if self.state.is_cutter_mode and cutter is not None and ctx is not None:
                         cutter.on_left_click(ctx, press_local, click_pt)
@@ -840,6 +1235,76 @@ class DraggableFloatingPanel(QFrame):
         event.accept()
 
 
+class _PanOriginOverlay(QWidget):
+    """中鍵原點平移模式時顯示於 viewport 原點位置的可視化圖示（滑鼠穿透）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFixedSize(48, 48)
+        self._scrollable = True
+
+    def set_origin(self, vp_pos: QPointF, scrollable: bool) -> None:
+        self._scrollable = bool(scrollable)
+        x = int(round(vp_pos.x() - self.width() / 2.0))
+        y = int(round(vp_pos.y() - self.height() / 2.0))
+        self.move(x, y)
+        self.update()
+        self.show()
+        self.raise_()
+
+    def set_scrollable(self, scrollable: bool) -> None:
+        val = bool(scrollable)
+        if self._scrollable != val:
+            self._scrollable = val
+            self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if not self._scrollable:
+            painter.setOpacity(0.45)
+
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        r = float(PAN_ORIGIN_DEADZONE_RADIUS)
+
+        # 原點靜止區底圓與外環
+        painter.setPen(QPen(QColor(248, 250, 252, 220), 1.6))
+        painter.setBrush(QColor(15, 23, 42, 165))
+        painter.drawEllipse(QPointF(cx, cy), r, r)
+
+        # 內側虛線微環
+        painter.setPen(QPen(QColor(56, 189, 248, 170), 1.0, Qt.PenStyle.DotLine))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPointF(cx, cy), r - 4.0, r - 4.0)
+
+        # 中心點
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#f8fafc"))
+        painter.drawEllipse(QPointF(cx, cy), 2.5, 2.5)
+
+        # 四向小箭頭（提示可 360° 平移）
+        arrow_color = QColor("#38bdf8") if self._scrollable else QColor("#94a3b8")
+        painter.setBrush(arrow_color)
+        tip_dist = r - 4.5
+        base_dist = r - 9.0
+        half_w = 3.0
+        for dx, dy in ((0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)):
+            px, py = -dy, dx
+            poly = QPolygonF(
+                [
+                    QPointF(cx + dx * tip_dist, cy + dy * tip_dist),
+                    QPointF(cx + dx * base_dist + px * half_w, cy + dy * base_dist + py * half_w),
+                    QPointF(cx + dx * base_dist - px * half_w, cy + dy * base_dist - py * half_w),
+                ]
+            )
+            painter.drawPolygon(poly)
+
+        painter.end()
+
+
 # Custom QScrollArea to wrap the image display
 class ImageScrollArea(QScrollArea):
     def __init__(self, display_label: ImageDisplayLabel, parent=None):
@@ -865,9 +1330,33 @@ class ImageScrollArea(QScrollArea):
         self.floating_panel = DraggableFloatingPanel(self.viewport())
         self.floating_panel.hide()
 
+        # 中鍵原點平移模式視覺圖示
+        self.pan_origin_overlay = _PanOriginOverlay(self.viewport())
+        self.pan_origin_overlay.hide()
+
         self.horizontalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
         self.verticalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
         self.display_label.overlay_layout_changed.connect(self._on_viewport_layout_changed)
+
+    def show_pan_origin(self, vp_pos: QPointF, scrollable: bool) -> None:
+        self.pan_origin_overlay.set_origin(vp_pos, scrollable)
+
+    def update_pan_origin_scrollable(self, scrollable: bool) -> None:
+        if self.pan_origin_overlay.isVisible():
+            self.pan_origin_overlay.set_scrollable(scrollable)
+
+    def hide_pan_origin(self) -> None:
+        self.pan_origin_overlay.hide()
+
+    def set_pan_mode_overlays_passthrough(self, enabled: bool) -> None:
+        for widget in (self.floating_panel, self.btn_floating_action):
+            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, bool(enabled))
+            if enabled:
+                effect = QGraphicsOpacityEffect(widget)
+                effect.setOpacity(0.45)
+                widget.setGraphicsEffect(effect)
+            else:
+                widget.setGraphicsEffect(None)
 
     def retranslate_ui(self) -> None:
         self.floating_panel.retranslate_ui()

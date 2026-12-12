@@ -172,13 +172,13 @@ class TestPolygonCutter(unittest.TestCase):
         cutter.on_left_click(ctx, QPointF(28, 28), QPoint(20, 20))
         cutter.on_left_click(ctx, QPointF(108, 28), QPoint(100, 20))
         cutter.on_left_click(ctx, QPointF(68, 108), QPoint(60, 100))
-        self.assertFalse(cutter.on_key_press(ctx, Qt.Key.Key_Space))  # Phase 0 不可切換
+        self.assertFalse(cutter.on_key_press(ctx, Qt.Key.Key_Tab))  # Phase 0 不可切換
         self.assertTrue(cutter.close_draft(ctx))
         self.assertTrue(cutter.can_toggle_control_mode())
         self.assertFalse(ctx.floating_panel_visible)
 
         # Space 切換至浮動控制列模式
-        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Tab))
         self.assertEqual(cutter.get_control_mode(), CUTTER_CONTROL_PANEL)
         self.assertEqual(mode_changes, [CUTTER_CONTROL_PANEL])
         self.assertTrue(cutter.uses_hand_cursor())
@@ -201,7 +201,7 @@ class TestPolygonCutter(unittest.TestCase):
         self.assertFalse(cutter.uses_hand_cursor())
 
         # 再切回控制列模式，保留當前 invert 狀態並按套用
-        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Tab))
         self.assertTrue(widget.btn_outside.isChecked())
         widget.btn_apply.click()
         self.assertEqual(len(ctx.committed_masks), 1)

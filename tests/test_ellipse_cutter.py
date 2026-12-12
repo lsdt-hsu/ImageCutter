@@ -187,7 +187,7 @@ class TestEllipseCutter(unittest.TestCase):
         cutter.on_left_click(ctx, QPointF(88, 88), QPoint(80, 80))
 
         # Space 切換至浮動控制列
-        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Tab))
         self.assertEqual(cutter.get_control_mode(), CUTTER_CONTROL_PANEL)
         self.assertEqual(mode_changes, [CUTTER_CONTROL_PANEL])
         self.assertTrue(cutter.uses_hand_cursor())
@@ -209,7 +209,7 @@ class TestEllipseCutter(unittest.TestCase):
         self.assertFalse(ctx.floating_panel_visible)
         self.assertFalse(cutter.uses_hand_cursor())
 
-        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Tab))
         self.assertTrue(widget.btn_outside.isChecked())
         widget.btn_apply.click()
         self.assertEqual(len(ctx.committed_masks), 1)

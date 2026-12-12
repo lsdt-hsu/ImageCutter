@@ -338,8 +338,8 @@ class TestArcCutter(unittest.TestCase):
         cutter.on_mouse_move(ctx, QPointF(88, 68), QPoint(80, 60))
         self.assertTrue(cutter.invert)
 
-        # Space 切換至浮動控制列
-        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Space))
+        # Tab 切換至浮動控制列
+        self.assertTrue(cutter.on_key_press(ctx, Qt.Key.Key_Tab))
         self.assertEqual(cutter.get_control_mode(), CUTTER_CONTROL_PANEL)
         self.assertEqual(mode_changes, [CUTTER_CONTROL_PANEL])
         self.assertTrue(cutter.uses_hand_cursor())

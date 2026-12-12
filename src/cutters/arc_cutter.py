@@ -1343,7 +1343,7 @@ class ArcCutter(Cutter):
         ):
             ctx.request_repaint()
             return True
-        if key == Qt.Key.Key_Space and self.is_adjusting and self._dragging_handle is None:
+        if key == Qt.Key.Key_Tab and self.is_adjusting and self._dragging_handle is None:
             self.toggle_control_mode(ctx)
             return True
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.is_adjusting:
