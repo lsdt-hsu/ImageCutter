@@ -163,8 +163,8 @@ class OperationHintWidget(QWidget):
     def set_compact_mode(self, compact: bool) -> None:
         self._compact_mode = bool(compact)
         if self._compact_mode:
-            self._layout.setContentsMargins(3, 0, 3, 0)
-            self._layout.setSpacing(4)
+            self._layout.setContentsMargins(2, 0, 2, 0)
+            self._layout.setSpacing(3)
         else:
             self._layout.setContentsMargins(6, 0, 6, 0)
             self._layout.setSpacing(6)

@@ -1,0 +1,329 @@
+import unittest
+from unittest.mock import patch
+
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+from PyQt6.QtGui import QColor, QImage, QKeyEvent, QPixmap
+from PyQt6.QtWidgets import QApplication, QDialog
+
+from src.constants import (
+    CUTTER_CONTROL_CURSOR,
+    DEFAULT_EXPORT_FORMAT,
+    DEFAULT_MASK_COLOR,
+    DEFAULT_MASK_TRANSPARENT,
+    DEFAULT_WIN_HEIGHT,
+    DEFAULT_WIN_WIDTH,
+    DEFAULT_WIN_X,
+    DEFAULT_WIN_Y,
+    LANG_ZH_TW,
+    SUPPORTED_LANGUAGES,
+    UI_MODE_COMPACT,
+    UI_MODE_STANDARD,
+)
+from src.i18n import get_language, set_language, t
+from src.main_window import MainWindow
+from src.widgets.help_illustrations import PanOriginIllustrationWidget
+from src.widgets.help_wizard import HelpWizardDialog, create_default_help_pages
+from tests.helpers import ensure_qapp
+
+
+def _make_settings(**overrides):
+    base = {
+        "width": DEFAULT_WIN_WIDTH,
+        "height": DEFAULT_WIN_HEIGHT,
+        "x": DEFAULT_WIN_X,
+        "y": DEFAULT_WIN_Y,
+        "is_maximized": False,
+        "splitter_sizes": [220, 660, 220],
+        "show_source_sidebar": True,
+        "show_export_sidebar": True,
+        "source_folder": "",
+        "export_folder": "",
+        "export_format": DEFAULT_EXPORT_FORMAT,
+        "mask_transparent": DEFAULT_MASK_TRANSPARENT,
+        "mask_color": DEFAULT_MASK_COLOR,
+        "magic_wand_tolerance": 28,
+        "magic_wand_consider_alpha": False,
+        "cutter_control_mode": CUTTER_CONTROL_CURSOR,
+        "ui_mode": UI_MODE_STANDARD,
+        "suppress_low_res_prompt": True,
+        "suppress_optional_dep_prompt": True,
+        "language": LANG_ZH_TW,
+    }
+    base.update(overrides)
+    return base
+
+
+class TestHelpWizard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = ensure_qapp()
+
+    def setUp(self):
+        self._orig_language = get_language()
+        set_language(LANG_ZH_TW)
+        self.addCleanup(lambda: set_language(self._orig_language))
+
+    def test_compute_target_size_across_resolutions(self):
+        cases = [
+            (640, 480, True),
+            (640, 432, True),
+            (800, 600, False),
+            (1280, 720, False),
+            (1920, 1080, False),
+            (3840, 2160, False),
+        ]
+        for avail_w, avail_h, is_small in cases:
+            with self.subTest(avail_w=avail_w, avail_h=avail_h):
+                w, h = HelpWizardDialog.compute_target_size(avail_w, avail_h)
+                if is_small:
+                    self.assertLessEqual(w, avail_w - 24)
+                    self.assertLessEqual(h, avail_h - 44)
+                else:
+                    self.assertLessEqual(w, avail_w - 48)
+                    self.assertLessEqual(h, avail_h - 64)
+                self.assertGreaterEqual(w, 540)
+                self.assertGreaterEqual(h, 360)
+                self.assertLessEqual(w, 900)
+                self.assertLessEqual(h, 620)
+
+    def test_compact_density_at_640x480_and_normal_at_1080p(self):
+        dlg = HelpWizardDialog()
+        self.addCleanup(dlg.close)
+
+        avail_640 = QRect(0, 0, 640, 432)
+        dlg.fit_to_available_rect(avail_640)
+        dlg.show()
+        self.app.processEvents()
+
+        self.assertEqual(dlg.density, "compact")
+        self.assertLessEqual(dlg.width(), avail_640.width())
+        self.assertLessEqual(dlg.height(), avail_640.height())
+        self.assertGreaterEqual(dlg.x(), avail_640.left())
+        self.assertGreaterEqual(dlg.y(), avail_640.top())
+        self.assertLessEqual(dlg.geometry().right(), avail_640.right())
+        self.assertLessEqual(dlg.geometry().bottom(), avail_640.bottom())
+
+        # 核心介面元素在 640×480 下必須完整可見不溢位
+        self.assertTrue(dlg.lbl_title.isVisible())
+        self.assertTrue(dlg.lbl_step.isVisible())
+        self.assertTrue(dlg.current_illustration().isVisible())
+        self.assertGreaterEqual(dlg.current_illustration().height(), 220)
+        self.assertTrue(dlg.btn_prev.isVisible())
+        self.assertTrue(dlg.btn_next.isVisible())
+        self.assertLessEqual(dlg.btn_next.geometry().right(), dlg._footer.width())
+
+        # 切換至 1080p 應自動切換為 normal 密度
+        dlg.fit_to_available_rect(QRect(0, 0, 1920, 1040))
+        self.app.processEvents()
+        self.assertEqual(dlg.density, "normal")
+
+    def test_wizard_navigation_buttons_dots_and_keyboard(self):
+        dlg = HelpWizardDialog()
+        self.addCleanup(dlg.close)
+        dlg.show()
+        self.app.processEvents()
+
+        self.assertEqual(dlg.page_count, 4)
+        self.assertEqual(dlg.current_index, 0)
+        self.assertFalse(dlg.btn_prev.isEnabled())
+        self.assertEqual(dlg.btn_next.text(), t("help.btn_next"))
+        self.assertEqual(dlg.lbl_step.text(), "1 / 4")
+        self.assertTrue(dlg._illustrations[0].is_animation_active)
+        self.assertFalse(dlg._illustrations[1].is_animation_active)
+
+        # 按「下一步」逐頁前進至最後一頁
+        for expected_idx in (1, 2, 3):
+            dlg.btn_next.click()
+            self.app.processEvents()
+            self.assertEqual(dlg.current_index, expected_idx)
+            self.assertTrue(dlg.btn_prev.isEnabled())
+            for idx, ill in enumerate(dlg._illustrations):
+                self.assertEqual(ill.is_animation_active, idx == expected_idx)
+
+        self.assertEqual(dlg.lbl_step.text(), "4 / 4")
+        self.assertEqual(dlg.btn_next.text(), t("help.btn_done"))
+        self.assertTrue(dlg.btn_next.property("done"))
+
+        # 點擊進度點跳頁
+        dlg._dot_buttons[1].click()
+        self.app.processEvents()
+        self.assertEqual(dlg.current_index, 1)
+        self.assertEqual(dlg.btn_next.text(), t("help.btn_next"))
+
+        # 鍵盤 Right / Left / End / Home
+        QApplication.sendEvent(
+            dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier)
+        )
+        self.assertEqual(dlg.current_index, 2)
+        QApplication.sendEvent(
+            dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier)
+        )
+        self.assertEqual(dlg.current_index, 1)
+        QApplication.sendEvent(
+            dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_End, Qt.KeyboardModifier.NoModifier)
+        )
+        self.assertEqual(dlg.current_index, 3)
+        QApplication.sendEvent(
+            dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Home, Qt.KeyboardModifier.NoModifier)
+        )
+        self.assertEqual(dlg.current_index, 0)
+
+        # 末頁按 Enter 完成關閉並停止全部動畫
+        dlg.go_to_page(3)
+        QApplication.sendEvent(
+            dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
+        )
+        self.app.processEvents()
+        self.assertEqual(dlg.result(), QDialog.DialogCode.Accepted)
+        for ill in dlg._illustrations:
+            self.assertFalse(ill.is_animation_active)
+
+        # Escape 關閉
+        dlg2 = HelpWizardDialog()
+        self.addCleanup(dlg2.close)
+        dlg2.show()
+        self.app.processEvents()
+        QApplication.sendEvent(
+            dlg2, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        )
+        self.app.processEvents()
+        self.assertEqual(dlg2.result(), QDialog.DialogCode.Rejected)
+        for ill in dlg2._illustrations:
+            self.assertFalse(ill.is_animation_active)
+
+    def test_all_illustrations_render_cleanly_in_all_languages(self):
+        pages = create_default_help_pages()
+        self.assertEqual(
+            [p.page_id for p in pages],
+            ["folders", "zoom", "pan_drag", "pan_origin"],
+        )
+
+        for lang in SUPPORTED_LANGUAGES:
+            set_language(lang)
+            for spec in pages:
+                with self.subTest(lang=lang, page_id=spec.page_id):
+                    widget = spec.illustration_factory()
+                    self.addCleanup(widget.deleteLater)
+                    widget.resize(560, 290)
+                    for phase in (0.0, 0.5):
+                        widget.set_phase(phase)
+                        img = QImage(560, 290, QImage.Format.Format_ARGB32_Premultiplied)
+                        img.fill(QColor("#0b0f19"))
+                        widget.render(img)
+
+                        # 確認實際繪製出多元向量色塊，而非全空白
+                        colors = set()
+                        for y in range(20, 270, 12):
+                            for x in range(20, 540, 16):
+                                colors.add(img.pixelColor(x, y).rgb())
+                        self.assertGreater(len(colors), 5)
+
+    def test_pan_origin_animation_direction_monotonicity_and_deadzone(self):
+        ux, uy = PanOriginIllustrationWidget._UNIT_NE
+
+        def _proj(pan_offset: tuple[float, float]) -> float:
+            # pan_offset 沿 -u_ne 移動代表視窗往右上平移，此處取負內積代表視窗東北向座標
+            return -(pan_offset[0] * ux + pan_offset[1] * uy)
+
+        # 1. 原點靜止區 (0.00..0.06)：游標在原點且視窗座標完全不動
+        s0, off0 = PanOriginIllustrationWidget.sample_motion_at_cycle(0.0)
+        s_hold, off_hold = PanOriginIllustrationWidget.sample_motion_at_cycle(0.05)
+        self.assertEqual(s0, 0.0)
+        self.assertEqual(s_hold, 0.0)
+        self.assertAlmostEqual(_proj(off0), _proj(off_hold), places=6)
+
+        # 2. 游標在右上區間 (0.09..0.46，含從快速區退回原點途中)：視窗座標嚴格單調往右上移動（絕不倒退）
+        prev_ne = _proj(PanOriginIllustrationWidget.sample_motion_at_cycle(0.09)[1])
+        for step in range(10, 47):
+            s_val, off = PanOriginIllustrationWidget.sample_motion_at_cycle(step / 100.0)
+            self.assertGreater(s_val, PanOriginIllustrationWidget._R_STOP)
+            cur_ne = _proj(off)
+            self.assertGreater(cur_ne, prev_ne)
+            prev_ne = cur_ne
+
+        # 3. 中點靜止區 (0.50..0.56)：游標歸零且視窗維持不動
+        s_mid0, off_mid0 = PanOriginIllustrationWidget.sample_motion_at_cycle(0.50)
+        s_mid1, off_mid1 = PanOriginIllustrationWidget.sample_motion_at_cycle(0.55)
+        self.assertEqual(s_mid0, 0.0)
+        self.assertEqual(s_mid1, 0.0)
+        self.assertAlmostEqual(_proj(off_mid0), _proj(off_mid1), places=6)
+
+        # 4. 游標在左下區間 (0.59..0.96)：視窗座標嚴格單調往左下移動
+        prev_ne = _proj(PanOriginIllustrationWidget.sample_motion_at_cycle(0.59)[1])
+        for step in range(60, 97):
+            s_val, off = PanOriginIllustrationWidget.sample_motion_at_cycle(step / 100.0)
+            self.assertLess(s_val, -PanOriginIllustrationWidget._R_STOP)
+            cur_ne = _proj(off)
+            self.assertLess(cur_ne, prev_ne)
+            prev_ne = cur_ne
+
+        # 5. 週期首尾連續閉合（0.9999 -> 0.0000）
+        _, off_end = PanOriginIllustrationWidget.sample_motion_at_cycle(0.9999)
+        _, off_start = PanOriginIllustrationWidget.sample_motion_at_cycle(0.0)
+        self.assertAlmostEqual(off_end[0], off_start[0], places=3)
+        self.assertAlmostEqual(off_end[1], off_start[1], places=3)
+
+    def test_main_window_help_button_and_f1_preserve_tool_draft(self):
+        settings = _make_settings(ui_mode=UI_MODE_STANDARD)
+        with patch("src.main_window.SettingsManager.load_settings", return_value=settings), \
+             patch("src.main_window.SettingsManager.save_settings"):
+            win = MainWindow()
+        try:
+            win._has_checked_startup_resolution = True
+            win.show()
+            pm = QPixmap(300, 300)
+            pm.fill(QColor("#224466"))
+            win.image_display.set_pixmap(pm)
+            self.app.processEvents()
+
+            # 「？」按鈕位於設定按鈕右側，並依介面模式切換尺寸
+            tb_layout = win._center_toolbar_layout
+            idx_settings = tb_layout.indexOf(win.btn_settings)
+            idx_help = tb_layout.indexOf(win.btn_help)
+            self.assertGreaterEqual(idx_settings, 0)
+            self.assertEqual(idx_help, idx_settings + 1)
+            self.assertEqual(win.btn_help.size().width(), 30)
+            self.assertEqual(win.btn_help.size().height(), 30)
+            self.assertEqual(win.btn_help.toolTip(), t("toolbar.help_tooltip"))
+
+            win.apply_ui_mode(UI_MODE_COMPACT, adjust_splitter=True)
+            self.assertEqual(win.btn_help.size().width(), 24)
+            self.assertEqual(win.btn_help.size().height(), 24)
+
+            # 進入筆刷裁切工具並畫一筆草稿：btn_help 仍可點擊且不清除草稿
+            win.on_radial_action("brush_cutter")
+            brush = win.state.active_cutter
+            brush.on_mouse_press(win._canvas_context, QPointF(40, 40))
+            brush.on_mouse_release(win._canvas_context, QPointF(40, 40))
+            self.assertTrue(win.btn_help.isEnabled())
+            self.assertEqual(len(brush._strokes), 1)
+
+            with patch("src.main_window.HelpWizardDialog.exec", return_value=QDialog.DialogCode.Accepted) as mock_exec:
+                win.btn_help.click()
+                self.assertEqual(mock_exec.call_count, 1)
+                win.shortcut_help.activated.emit()
+                self.assertEqual(mock_exec.call_count, 2)
+
+            self.assertTrue(win.state.is_cutter_mode)
+            self.assertIs(win.state.active_cutter, brush)
+            self.assertEqual(len(brush._strokes), 1)
+
+            # 中鍵原點平移模式中應停用按鈕；直接呼叫 open_help_dialog 会安全退出平移模式
+            vp_center = QPointF(
+                win.image_scroll_area.viewport().width() // 2,
+                win.image_scroll_area.viewport().height() // 2,
+            )
+            self.assertTrue(win.image_display.enter_middle_pan_mode(vp_center))
+            self.assertFalse(win.btn_help.isEnabled())
+            self.assertFalse(win.shortcut_help.isEnabled())
+
+            with patch("src.main_window.HelpWizardDialog.exec", return_value=QDialog.DialogCode.Accepted):
+                win.open_help_dialog()
+            self.assertFalse(win.image_display.is_pan_mode_active)
+            self.assertTrue(win.btn_help.isEnabled())
+        finally:
+            win.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

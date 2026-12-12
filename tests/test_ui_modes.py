@@ -252,6 +252,16 @@ class TestUIModes(unittest.TestCase):
                 win.btn_settings.sizeHint().width(),
                 f"[{name}] settings button shrunk",
             )
+            self.assertGreaterEqual(
+                win.btn_help.width(),
+                24,
+                f"[{name}] help button shrunk",
+            )
+            self.assertLessEqual(
+                win.btn_help.geometry().right(),
+                tb_w,
+                f"[{name}] help button overflow: {win.btn_help.geometry()} in {tb_w}",
+            )
             # 模式徽章與右鍵提示不可被壓扁
             if win.op_hint.lbl_badge.isVisible():
                 self.assertGreaterEqual(
@@ -470,6 +480,7 @@ class TestUIModes(unittest.TestCase):
                 self.assertEqual(win.source_sidebar.minimumWidth(), 124)
                 self.assertEqual(win.export_sidebar.minimumWidth(), 124)
                 self.assertEqual(win.btn_settings.text(), "⚙")
+                self.assertEqual(win.btn_help.width(), 24)
                 self.assertEqual(win.btn_toggle_source_sidebar.width(), 24)
                 margins_cmp = win._image_container_layout.contentsMargins()
                 self.assertEqual((margins_cmp.left(), margins_cmp.top()), (6, 6))
@@ -478,6 +489,7 @@ class TestUIModes(unittest.TestCase):
                 self.assertEqual(win.ui_mode, UI_MODE_STANDARD)
                 self.assertEqual(win.source_sidebar.minimumWidth(), 180)
                 self.assertEqual(win.btn_settings.text(), f"⚙ {t('toolbar.settings')}")
+                self.assertEqual(win.btn_help.width(), 30)
                 self.assertEqual(win.btn_toggle_source_sidebar.width(), 30)
                 margins_restored = win._image_container_layout.contentsMargins()
                 self.assertEqual((margins_restored.left(), margins_restored.top()), (24, 24))

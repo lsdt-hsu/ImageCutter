@@ -55,7 +55,7 @@ from src.dialogs import (
 )
 from src.widgets import (
     ImageDisplayLabel, ImageScrollArea, ExportSidebar, SourceSidebar,
-    RadialMenuWidget, OperationHintWidget, SidebarToggleButton
+    RadialMenuWidget, OperationHintWidget, SidebarToggleButton, HelpWizardDialog
 )
 
 
@@ -340,6 +340,15 @@ class MainWindow(QMainWindow):
         self._update_settings_button_tooltip()
         self._center_toolbar_layout.addWidget(self.btn_settings)
 
+        # 使用說明按鈕（點擊開啟 Setup Wizard）
+        self.btn_help = QPushButton("?")
+        self.btn_help.setObjectName("btn_help")
+        self.btn_help.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_help.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_help.setToolTip(t("toolbar.help_tooltip"))
+        self.btn_help.clicked.connect(self.open_help_dialog)
+        self._center_toolbar_layout.addWidget(self.btn_help)
+
         # 右側邊欄開關按鈕
         self.btn_toggle_export_sidebar = SidebarToggleButton(side="right")
         self.btn_toggle_export_sidebar.toggled.connect(self.toggle_export_sidebar)
@@ -494,11 +503,12 @@ class MainWindow(QMainWindow):
         if is_compact:
             self.setMinimumSize(600, 360)
             self._image_container_layout.setContentsMargins(6, 6, 6, 6)
-            self._center_toolbar_layout.setContentsMargins(6, 4, 6, 4)
-            self._center_toolbar_layout.setSpacing(6)
+            self._center_toolbar_layout.setContentsMargins(4, 4, 4, 4)
+            self._center_toolbar_layout.setSpacing(4)
             self.btn_crop_export.setText(t("toolbar.export_compact"))
             self.btn_crop_export.setIconSize(QSize(14, 14))
             self.btn_settings.setText("⚙")
+            self.btn_help.setFixedSize(24, 24)
         else:
             self.setMinimumSize(720, 480)
             self._image_container_layout.setContentsMargins(24, 24, 24, 24)
@@ -507,6 +517,7 @@ class MainWindow(QMainWindow):
             self.btn_crop_export.setText(t("toolbar.export"))
             self.btn_crop_export.setIconSize(QSize(16, 16))
             self.btn_settings.setText(f"⚙ {t('toolbar.settings')}")
+            self.btn_help.setFixedSize(30, 30)
 
         self._center_widget.setMinimumWidth(self._center_min_width())
         self.btn_toggle_source_sidebar.set_compact_mode(is_compact)
@@ -563,6 +574,7 @@ class MainWindow(QMainWindow):
         )
         self.btn_settings.setText("⚙" if is_compact else f"⚙ {t('toolbar.settings')}")
         self._update_settings_button_tooltip()
+        self.btn_help.setToolTip(t("toolbar.help_tooltip"))
         self._update_sidebar_toggle_tooltips()
         self.source_sidebar.retranslate_ui()
         self.export_sidebar.retranslate_ui()
@@ -720,12 +732,18 @@ class MainWindow(QMainWindow):
             self.shortcut_redo.setEnabled(False)
             self.shortcut_redo_alt.setEnabled(False)
             self.btn_cutter_control_mode.setEnabled(False)
+            self.btn_help.setEnabled(False)
+            if hasattr(self, "shortcut_help"):
+                self.shortcut_help.setEnabled(False)
         else:
             self.set_widgets_enabled_for_tool_mode(self.state.is_normal)
             self.shortcut_undo.setEnabled(True)
             self.shortcut_redo.setEnabled(True)
             self.shortcut_redo_alt.setEnabled(True)
             self.btn_cutter_control_mode.setEnabled(True)
+            self.btn_help.setEnabled(True)
+            if hasattr(self, "shortcut_help"):
+                self.shortcut_help.setEnabled(True)
         self.update_operation_hint()
 
     def _on_magic_wand_settings_changed(self, tolerance: int, consider_alpha: bool) -> None:
@@ -780,6 +798,13 @@ class MainWindow(QMainWindow):
                 self._update_settings_button_tooltip()
             self._persist_settings()
             self.image_display.update()
+
+    def open_help_dialog(self) -> None:
+        """開啟「使用說明」Setup Wizard 對話框（不中斷目前裁切草稿，平移模式中則先安全退出）。"""
+        if self.image_display.is_pan_mode_active:
+            self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
+        dialog = HelpWizardDialog(parent=self)
+        dialog.exec()
 
     # --- 環形選單 ---
 
@@ -1066,6 +1091,9 @@ class MainWindow(QMainWindow):
         self.shortcut_tab.setAutoRepeat(False)
         self.shortcut_tab.setEnabled(False)
         self.shortcut_tab.activated.connect(self.toggle_cutter_control_mode)
+
+        self.shortcut_help = QShortcut(QKeySequence(Qt.Key.Key_F1), self)
+        self.shortcut_help.activated.connect(self.open_help_dialog)
 
     def _clamp_window_geometry_to_screen(self) -> None:
         screen = self.screen() or QApplication.primaryScreen()

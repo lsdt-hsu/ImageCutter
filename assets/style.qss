@@ -149,6 +149,25 @@ QPushButton#btn_settings:pressed {
     border-color: #475569;
 }
 
+QPushButton#btn_help {
+    background-color: #334155;
+    color: #e2e8f0;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 0px;
+    font-size: 14px;
+    font-weight: 700;
+}
+QPushButton#btn_help:hover {
+    background-color: #475569;
+    border-color: #64748b;
+    color: #ffffff;
+}
+QPushButton#btn_help:pressed {
+    background-color: #1e293b;
+    border-color: #475569;
+}
+
 /* Settings Dialog */
 QDialog {
     background-color: #0f172a;
@@ -602,4 +621,126 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 #ThumbnailListView::item {
     border: none;
     background: transparent;
+}
+
+/* Help Setup Wizard Dialog */
+QDialog#HelpWizardDialog {
+    background-color: #0f172a;
+}
+QFrame#HelpWizardHeader {
+    background-color: #1e293b;
+    border-bottom: 1px solid #334155;
+}
+QLabel#HelpWizardTitle {
+    font-size: 17px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+QLabel#HelpWizardStepBadge {
+    background-color: #334155;
+    color: #cbd5e1;
+    border: 1px solid #475569;
+    border-radius: 10px;
+    padding: 2px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QFrame#HelpWizardCanvasCard {
+    background-color: #0b0f19;
+    border: 1px solid #1e293b;
+    border-radius: 10px;
+}
+QLabel#HelpWizardLegendBadge {
+    background-color: #1e293b;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 11px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QFrame#HelpWizardFooter {
+    background-color: #1e293b;
+    border-top: 1px solid #334155;
+}
+QPushButton#HelpWizardNavButton {
+    background-color: #334155;
+    color: #e2e8f0;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-weight: 600;
+}
+QPushButton#HelpWizardNavButton:hover {
+    background-color: #475569;
+    border-color: #64748b;
+}
+QPushButton#HelpWizardNavButton:pressed {
+    background-color: #1e293b;
+}
+QPushButton#HelpWizardPrimaryButton {
+    background-color: #4f46e5;
+    color: #ffffff;
+    border: 1px solid #6366f1;
+    border-radius: 6px;
+    padding: 6px 16px;
+    font-size: 13px;
+    font-weight: 700;
+}
+QPushButton#HelpWizardPrimaryButton:hover {
+    background-color: #6366f1;
+    border-color: #818cf8;
+}
+QPushButton#HelpWizardPrimaryButton:pressed {
+    background-color: #3730a3;
+}
+QPushButton#HelpWizardPrimaryButton[done="true"] {
+    background-color: #10b981;
+    border-color: #34d399;
+}
+QPushButton#HelpWizardPrimaryButton[done="true"]:hover {
+    background-color: #059669;
+    border-color: #10b981;
+}
+QPushButton#HelpWizardPrimaryButton[done="true"]:pressed {
+    background-color: #047857;
+}
+QPushButton#HelpWizardDotButton {
+    background-color: #475569;
+    border: none;
+    border-radius: 4px;
+    padding: 0px;
+}
+QPushButton#HelpWizardDotButton:hover {
+    background-color: #94a3b8;
+}
+QPushButton#HelpWizardDotButton[active="true"] {
+    background-color: #6366f1;
+    border-radius: 4px;
+}
+
+/* Help Wizard Compact Density (for 640x480 / small screens) */
+QDialog#HelpWizardDialog[density="compact"] QLabel#HelpWizardTitle {
+    font-size: 14px;
+}
+QDialog#HelpWizardDialog[density="compact"] QLabel#HelpWizardStepBadge {
+    font-size: 11px;
+    padding: 1px 8px;
+}
+QDialog#HelpWizardDialog[density="compact"] QLabel#HelpWizardLegendBadge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 9px;
+}
+QDialog#HelpWizardDialog[density="compact"] QPushButton#HelpWizardNavButton,
+QDialog#HelpWizardDialog[density="compact"] QPushButton#HelpWizardPrimaryButton {
+    font-size: 12px;
+    padding: 4px 12px;
+}
+QDialog#HelpWizardDialog[density="compact"] QPushButton#HelpWizardDotButton {
+    border-radius: 3px;
+}
+QDialog#HelpWizardDialog[density="compact"] QPushButton#HelpWizardDotButton[active="true"] {
+    border-radius: 3px;
 }
