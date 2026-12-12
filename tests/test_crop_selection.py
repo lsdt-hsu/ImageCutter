@@ -7,6 +7,9 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QColor, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPixmap
 
 from src.constants import (
+    CROP_BORDER_DASH_PATTERN,
+    CROP_BORDER_MARCH_STEP,
+    CROP_BORDER_WIDTH,
     DEFAULT_EXPORT_FORMAT,
     DEFAULT_MASK_COLOR,
     DEFAULT_MASK_TRANSPARENT,
@@ -273,12 +276,18 @@ class TestCropSelectionFeatures(unittest.TestCase):
         img_right_in = 8 + disp_w - 1
         img_bottom_in = 8 + disp_h - 1
 
-        # 圖片四個內緣角落像素應維持原圖顏色（不被黃框覆蓋）
+        # 圖片四個內緣角落與邊線中點像素應維持原圖顏色（0px 侵蝕）
+        mid_x = 8 + disp_w // 2
+        mid_y = 8 + disp_h // 2
         for ix, iy in (
             (img_left, img_top),
             (img_right_in, img_top),
             (img_left, img_bottom_in),
             (img_right_in, img_bottom_in),
+            (mid_x, img_top),
+            (mid_x, img_bottom_in),
+            (img_left, mid_y),
+            (img_right_in, mid_y),
         ):
             self.assertEqual(
                 rendered.pixelColor(ix, iy).name(),
@@ -286,33 +295,46 @@ class TestCropSelectionFeatures(unittest.TestCase):
                 f"image edge pixel ({ix}, {iy}) was overwritten for {img_w}x{img_h} -> {disp_w}x{disp_h}",
             )
 
-        # 圖片正外側 1px（8-2=6, 8+disp_w+1）應為黃框（#ffff00），更外側 5px（8-5=3, 8+disp_w+4）應為黑外框（#000000）
-        mid_x = 8 + disp_w // 2
-        mid_y = 8 + disp_h // 2
-        yellow_samples = (
-            (mid_x, 6),                 # 上緣黃線
-            (mid_x, 8 + disp_h + 1),    # 下緣黃線
-            (6, mid_y),                 # 左緣黃線
-            (8 + disp_w + 1, mid_y),    # 右緣黃線
-        )
-        for sx, sy in yellow_samples:
+        # 圖片正外側 CROP_BORDER_WIDTH (4px) 區域應僅由黃 (#ffff00) 與黑 (#000000) 組成，且貼邊 1px 處兩色皆出現
+        bw = CROP_BORDER_WIDTH
+        allowed_border_colors = {"#000000", "#ffff00"}
+        top_adj_colors = {rendered.pixelColor(x, 8 - 1).name() for x in range(8, 8 + disp_w)}
+        bottom_adj_colors = {rendered.pixelColor(x, 8 + disp_h).name() for x in range(8, 8 + disp_w)}
+        left_adj_colors = {rendered.pixelColor(8 - 1, y).name() for y in range(8, 8 + disp_h)}
+        right_adj_colors = {rendered.pixelColor(8 + disp_w, y).name() for y in range(8, 8 + disp_h)}
+
+        for label, color_set in (
+            ("top", top_adj_colors),
+            ("bottom", bottom_adj_colors),
+            ("left", left_adj_colors),
+            ("right", right_adj_colors),
+        ):
             self.assertEqual(
-                rendered.pixelColor(sx, sy).name(),
-                "#ffff00",
-                f"expected yellow outer edge at ({sx}, {sy}) for {img_w}x{img_h} -> {disp_w}x{disp_h}",
+                color_set,
+                allowed_border_colors,
+                f"expected alternating black/yellow on 1px-adjacent {label} edge for {img_w}x{img_h} -> {disp_w}x{disp_h}",
             )
 
-        black_samples = (
-            (mid_x, 3),                 # 上緣黑框
-            (mid_x, 8 + disp_h + 4),    # 下緣黑框
-            (3, mid_y),                 # 左緣黑框
-            (8 + disp_w + 4, mid_y),    # 右緣黑框
+        # 驗證 4px 框線完整寬度內無雜色、且 4px 外側立即恢復背景色 (#1e293b)
+        for offset in range(1, bw + 1):
+            self.assertIn(rendered.pixelColor(mid_x, 8 - offset).name(), allowed_border_colors)
+            self.assertIn(rendered.pixelColor(mid_x, 8 + disp_h - 1 + offset).name(), allowed_border_colors)
+            self.assertIn(rendered.pixelColor(8 - offset, mid_y).name(), allowed_border_colors)
+            self.assertIn(rendered.pixelColor(8 + disp_w - 1 + offset, mid_y).name(), allowed_border_colors)
+
+        outside_bg = rendered.pixelColor(0, 0).name()
+        self.assertNotIn(outside_bg, allowed_border_colors)
+        outside_samples = (
+            (mid_x, 8 - bw - 1),
+            (mid_x, 8 + disp_h + bw),
+            (8 - bw - 1, mid_y),
+            (8 + disp_w + bw, mid_y),
         )
-        for bx, by in black_samples:
+        for ox, oy in outside_samples:
             self.assertEqual(
-                rendered.pixelColor(bx, by).name(),
-                "#000000",
-                f"expected black outer border at ({bx}, {by}) for {img_w}x{img_h} -> {disp_w}x{disp_h}",
+                rendered.pixelColor(ox, oy).name(),
+                outside_bg,
+                f"expected clean background outside {bw}px border at ({ox}, {oy}) for {img_w}x{img_h} -> {disp_w}x{disp_h}",
             )
 
         # Hit-test 應可命中圖片外緣的 4 條邊與 4 個角，且影像內部不誤中
@@ -407,6 +429,222 @@ class TestCropSelectionFeatures(unittest.TestCase):
             self.assertIsNone(disp._resizing_crop_handle)
             self.assertEqual(win.state.crop_topleft, QPoint(0, 0))
             self.assertEqual(win.state.crop_bottomright, QPoint(60, 99))
+        finally:
+            win.close()
+
+    def test_crop_border_1px_accuracy_and_marching_alternation(self):
+        win = self._create_window()
+        try:
+            win.resize(900, 650)
+            win.show()
+            self.app.processEvents()
+
+            disp = win.image_display
+            scroll = win.image_scroll_area
+            scroll.setFixedSize(116, 116)
+            self.app.processEvents()
+
+            half_period_ticks = int((sum(CROP_BORDER_DASH_PATTERN) / 2.0) / CROP_BORDER_MARCH_STEP)
+
+            for bg_hex in ("#ffff00", "#000000"):
+                pm = QPixmap(100, 100)
+                pm.fill(QColor(bg_hex))
+                disp.set_pixmap(pm)
+                win.state.crop_topleft = QPoint(10, 10)
+                win.state.crop_bottomright = QPoint(79, 59)
+                self.app.processEvents()
+
+                # 模擬懸停在選取框邊線以允許推進流動動畫
+                disp._is_hovering_yellow_edge = True
+                disp.sync_crop_march_state()
+
+                render_0 = QPixmap(disp.size())
+                render_0.fill(QColor("#1e293b"))
+                disp.render(render_0)
+                img_0 = render_0.toImage()
+
+                for _ in range(half_period_ticks):
+                    disp._on_crop_march_tick()
+
+                render_1 = QPixmap(disp.size())
+                render_1.fill(QColor("#1e293b"))
+                disp.render(render_1)
+                img_1 = render_1.toImage()
+
+                # 框內區域 (18..87, 18..67) 四條內緣像素在兩階段都維持原圖色（0px 侵蝕）
+                for x in range(18, 88):
+                    self.assertEqual(img_0.pixelColor(x, 18).name(), bg_hex)
+                    self.assertEqual(img_0.pixelColor(x, 67).name(), bg_hex)
+                    self.assertEqual(img_1.pixelColor(x, 18).name(), bg_hex)
+                    self.assertEqual(img_1.pixelColor(x, 67).name(), bg_hex)
+                for y in range(18, 68):
+                    self.assertEqual(img_0.pixelColor(18, y).name(), bg_hex)
+                    self.assertEqual(img_0.pixelColor(87, y).name(), bg_hex)
+                    self.assertEqual(img_1.pixelColor(18, y).name(), bg_hex)
+                    self.assertEqual(img_1.pixelColor(87, y).name(), bg_hex)
+
+                # 貼邊正外側 1px 在半週期後應完全黑黃互換
+                for x in range(18, 88):
+                    for py in (17, 68):
+                        c0 = img_0.pixelColor(x, py).name()
+                        c1 = img_1.pixelColor(x, py).name()
+                        self.assertIn(c0, ("#000000", "#ffff00"))
+                        self.assertEqual(c1, "#ffff00" if c0 == "#000000" else "#000000")
+                for y in range(18, 68):
+                    for px in (17, 88):
+                        c0 = img_0.pixelColor(px, y).name()
+                        c1 = img_1.pixelColor(px, y).name()
+                        self.assertIn(c0, ("#000000", "#ffff00"))
+                        self.assertEqual(c1, "#ffff00" if c0 == "#000000" else "#000000")
+        finally:
+            win.close()
+
+    def test_crop_border_strategy_a_marching_triggers(self):
+        win = self._create_window()
+        try:
+            win.resize(900, 650)
+            win.show()
+            self.app.processEvents()
+
+            disp = win.image_display
+            scroll = win.image_scroll_area
+            scroll.setFixedSize(116, 116)
+            self.app.processEvents()
+
+            pm = QPixmap(100, 100)
+            pm.fill(QColor("#ffff00"))
+            disp.set_pixmap(pm)
+            self.app.processEvents()
+
+            # 1. 載入後平時靜止
+            self.assertFalse(disp.is_crop_march_active)
+
+            # 2. 滑鼠懸停在框線 -> 啟動流動；移開 -> 停止流動
+            top_edge = QPointF(58.0, 7.0)
+            disp.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    top_edge,
+                    top_edge,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertTrue(disp.is_crop_march_active)
+
+            inside = QPointF(58.0, 58.0)
+            disp.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    inside,
+                    inside,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertFalse(disp.is_crop_march_active)
+
+            # 3. 拖曳微調 -> 拖曳中流動、放開後進入短暫延續檢視、移開游標仍維持流動、超時後停止
+            right_edge = QPointF(109.0, 58.0)
+            disp.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    right_edge,
+                    right_edge,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertTrue(disp.is_crop_march_active)
+
+            drag_pt = QPointF(78.0, 58.0)
+            disp.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    drag_pt,
+                    drag_pt,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertTrue(disp.is_crop_march_active)
+
+            disp.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    drag_pt,
+                    drag_pt,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertTrue(disp.is_crop_march_active)
+            self.assertTrue(disp._crop_march_hold_timer.isActive())
+
+            far_inside = QPointF(30.0, 30.0)
+            disp.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    far_inside,
+                    far_inside,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertTrue(disp.is_crop_march_active)
+
+            disp._on_crop_march_hold_timeout()
+            self.assertFalse(disp.is_crop_march_active)
+
+            # 4. SELECT_BOX 第 1 角後預覽第 2 角時流動，選完第 2 角後進入延續檢視
+            win.enter_select_box_mode()
+            disp._hover_img_pos = None
+            self.assertFalse(disp.is_crop_march_active)
+            win.handle_tool_left_click(QPoint(10, 10))
+            self.assertFalse(disp.is_crop_march_active)
+
+            preview_pt = QPointF(68.0, 68.0)
+            disp.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    preview_pt,
+                    preview_pt,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertTrue(disp.is_crop_march_active)
+
+            win.handle_tool_left_click(QPoint(60, 60))
+            self.assertEqual(win.state.mode, ToolMode.NORMAL)
+            self.assertTrue(disp.is_crop_march_active)
+            self.assertTrue(disp._crop_march_hold_timer.isActive())
+
+            # 5. 進入裁切器模式、清除框選、清空底圖皆應立即停止流動
+            win.on_radial_action("rect_cutter")
+            self.assertFalse(disp.is_crop_march_active)
+            self.assertFalse(disp._crop_march_hold_timer.isActive())
+            win.exit_to_normal_mode()
+
+            disp.start_crop_march_hold()
+            self.assertTrue(disp.is_crop_march_active)
+            win._clear_crop_selection_and_sync()
+            self.assertFalse(disp.is_crop_march_active)
+            self.assertFalse(disp._crop_march_hold_timer.isActive())
+
+            win.select_all_crop_box()
+            disp.start_crop_march_hold()
+            self.assertTrue(disp.is_crop_march_active)
+            disp.set_pixmap(None)
+            self.assertFalse(disp.is_crop_march_active)
+            self.assertFalse(disp._crop_march_hold_timer.isActive())
         finally:
             win.close()
 

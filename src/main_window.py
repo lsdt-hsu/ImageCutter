@@ -872,6 +872,7 @@ class MainWindow(QMainWindow):
         self.update_crop_export_button_visibility()
         self.update_operation_hint()
         self.image_display.restore_default_cursor()
+        self.image_display.sync_crop_march_state()
         self.image_display.update()
 
     def enter_select_box_mode(self):
@@ -909,6 +910,7 @@ class MainWindow(QMainWindow):
                 self.state.crop_topleft = click_pt
                 self.state.phase = 1
                 self.update_operation_hint()
+                self.image_display.sync_crop_march_state()
                 self.image_display.update()
             elif self.state.phase == 1:
                 self.state.crop_topleft, self.state.crop_bottomright = normalize_points(
@@ -916,6 +918,7 @@ class MainWindow(QMainWindow):
                 )
                 self.state.saved_crop_before_reselect = None
                 self.exit_to_normal_mode()
+                self.image_display.start_crop_march_hold()
 
     def handle_back_or_cancel(self):
         """所有作業模式統一的右鍵／Esc「上一步／退出」行為。"""
@@ -924,6 +927,7 @@ class MainWindow(QMainWindow):
                 self.state.crop_topleft = None
                 self.state.phase = 0
                 self.update_operation_hint()
+                self.image_display.sync_crop_march_state()
                 self.image_display.update()
             else:
                 self.state.restore_saved_crop()
@@ -951,6 +955,7 @@ class MainWindow(QMainWindow):
         self.update_crop_export_button_visibility()
         self.update_operation_hint()
         self.image_display.restore_default_cursor()
+        self.image_display.sync_crop_march_state()
         self.image_display.update()
 
     def select_all_crop_box(self) -> bool:

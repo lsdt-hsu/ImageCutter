@@ -21,12 +21,14 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
     QPolygonF,
+    QRegion,
 )
 from PyQt6.QtCore import (
     QDateTime,
     QElapsedTimer,
     QPoint,
     QPointF,
+    QRect,
     QRectF,
     QSize,
     Qt,
@@ -44,6 +46,11 @@ from src.constants import (
     PAN_ORIGIN_TIER_SPEEDS,
     PAN_ORIGIN_TICK_MS,
     PAN_ORIGIN_EXIT_WHEEL_DEBOUNCE_MS,
+    CROP_BORDER_WIDTH,
+    CROP_BORDER_DASH_PATTERN,
+    CROP_BORDER_MARCH_STEP,
+    CROP_BORDER_MARCH_INTERVAL_MS,
+    CROP_BORDER_POST_DRAG_HOLD_MS,
 )
 from src.editor_state import EditorState, ToolMode
 from src.cutters.base import CanvasContext
@@ -120,6 +127,16 @@ class ImageDisplayLabel(QLabel):
         self._pan_timer.setInterval(PAN_ORIGIN_TICK_MS)
         self._pan_timer.timeout.connect(self._on_pan_timer_tick)
 
+        # 選取框黃黑交錯流動動畫（策略 A：互動時流動、平時靜止）
+        self._crop_dash_offset: float = 0.0
+        self._crop_march_timer = QTimer(self)
+        self._crop_march_timer.setInterval(CROP_BORDER_MARCH_INTERVAL_MS)
+        self._crop_march_timer.timeout.connect(self._on_crop_march_tick)
+        self._crop_march_hold_timer = QTimer(self)
+        self._crop_march_hold_timer.setSingleShot(True)
+        self._crop_march_hold_timer.setInterval(CROP_BORDER_POST_DRAG_HOLD_MS)
+        self._crop_march_hold_timer.timeout.connect(self._on_crop_march_hold_timeout)
+
         self.setContentsMargins(8, 8, 8, 8)
         self.setMouseTracking(True)
 
@@ -148,6 +165,10 @@ class ImageDisplayLabel(QLabel):
     @property
     def is_left_interaction_active(self) -> bool:
         return self._cutter_drag_active or bool(self._resizing_crop_handle)
+
+    @property
+    def is_crop_march_active(self) -> bool:
+        return self._crop_march_timer.isActive()
 
     def can_start_pan(self) -> bool:
         return bool(self.original_pixmap and not self.original_pixmap.isNull())
@@ -225,6 +246,7 @@ class ImageDisplayLabel(QLabel):
         self._space_dragging_pan = False
         self._last_space_pan_global_pos = None
         self._ignore_next_left_release = False
+        self._stop_crop_march_timers(reset_offset=True)
 
     def reset_zoom(self):
         if self.original_pixmap and not self.original_pixmap.isNull():
@@ -341,6 +363,160 @@ class ImageDisplayLabel(QLabel):
         if hovering_yellow != self._is_hovering_yellow_edge:
             self._is_hovering_yellow_edge = hovering_yellow
             self.hovering_yellow_edge_changed.emit(hovering_yellow)
+        self.sync_crop_march_state()
+
+    def _get_active_crop_box_widget_coords(self) -> Optional[tuple[float, float, float, float]]:
+        if self.state.has_crop_selection:
+            return self.get_crop_box_widget_coords(
+                self.state.crop_topleft, self.state.crop_bottomright
+            )
+        if (
+            self.state.mode == ToolMode.SELECT_BOX
+            and self.state.phase == 1
+            and self.state.crop_topleft is not None
+            and self._hover_img_pos is not None
+            and not self.should_hide_hover_overlay()
+        ):
+            return self.get_crop_box_widget_coords(
+                self.state.crop_topleft, self._hover_img_pos
+            )
+        return None
+
+    def _should_march_crop_border(self) -> bool:
+        if not self.original_pixmap or self.original_pixmap.isNull():
+            return False
+        if self.should_hide_hover_overlay():
+            return False
+        if self.state.is_normal and self.state.has_crop_selection:
+            return (
+                self._is_hovering_yellow_edge
+                or self._resizing_crop_handle is not None
+                or self._crop_march_hold_timer.isActive()
+            )
+        if (
+            self.state.mode == ToolMode.SELECT_BOX
+            and self.state.phase == 1
+            and self.state.crop_topleft is not None
+            and self._hover_img_pos is not None
+        ):
+            return True
+        return False
+
+    def _stop_crop_march_timers(self, *, reset_offset: bool = False) -> None:
+        self._crop_march_timer.stop()
+        self._crop_march_hold_timer.stop()
+        if reset_offset:
+            self._crop_dash_offset = 0.0
+
+    def sync_crop_march_state(self) -> None:
+        if not (self.state.is_normal and self.state.has_crop_selection) and self._crop_march_hold_timer.isActive():
+            self._crop_march_hold_timer.stop()
+        if self._should_march_crop_border():
+            if not self._crop_march_timer.isActive():
+                self._crop_march_timer.start()
+        elif self._crop_march_timer.isActive():
+            self._crop_march_timer.stop()
+
+    def start_crop_march_hold(self) -> None:
+        if (
+            self.state.is_normal
+            and self.state.has_crop_selection
+            and self.original_pixmap
+            and not self.original_pixmap.isNull()
+        ):
+            self._crop_march_hold_timer.start(CROP_BORDER_POST_DRAG_HOLD_MS)
+        self.sync_crop_march_state()
+
+    def _on_crop_march_hold_timeout(self) -> None:
+        if self._crop_march_hold_timer.isActive():
+            self._crop_march_hold_timer.stop()
+        self.sync_crop_march_state()
+
+    def _crop_border_update_region(self) -> Optional[QRegion]:
+        coords = self._get_active_crop_box_widget_coords()
+        if coords is None:
+            return None
+        w_left, w_top, w_right, w_bottom = coords
+        inner_left = int(round(w_left))
+        inner_top = int(round(w_top))
+        inner_right = max(inner_left + 1, int(round(w_right)))
+        inner_bottom = max(inner_top + 1, int(round(w_bottom)))
+
+        bw = int(CROP_BORDER_WIDTH)
+        pad = 2
+        outer_l = inner_left - bw - pad
+        outer_t = inner_top - bw - pad
+        outer_r = inner_right + bw + pad
+        outer_b = inner_bottom + bw + pad
+
+        region = QRegion(QRect(outer_l, outer_t, outer_r - outer_l, bw + 2 * pad))
+        region = region.united(QRect(outer_l, inner_bottom - pad, outer_r - outer_l, bw + 2 * pad))
+        region = region.united(QRect(outer_l, outer_t, bw + 2 * pad, outer_b - outer_t))
+        region = region.united(QRect(inner_right - pad, outer_t, bw + 2 * pad, outer_b - outer_t))
+        return region.intersected(QRegion(self.rect()))
+
+    def _on_crop_march_tick(self) -> None:
+        if not self._should_march_crop_border():
+            self._crop_march_timer.stop()
+            return
+        period = float(sum(CROP_BORDER_DASH_PATTERN))
+        self._crop_dash_offset = (self._crop_dash_offset - CROP_BORDER_MARCH_STEP) % period
+        region = self._crop_border_update_region()
+        if region is not None and not region.isEmpty():
+            self.update(region)
+        else:
+            self.update()
+
+    def _draw_crop_selection_border(
+        self,
+        painter: QPainter,
+        w_left: float,
+        w_top: float,
+        w_right: float,
+        w_bottom: float,
+    ) -> None:
+        """繪製緊貼選取內容正外側、1px 精準對齊的黃黑交錯邊框（關閉反鋸齒）。"""
+        inner_left = int(round(w_left))
+        inner_top = int(round(w_top))
+        inner_right = max(inner_left + 1, int(round(w_right)))
+        inner_bottom = max(inner_top + 1, int(round(w_bottom)))
+
+        border_w = float(CROP_BORDER_WIDTH)
+        half_w = border_w / 2.0
+        border_rect = QRectF(
+            inner_left - half_w,
+            inner_top - half_w,
+            (inner_right - inner_left) + border_w,
+            (inner_bottom - inner_top) + border_w,
+        )
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        pen_black = QPen(
+            QColor("black"),
+            border_w,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.FlatCap,
+            Qt.PenJoinStyle.MiterJoin,
+        )
+        painter.setPen(pen_black)
+        painter.drawRect(border_rect)
+
+        pen_yellow = QPen(
+            QColor("yellow"),
+            border_w,
+            Qt.PenStyle.CustomDashLine,
+            Qt.PenCapStyle.FlatCap,
+            Qt.PenJoinStyle.MiterJoin,
+        )
+        pen_yellow.setDashPattern(list(CROP_BORDER_DASH_PATTERN))
+        pen_yellow.setDashOffset(self._crop_dash_offset)
+        painter.setPen(pen_yellow)
+        painter.drawRect(border_rect)
+
+        painter.restore()
 
     def _get_crosshair_cursor(self) -> QCursor:
         if not hasattr(self, '_crosshair_cursor'):
@@ -587,25 +763,12 @@ class ImageDisplayLabel(QLabel):
 
         painter.restore()
 
-        # 3. 一般選取框（黃框，不受 img_rect 裁切，永遠繪製在圖片外緣與最上層）
+        # 3. 一般選取框（黃黑交錯框，不受 img_rect 裁切，永遠繪製在圖片外緣與最上層）
         if self.state.has_crop_selection:
             w_left, w_top, w_right, w_bottom = self.get_crop_box_widget_coords(
                 self.state.crop_topleft, self.state.crop_bottomright
             )
-
-            pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
-            painter.save()
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(pen_black_box)
-            painter.drawRect(QRectF(w_left - 5.5, w_top - 5.5, (w_right - w_left) + 11.0, (w_bottom - w_top) + 11.0))
-            painter.restore()
-
-            pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
-            painter.save()
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(pen_yellow_box)
-            painter.drawRect(QRectF(w_left - 1.5, w_top - 1.5, (w_right - w_left) + 3.0, (w_bottom - w_top) + 3.0))
-            painter.restore()
+            self._draw_crop_selection_border(painter, w_left, w_top, w_right, w_bottom)
         elif self.state.crop_topleft is not None:
             if (
                 self.state.mode == ToolMode.SELECT_BOX
@@ -615,13 +778,7 @@ class ImageDisplayLabel(QLabel):
                 w_left, w_top, w_right, w_bottom = self.get_crop_box_widget_coords(
                     self.state.crop_topleft, self._hover_img_pos
                 )
-                painter.save()
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(QColor("black"), 4, Qt.PenStyle.DashLine))
-                painter.drawRect(QRectF(w_left, w_top, w_right - w_left, w_bottom - w_top))
-                painter.setPen(QPen(QColor("yellow"), 2, Qt.PenStyle.DashLine))
-                painter.drawRect(QRectF(w_left, w_top, w_right - w_left, w_bottom - w_top))
-                painter.restore()
+                self._draw_crop_selection_border(painter, w_left, w_top, w_right, w_bottom)
 
             scale_x, scale_y = self._get_display_scales()
             tx = int(round(8 + self.state.crop_topleft.x() * scale_x))
@@ -690,6 +847,7 @@ class ImageDisplayLabel(QLabel):
                 return
             self._space_pan_held = True
             self.restore_default_cursor()
+            self.sync_crop_march_state()
             self.update()
             return
 
@@ -702,6 +860,7 @@ class ImageDisplayLabel(QLabel):
         self._space_pan_held = False
         self._sync_hover_from_cursor()
         self.restore_default_cursor()
+        self.sync_crop_march_state()
         self.update()
 
     def enter_middle_pan_mode(self, viewport_pos: QPointF) -> bool:
@@ -736,6 +895,7 @@ class ImageDisplayLabel(QLabel):
             scroll_area.set_pan_mode_overlays_passthrough(True)
 
         self.restore_default_cursor()
+        self.sync_crop_march_state()
         self.update()
         self.pan_mode_changed.emit(True)
         return True
@@ -760,6 +920,7 @@ class ImageDisplayLabel(QLabel):
 
         self._sync_hover_from_cursor()
         self.restore_default_cursor()
+        self.sync_crop_march_state()
         self.update()
         self.pan_mode_changed.emit(False)
 
@@ -924,6 +1085,8 @@ class ImageDisplayLabel(QLabel):
             if handle:
                 self.state.normalize_crop_box()
                 self._resizing_crop_handle = handle
+                self._crop_march_hold_timer.stop()
+                self.sync_crop_march_state()
                 self.setCursor(HANDLE_CURSORS[handle])
                 event.accept()
                 return
@@ -978,6 +1141,7 @@ class ImageDisplayLabel(QLabel):
                     self._last_right_pan_global_pos = current_global
                     self._pan_by(current_global - self._right_press_global_pos)
                     self.overlay_layout_changed.emit()
+                    self.sync_crop_march_state()
                     self.update()
             else:
                 delta = current_global - self._last_right_pan_global_pos
@@ -1023,6 +1187,7 @@ class ImageDisplayLabel(QLabel):
             return
 
         if self.state.mode == ToolMode.SELECT_BOX and self.state.phase == 1:
+            self.sync_crop_march_state()
             self.update()
 
         # 黃框邊線／角落懸停偵測與游標／工具列提示更新
@@ -1037,6 +1202,7 @@ class ImageDisplayLabel(QLabel):
         if hovering_yellow != self._is_hovering_yellow_edge:
             self._is_hovering_yellow_edge = hovering_yellow
             self.hovering_yellow_edge_changed.emit(hovering_yellow)
+        self.sync_crop_march_state()
 
         event.accept()
 
@@ -1057,6 +1223,7 @@ class ImageDisplayLabel(QLabel):
                 self._right_dragging_pan = False
                 self._sync_hover_from_cursor()
                 self.restore_default_cursor()
+                self.sync_crop_march_state()
                 self.update()
 
                 if not was_pan and self.original_pixmap and not self.original_pixmap.isNull():
@@ -1082,6 +1249,7 @@ class ImageDisplayLabel(QLabel):
                 self._space_dragging_pan = False
                 self._last_space_pan_global_pos = None
                 self.restore_default_cursor()
+                self.sync_crop_march_state()
                 event.accept()
                 return
 
@@ -1102,6 +1270,7 @@ class ImageDisplayLabel(QLabel):
                     self.setCursor(HANDLE_CURSORS[handle])
                 else:
                     self.restore_default_cursor()
+                self.start_crop_march_hold()
                 event.accept()
                 return
 
@@ -1133,7 +1302,12 @@ class ImageDisplayLabel(QLabel):
         if self.state.is_cutter_mode and self._hover_img_pos is not None:
             self._hover_img_pos = None
             self.update()
+        self.sync_crop_march_state()
         super().leaveEvent(event)
+
+    def hideEvent(self, event):
+        self._stop_crop_march_timers(reset_offset=False)
+        super().hideEvent(event)
 
     def moveEvent(self, event):
         super().moveEvent(event)
