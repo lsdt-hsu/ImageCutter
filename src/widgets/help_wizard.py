@@ -23,7 +23,9 @@ from src.widgets.help_illustrations import (
     HelpIllustrationWidget,
     PanDragIllustrationWidget,
     PanOriginIllustrationWidget,
+    RadialMenuIllustrationWidget,
     SelectBoxIllustrationWidget,
+    UndoRedoIllustrationWidget,
     ZoomIllustrationWidget,
 )
 
@@ -39,7 +41,7 @@ class HelpPageSpec:
 
 
 def create_default_help_pages() -> list[HelpPageSpec]:
-    """建立預設使用說明分頁清單（依序介紹資料夾、滾輪縮放、拖曳平移、中鍵原點平移與框選範圍）。"""
+    """建立預設使用說明分頁清單（依序介紹資料夾、滾輪縮放、拖曳平移、中鍵原點平移、環狀選單、框選範圍與 Undo/Redo）。"""
     return [
         HelpPageSpec(
             page_id="folders",
@@ -80,6 +82,16 @@ def create_default_help_pages() -> list[HelpPageSpec]:
             ),
         ),
         HelpPageSpec(
+            page_id="radial_menu",
+            title_key="help.page.radial_menu.title",
+            illustration_factory=RadialMenuIllustrationWidget,
+            badge_keys=(
+                "help.page.radial_menu.badge_open",
+                "help.page.radial_menu.badge_inner",
+                "help.page.radial_menu.badge_outer",
+            ),
+        ),
+        HelpPageSpec(
             page_id="select_box",
             title_key="help.page.select_box.title",
             illustration_factory=SelectBoxIllustrationWidget,
@@ -87,6 +99,16 @@ def create_default_help_pages() -> list[HelpPageSpec]:
                 "help.page.select_box.badge_create",
                 "help.page.select_box.badge_adjust",
                 "help.page.select_box.badge_remove",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="undo_redo",
+            title_key="help.page.undo_redo.title",
+            illustration_factory=UndoRedoIllustrationWidget,
+            badge_keys=(
+                "help.page.undo_redo.badge_undo",
+                "help.page.undo_redo.badge_redo",
+                "help.page.undo_redo.badge_menu",
             ),
         ),
     ]

@@ -17,7 +17,13 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
-from src.constants import CROP_BORDER_DASH_PATTERN, PAN_ORIGIN_DEADZONE_RADIUS
+from src.constants import (
+    CHECKERBOARD_COLOR_DARK,
+    CHECKERBOARD_COLOR_LIGHT,
+    CROP_BORDER_DASH_PATTERN,
+    PAN_ORIGIN_DEADZONE_RADIUS,
+)
+from src.cutters import create_default_cutter_registry
 from src.i18n import t
 
 
@@ -795,6 +801,130 @@ def draw_cropped_landscape_thumbnail(
     painter.setClipRect(rect.adjusted(-2.0, -2.0, 2.0, 2.0))
     painter.setPen(QPen(QColor("#475569"), 1.2))
     painter.drawRoundedRect(rect, 6.0, 6.0)
+    painter.restore()
+
+
+def draw_select_box_icon(
+    painter: QPainter,
+    center: QPointF,
+    *,
+    color: str | QColor = "#e2e8f0",
+    scale: float = 1.0,
+) -> None:
+    """繪製與環形選單一致的虛線方框圖示。"""
+    painter.save()
+    painter.translate(center)
+    painter.scale(scale, scale)
+    pen = QPen(
+        QColor(color),
+        2.2,
+        Qt.PenStyle.DashLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    pen.setDashPattern([3.5, 3.0])
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRect(QRectF(-10.0, -8.0, 20.0, 16.0))
+    painter.restore()
+
+
+def draw_undo_redo_icon(
+    painter: QPainter,
+    center: QPointF,
+    *,
+    is_redo: bool = False,
+    color: str | QColor = "#e2e8f0",
+    scale: float = 1.0,
+) -> None:
+    """繪製與環形選單一致的 Undo / Redo 彎曲箭頭圖示。"""
+    painter.save()
+    painter.translate(center)
+    painter.scale(scale, scale)
+    c = QColor(color)
+    pen = QPen(c, 2.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    path = QPainterPath()
+    if is_redo:
+        path.moveTo(9.0, -4.0)
+        path.lineTo(-2.0, -4.0)
+        path.arcTo(QRectF(-8.5, -4.0, 12.0, 12.0), 90, 180)
+        path.lineTo(5.5, 8.0)
+        arrow = QPolygonF([QPointF(11.0, -4.0), QPointF(5.0, -8.7), QPointF(5.0, 0.7)])
+    else:
+        path.moveTo(-9.0, -4.0)
+        path.lineTo(2.0, -4.0)
+        path.arcTo(QRectF(-3.5, -4.0, 12.0, 12.0), 90, -180)
+        path.lineTo(-5.5, 8.0)
+        arrow = QPolygonF([QPointF(-11.0, -4.0), QPointF(-5.0, -8.7), QPointF(-5.0, 0.7)])
+
+    painter.drawPath(path)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(c))
+    painter.drawPolygon(arrow)
+    painter.restore()
+
+
+def draw_page_switch_icon(
+    painter: QPainter,
+    center: QPointF,
+    *,
+    color: str | QColor = "#e2e8f0",
+    scale: float = 1.0,
+) -> None:
+    """繪製與環形選單一致的雙向換頁切換箭頭圖示。"""
+    painter.save()
+    painter.translate(center)
+    painter.scale(scale, scale)
+    c = QColor(color)
+    pen = QPen(c, 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    painter.drawLine(QPointF(-8.5, -3.0), QPointF(6.5, -3.0))
+    painter.drawLine(QPointF(8.5, 3.5), QPointF(-6.5, 3.5))
+
+    top_arrow = QPolygonF([QPointF(9.0, -3.0), QPointF(4.0, -6.5), QPointF(4.0, 0.5)])
+    bot_arrow = QPolygonF([QPointF(-9.0, 3.5), QPointF(-4.0, 0.0), QPointF(-4.0, 7.0)])
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(c))
+    painter.drawPolygon(top_arrow)
+    painter.drawPolygon(bot_arrow)
+    painter.restore()
+
+
+def draw_ring_sector(
+    painter: QPainter,
+    cx: float,
+    cy: float,
+    r_in: float,
+    r_out: float,
+    start_deg: float,
+    span_deg: float,
+    fill: QColor,
+    border: QColor,
+    border_width: float = 1.5,
+) -> None:
+    """依標準數學角度（Y 向上）繪製環狀選單單一扇區。"""
+    outer_rect = QRectF(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0)
+    inner_rect = QRectF(cx - r_in, cy - r_in, r_in * 2.0, r_in * 2.0)
+    start_rad = math.radians(start_deg)
+    end_rad = math.radians(start_deg + span_deg)
+
+    path = QPainterPath()
+    path.moveTo(cx + r_in * math.cos(start_rad), cy - r_in * math.sin(start_rad))
+    path.lineTo(cx + r_out * math.cos(start_rad), cy - r_out * math.sin(start_rad))
+    path.arcTo(outer_rect, start_deg, span_deg)
+    path.lineTo(cx + r_in * math.cos(end_rad), cy - r_in * math.sin(end_rad))
+    path.arcTo(inner_rect, start_deg + span_deg, -span_deg)
+    path.closeSubpath()
+
+    painter.save()
+    painter.setBrush(QBrush(fill))
+    painter.setPen(QPen(border, border_width))
+    painter.drawPath(path)
     painter.restore()
 
 
@@ -1790,3 +1920,865 @@ class SelectBoxIllustrationWidget(HelpIllustrationWidget):
             draw_resize_h_cursor(painter, cursor_pt, scale=1.05)
         else:
             draw_cursor_pointer(painter, cursor_pt, scale=1.05)
+
+
+# --- 環狀選單（框選範圍之前） ---
+
+
+@dataclass(frozen=True)
+class _RadialMenuAnimState:
+    stage: int
+    menu_scale: float
+    hovered_target: str | None
+    hovered_ring: str  # "none" | "inner" | "outer" | "center"
+    cursor_offset: tuple[float, float]
+    click_pulse: float
+
+
+class RadialMenuIllustrationWidget(HelpIllustrationWidget):
+    """環狀選單圖解：右鍵開啟 → 移動懸停內圈（框選／復原／重做）→ 外圈裁切工具 → 中心 × 關閉。"""
+
+    _R_CENTER = 18.5
+    _R_IN_OUT = 54.0
+    _R_OUT_IN = 58.0
+    _R_OUT_OUT = 98.0
+    _INNER_TARGET = (0.0, -36.0)
+    _OUTER_TARGET = (
+        78.0 * math.cos(math.radians(22.5)),
+        -78.0 * math.sin(math.radians(22.5)),
+    )
+    _PHASE_OFFSET = 0.64
+
+    def __init__(self, parent=None):
+        super().__init__(parent, cycle_sec=7.2)
+        self._cutters = create_default_cutter_registry().all_cutters()
+
+    @classmethod
+    def sample_state_at_cycle(cls, t_cycle: float) -> _RadialMenuAnimState:
+        """依正規化週期進度 [0, 1) 回傳環狀選單動畫狀態（純函式，便於單元測試）。"""
+        t_val = float(t_cycle) % 1.0
+        r_split = 0.5 * (cls._R_IN_OUT + cls._R_OUT_IN)
+        ix, iy = cls._INNER_TARGET
+        ox, oy = cls._OUTER_TARGET
+
+        # Stage 0: 右鍵點擊開啟選單
+        if t_val < 0.18:
+            if t_val < 0.06:
+                return _RadialMenuAnimState(
+                    stage=0,
+                    menu_scale=0.0,
+                    hovered_target=None,
+                    hovered_ring="none",
+                    cursor_offset=(0.0, 0.0),
+                    click_pulse=0.0,
+                )
+            if t_val < 0.15:
+                s = _smoothstep((t_val - 0.06) / 0.09)
+                pulse = (t_val - 0.06) / 0.06 if t_val < 0.12 else 0.0
+                return _RadialMenuAnimState(
+                    stage=0,
+                    menu_scale=s,
+                    hovered_target=None,
+                    hovered_ring="none",
+                    cursor_offset=(0.0, 0.0),
+                    click_pulse=pulse,
+                )
+            return _RadialMenuAnimState(
+                stage=0,
+                menu_scale=1.0,
+                hovered_target=None,
+                hovered_ring="none",
+                cursor_offset=(0.0, 0.0),
+                click_pulse=0.0,
+            )
+
+        # Stage 1: 游標移至內圈（框選範圍）
+        if t_val < 0.48:
+            if t_val < 0.28:
+                s = _smoothstep((t_val - 0.18) / 0.10)
+                cur = (ix * s, iy * s)
+                dist = math.hypot(cur[0], cur[1])
+                hovered = "select_box" if dist > cls._R_CENTER else None
+                ring = "inner" if hovered is not None else "none"
+            else:
+                cur = (ix, iy)
+                hovered = "select_box"
+                ring = "inner"
+            return _RadialMenuAnimState(
+                stage=1,
+                menu_scale=1.0,
+                hovered_target=hovered,
+                hovered_ring=ring,
+                cursor_offset=cur,
+                click_pulse=0.0,
+            )
+
+        # Stage 2: 游標移至外圈（方塊裁切工具）
+        if t_val < 0.78:
+            if t_val < 0.58:
+                s = _smoothstep((t_val - 0.48) / 0.10)
+                cur = (ix + (ox - ix) * s, iy + (oy - iy) * s)
+                dist = math.hypot(cur[0], cur[1])
+                if dist > r_split:
+                    hovered = "rect_cutter"
+                    ring = "outer"
+                else:
+                    hovered = "select_box"
+                    ring = "inner"
+            else:
+                cur = (ox, oy)
+                hovered = "rect_cutter"
+                ring = "outer"
+            return _RadialMenuAnimState(
+                stage=2,
+                menu_scale=1.0,
+                hovered_target=hovered,
+                hovered_ring=ring,
+                cursor_offset=cur,
+                click_pulse=0.0,
+            )
+
+        # Stage 3: 游標移回中心 × 並關閉
+        if t_val < 0.86:
+            s = _smoothstep((t_val - 0.78) / 0.08)
+            cur = (ox * (1.0 - s), oy * (1.0 - s))
+            dist = math.hypot(cur[0], cur[1])
+            if dist <= cls._R_CENTER:
+                hovered = "center"
+                ring = "center"
+            elif dist > r_split:
+                hovered = "rect_cutter"
+                ring = "outer"
+            else:
+                hovered = "select_box"
+                ring = "inner"
+            return _RadialMenuAnimState(
+                stage=3,
+                menu_scale=1.0,
+                hovered_target=hovered,
+                hovered_ring=ring,
+                cursor_offset=cur,
+                click_pulse=0.0,
+            )
+        if t_val < 0.92:
+            return _RadialMenuAnimState(
+                stage=3,
+                menu_scale=1.0,
+                hovered_target="center",
+                hovered_ring="center",
+                cursor_offset=(0.0, 0.0),
+                click_pulse=(t_val - 0.86) / 0.06,
+            )
+        if t_val < 0.98:
+            s = _smoothstep((t_val - 0.92) / 0.06)
+            return _RadialMenuAnimState(
+                stage=3,
+                menu_scale=1.0 - s,
+                hovered_target=None,
+                hovered_ring="none",
+                cursor_offset=(0.0, 0.0),
+                click_pulse=0.0,
+            )
+        return _RadialMenuAnimState(
+            stage=3,
+            menu_scale=0.0,
+            hovered_target=None,
+            hovered_ring="none",
+            cursor_offset=(0.0, 0.0),
+            click_pulse=0.0,
+        )
+
+    @classmethod
+    def sample_state(cls, phase: float) -> _RadialMenuAnimState:
+        """以預設起始關鍵幀偏移回傳動畫狀態（phase=0.0 落在外圈裁切工具高亮態）。"""
+        return cls.sample_state_at_cycle((float(phase) + cls._PHASE_OFFSET) % 1.0)
+
+    def _draw_mini_dual_ring_badge(self, painter: QPainter, center: QPointF) -> None:
+        """於左側流程卡 Step 2 繪製迷你雙圈環形選單縮影。"""
+        cx, cy = center.x(), center.y()
+        for idx in range(8):
+            start_deg = (157.5 - idx * 45.0 - 22.5) % 360.0
+            fill = QColor("#d97706") if idx == 3 else QColor("#334155")
+            draw_ring_sector(painter, cx, cy, 13.5, 21.0, start_deg, 45.0, fill, QColor("#0f172a"), 1.0)
+        for idx in range(3):
+            start_deg = 30.0 + idx * 120.0
+            fill = QColor("#4f46e5") if idx == 0 else QColor("#1e293b")
+            draw_ring_sector(painter, cx, cy, 5.5, 12.5, start_deg, 120.0, fill, QColor("#0f172a"), 1.0)
+        painter.save()
+        painter.setBrush(QColor("#0f172a"))
+        painter.setPen(QPen(QColor("#94a3b8"), 1.0))
+        painter.drawEllipse(center, 5.0, 5.0)
+        painter.restore()
+
+    def _draw_radial_menu_overlay(
+        self,
+        painter: QPainter,
+        center: QPointF,
+        state: _RadialMenuAnimState,
+    ) -> None:
+        """於畫布中繪製忠實還原 RadialMenuWidget 的雙圈環形選單。"""
+        painter.save()
+        painter.translate(center)
+        painter.scale(state.menu_scale, state.menu_scale)
+
+        r_center = self._R_CENTER
+        r_in_out = self._R_IN_OUT
+        r_out_in = self._R_OUT_IN
+        r_out_out = self._R_OUT_OUT
+
+        # 外層陰影圈
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 95))
+        painter.drawEllipse(QPointF(0.0, 2.0), r_out_out + 4.0, r_out_out + 4.0)
+
+        # 內外圈間隙環
+        gap_path = QPainterPath()
+        gap_path.addEllipse(QPointF(0.0, 0.0), r_out_in + 0.5, r_out_in + 0.5)
+        gap_hole = QPainterPath()
+        gap_hole.addEllipse(QPointF(0.0, 0.0), r_in_out - 0.5, r_in_out - 0.5)
+        painter.setBrush(QColor(15, 23, 42, 220))
+        painter.drawPath(gap_path.subtracted(gap_hole))
+
+        # 外圈 8 格（7 個裁切器 + 第 8 格換頁鍵）
+        span_outer = 45.0
+        for idx in range(8):
+            mid_deg = (157.5 - idx * span_outer) % 360.0
+            start_deg = (mid_deg - span_outer * 0.5) % 360.0
+            mid_rad = math.radians(mid_deg)
+            icon_r = 0.5 * (r_out_in + r_out_out)
+            ix = icon_r * math.cos(mid_rad)
+            iy = -icon_r * math.sin(mid_rad)
+
+            if idx < 7 and idx < len(self._cutters):
+                cutter = self._cutters[idx]
+                is_hovered = state.hovered_target == cutter.cutter_id
+                fill = QColor(cutter.menu_accent_hex) if is_hovered else QColor(30, 41, 59, 238)
+                if is_hovered:
+                    fill.setAlpha(245)
+                border = QColor(226, 232, 240, 220) if is_hovered else QColor(71, 85, 105, 220)
+                icon_color = QColor("#ffffff") if is_hovered else QColor("#e2e8f0")
+                draw_ring_sector(painter, 0.0, 0.0, r_out_in, r_out_out, start_deg, span_outer, fill, border, 1.5)
+                painter.save()
+                painter.translate(ix, iy)
+                painter.scale(0.88, 0.88)
+                cutter.draw_menu_icon(painter, 0.0, 0.0, icon_color)
+                painter.restore()
+            else:
+                fill = QColor(15, 23, 42, 230)
+                border = QColor(51, 65, 85, 200)
+                icon_color = QColor(100, 116, 139, 190)
+                draw_ring_sector(painter, 0.0, 0.0, r_out_in, r_out_out, start_deg, span_outer, fill, border, 1.5)
+                draw_page_switch_icon(painter, QPointF(ix, iy), color=icon_color, scale=0.82)
+
+        # 內圈 3 鍵（正上框選、左下復原、右下重做）
+        inner_specs = [
+            ("select_box", 90.0, 30.0, 120.0),
+            ("undo", 210.0, 150.0, 120.0),
+            ("redo", 330.0, 270.0, 120.0),
+        ]
+        for sid, mid_deg, start_deg, span_deg in inner_specs:
+            is_hovered = state.hovered_target == sid
+            fill = QColor("#4f46e5") if is_hovered else QColor(30, 41, 59, 238)
+            if is_hovered:
+                fill.setAlpha(245)
+            border = QColor(226, 232, 240, 220) if is_hovered else QColor(71, 85, 105, 220)
+            icon_color = QColor("#ffffff") if is_hovered else QColor("#e2e8f0")
+            draw_ring_sector(painter, 0.0, 0.0, r_center, r_in_out, start_deg, span_deg, fill, border, 1.5)
+
+            mid_rad = math.radians(mid_deg)
+            icon_r = 0.5 * (r_center + r_in_out)
+            pos = QPointF(icon_r * math.cos(mid_rad), -icon_r * math.sin(mid_rad))
+            if sid == "select_box":
+                draw_select_box_icon(painter, pos, color=icon_color, scale=0.88)
+            elif sid == "undo":
+                draw_undo_redo_icon(painter, pos, is_redo=False, color=icon_color, scale=0.88)
+            else:
+                draw_undo_redo_icon(painter, pos, is_redo=True, color=icon_color, scale=0.88)
+
+        # 中心取消圓與 × 符號
+        center_hover = state.hovered_target == "center"
+        painter.setBrush(QColor(51, 65, 85, 245) if center_hover else QColor(15, 23, 42, 245))
+        painter.setPen(QPen(QColor(148, 163, 184, 220) if center_hover else QColor(71, 85, 105, 220), 1.5))
+        painter.drawEllipse(QPointF(0.0, 0.0), r_center - 1.0, r_center - 1.0)
+
+        x_pen = QPen(
+            QColor(248, 250, 252) if center_hover else QColor(148, 163, 184),
+            2.0,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+        )
+        painter.setPen(x_pen)
+        d = 5.0
+        painter.drawLine(QPointF(-d, -d), QPointF(d, d))
+        painter.drawLine(QPointF(d, -d), QPointF(-d, d))
+        painter.restore()
+
+    def draw_scene(self, painter: QPainter, phase: float) -> None:
+        state = self.sample_state(phase)
+
+        # 左側縱向 3 步流程卡
+        left_card = QRectF(18.0, 18.0, 192.0, 304.0)
+        draw_rounded_card(painter, left_card, "#111827", "#334155", radius=14.0, border_width=1.5)
+
+        # Step 1: 右鍵開啟
+        s1_active = state.stage == 0
+        s1_box = QRectF(30.0, 30.0, 168.0, 74.0)
+        draw_rounded_card(
+            painter,
+            s1_box,
+            "#1e293b",
+            "#fbbf24" if s1_active else "#475569",
+            radius=10.0,
+            border_width=1.6 if s1_active else 1.2,
+        )
+        draw_mouse_diagram(painter, QRectF(42.0, 39.0, 36.0, 56.0), highlight="right", accent="#f59e0b")
+        draw_step_circle(painter, QPointF(34.0, 34.0), "1", "#f59e0b", radius=10.5)
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(12.0, bold=True))
+        painter.drawText(
+            QRectF(86.0, 36.0, 104.0, 62.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.radial_menu.step_open"),
+        )
+
+        draw_arrow(painter, QPointF(114.0, 108.0), QPointF(114.0, 128.0), "#818cf8", width=2.2, head_size=7.0)
+
+        # Step 2: 點選內／外圈工具
+        s2_active = state.stage in (1, 2)
+        s2_border = "#818cf8" if state.stage == 1 else ("#fbbf24" if state.stage == 2 else "#475569")
+        s2_box = QRectF(30.0, 132.0, 168.0, 74.0)
+        draw_rounded_card(
+            painter,
+            s2_box,
+            "#1e293b",
+            s2_border,
+            radius=10.0,
+            border_width=1.6 if s2_active else 1.2,
+        )
+        self._draw_mini_dual_ring_badge(painter, QPointF(60.0, 169.0))
+        draw_step_circle(painter, QPointF(34.0, 136.0), "2", "#6366f1", radius=10.5)
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(12.0, bold=True))
+        painter.drawText(
+            QRectF(86.0, 138.0, 104.0, 62.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.radial_menu.step_pick"),
+        )
+
+        draw_arrow(painter, QPointF(114.0, 210.0), QPointF(114.0, 230.0), "#34d399", width=2.2, head_size=7.0)
+
+        # Step 3: 中心 × / Esc 關閉
+        s3_active = state.stage == 3
+        s3_box = QRectF(30.0, 234.0, 168.0, 74.0)
+        draw_rounded_card(
+            painter,
+            s3_box,
+            "#1e293b",
+            "#34d399" if s3_active else "#475569",
+            radius=10.0,
+            border_width=1.6 if s3_active else 1.2,
+        )
+        draw_step_circle(painter, QPointF(34.0, 238.0), "3", "#10b981", radius=10.5)
+        draw_keycap(
+            painter,
+            QRectF(42.0, 256.0, 38.0, 28.0),
+            "Esc",
+            pressed=(s3_active and state.click_pulse > 0.0),
+            accent="#10b981",
+        )
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(12.0, bold=True))
+        painter.drawText(
+            QRectF(86.0, 240.0, 104.0, 62.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.radial_menu.step_close"),
+        )
+
+        # 右側畫布區
+        right_card = QRectF(224.0, 18.0, 398.0, 304.0)
+        draw_rounded_card(painter, right_card, "#0b0f19", "#334155", radius=14.0, border_width=1.5)
+
+        vp_rect = QRectF(238.0, 32.0, 370.0, 276.0)
+        draw_mini_landscape_image(painter, vp_rect, zoom=1.0, pan_offset=(0.0, 0.0), theme="day")
+
+        # 選單展開時微暗底圖以提高對比
+        if state.menu_scale > 0.01:
+            painter.save()
+            clip = QPainterPath()
+            clip.addRoundedRect(vp_rect, 8.0, 8.0)
+            painter.setClipPath(clip)
+            painter.fillRect(vp_rect, QColor(11, 15, 25, int(round(115 * state.menu_scale))))
+            painter.restore()
+
+        # 頂部即時說明膠囊
+        pill_rect = QRectF(vp_rect.x() + 18.0, vp_rect.y() + 8.0, vp_rect.width() - 36.0, 26.0)
+        if state.hovered_ring == "inner":
+            pill_border, pill_text = "#818cf8", t("help.page.radial_menu.ring_inner")
+        elif state.hovered_ring == "outer":
+            pill_border, pill_text = "#fbbf24", t("help.page.radial_menu.ring_outer")
+        elif state.hovered_ring == "center":
+            pill_border, pill_text = "#34d399", t("help.page.radial_menu.ring_center")
+        else:
+            pill_border, pill_text = "#f59e0b", t("help.page.radial_menu.step_open")
+
+        draw_rounded_card(painter, pill_rect, QColor(15, 23, 42, 232), pill_border, radius=13.0, border_width=1.4)
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(11.5, bold=True))
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, pill_text)
+
+        # 中央雙圈環形選單
+        menu_center = QPointF(vp_rect.center().x(), vp_rect.center().y() + 14.0)
+        if state.menu_scale > 0.01:
+            self._draw_radial_menu_overlay(painter, menu_center, state)
+
+        cursor_pt = QPointF(
+            menu_center.x() + state.cursor_offset[0],
+            menu_center.y() + state.cursor_offset[1],
+        )
+        if state.click_pulse > 0.0:
+            ring_r = 7.0 + 14.0 * state.click_pulse
+            alpha = int(round(220 * (1.0 - state.click_pulse)))
+            painter.save()
+            painter.setPen(QPen(QColor(251, 191, 36, max(0, alpha)), 2.2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(cursor_pt, ring_r, ring_r)
+            painter.restore()
+
+        draw_cursor_pointer(painter, cursor_pt, scale=1.05)
+
+
+# --- Undo / Redo（框選範圍之後） ---
+
+
+@dataclass(frozen=True)
+class _UndoRedoAnimState:
+    stage: int
+    mask1_alpha: float
+    mask2_alpha: float
+    timeline_pos: float  # 0.0..2.0
+    active_action: str   # "none" | "undo" | "redo"
+    key_pressed: bool
+
+
+class UndoRedoIllustrationWidget(HelpIllustrationWidget):
+    """Undo / Redo 圖解：雙遮罩 → 連續兩次復原（Ctrl+Z）→ 連續兩次重做（Ctrl+Y / Ctrl+Shift+Z）。"""
+
+    _PHASE_OFFSET = 0.21
+
+    def __init__(self, parent=None):
+        super().__init__(parent, cycle_sec=7.6)
+
+    @classmethod
+    def sample_state_at_cycle(cls, t_cycle: float) -> _UndoRedoAnimState:
+        """依正規化週期進度 [0, 1) 回傳 Undo / Redo 動畫狀態（純函式，便於單元測試）。"""
+        t_val = float(t_cycle) % 1.0
+
+        # Stage 0: 已有 2 筆裁切遮罩
+        if t_val < 0.14:
+            return _UndoRedoAnimState(
+                stage=0,
+                mask1_alpha=1.0,
+                mask2_alpha=1.0,
+                timeline_pos=2.0,
+                active_action="none",
+                key_pressed=False,
+            )
+
+        # Stage 1: 第 1 次 Undo（2 -> 1）
+        if t_val < 0.36:
+            if t_val < 0.28:
+                s = _smoothstep((t_val - 0.14) / 0.14)
+                return _UndoRedoAnimState(
+                    stage=1,
+                    mask1_alpha=1.0,
+                    mask2_alpha=1.0 - s,
+                    timeline_pos=2.0 - s,
+                    active_action="undo",
+                    key_pressed=(t_val < 0.25),
+                )
+            return _UndoRedoAnimState(
+                stage=1,
+                mask1_alpha=1.0,
+                mask2_alpha=0.0,
+                timeline_pos=1.0,
+                active_action="none",
+                key_pressed=False,
+            )
+
+        # Stage 2: 第 2 次 Undo（1 -> 0）
+        if t_val < 0.58:
+            if t_val < 0.50:
+                s = _smoothstep((t_val - 0.36) / 0.14)
+                return _UndoRedoAnimState(
+                    stage=2,
+                    mask1_alpha=1.0 - s,
+                    mask2_alpha=0.0,
+                    timeline_pos=1.0 - s,
+                    active_action="undo",
+                    key_pressed=(t_val < 0.47),
+                )
+            return _UndoRedoAnimState(
+                stage=2,
+                mask1_alpha=0.0,
+                mask2_alpha=0.0,
+                timeline_pos=0.0,
+                active_action="none",
+                key_pressed=False,
+            )
+
+        # Stage 3: 第 1 次 Redo（0 -> 1）
+        if t_val < 0.79:
+            if t_val < 0.72:
+                s = _smoothstep((t_val - 0.58) / 0.14)
+                return _UndoRedoAnimState(
+                    stage=3,
+                    mask1_alpha=s,
+                    mask2_alpha=0.0,
+                    timeline_pos=s,
+                    active_action="redo",
+                    key_pressed=(t_val < 0.69),
+                )
+            return _UndoRedoAnimState(
+                stage=3,
+                mask1_alpha=1.0,
+                mask2_alpha=0.0,
+                timeline_pos=1.0,
+                active_action="none",
+                key_pressed=False,
+            )
+
+        # Stage 4: 第 2 次 Redo（1 -> 2）並於末段平順回到起始狀態
+        if t_val < 0.93:
+            s = _smoothstep((t_val - 0.79) / 0.14)
+            return _UndoRedoAnimState(
+                stage=4,
+                mask1_alpha=1.0,
+                mask2_alpha=s,
+                timeline_pos=1.0 + s,
+                active_action="redo",
+                key_pressed=(t_val < 0.90),
+            )
+        return _UndoRedoAnimState(
+            stage=4,
+            mask1_alpha=1.0,
+            mask2_alpha=1.0,
+            timeline_pos=2.0,
+            active_action="none",
+            key_pressed=False,
+        )
+
+    @classmethod
+    def sample_state(cls, phase: float) -> _UndoRedoAnimState:
+        """以預設起始關鍵幀偏移回傳動畫狀態（phase=0.0 位於第 1 次復原中）。"""
+        return cls.sample_state_at_cycle((float(phase) + cls._PHASE_OFFSET) % 1.0)
+
+    def _draw_cutout_mask(
+        self,
+        painter: QPainter,
+        img_rect: QRectF,
+        mask_path: QPainterPath,
+        *,
+        alpha: float,
+        badge_text: str,
+        badge_center: QPointF,
+        active_action: str,
+    ) -> None:
+        """在迷你畫布上繪製透明棋盤格裁切遮罩，清楚表達該區域已被裁除。"""
+        if alpha <= 0.01:
+            return
+
+        painter.save()
+        painter.setOpacity(max(0.0, min(1.0, alpha)))
+
+        img_clip = QPainterPath()
+        img_clip.addRoundedRect(img_rect, 4.0, 4.0)
+        painter.setClipPath(img_clip)
+        painter.setClipPath(mask_path, Qt.ClipOperation.IntersectClip)
+
+        painter.fillRect(img_rect, QColor(CHECKERBOARD_COLOR_LIGHT))
+        tile = 6.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(CHECKERBOARD_COLOR_DARK))
+        cols = int(math.ceil(img_rect.width() / tile)) + 1
+        rows = int(math.ceil(img_rect.height() / tile)) + 1
+        for r in range(rows):
+            for c in range(cols):
+                if (r + c) % 2 == 0:
+                    painter.drawRect(
+                        QRectF(
+                            img_rect.x() + c * tile,
+                            img_rect.y() + r * tile,
+                            tile,
+                            tile,
+                        )
+                    )
+        painter.restore()
+
+        painter.save()
+        painter.setOpacity(max(0.0, min(1.0, alpha)))
+        painter.setClipPath(img_clip)
+        edge_color = "#38bdf8" if active_action == "undo" else ("#34d399" if active_action == "redo" else "#e2e8f0")
+        painter.setPen(QPen(QColor(edge_color), 1.8, Qt.PenStyle.DashLine))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(mask_path)
+
+        badge_bg = "#0284c7" if active_action == "undo" else ("#10b981" if active_action == "redo" else "#4f46e5")
+        draw_step_circle(painter, badge_center, badge_text, badge_bg, radius=9.5)
+        painter.restore()
+
+    def _draw_mini_inner_ring(self, painter: QPainter, center: QPointF, active_action: str) -> None:
+        """繪製環形選單內圈縮影（凸顯復原／重做扇區可直接連續點擊）。"""
+        cx, cy = center.x(), center.y()
+        specs = [
+            ("select_box", 90.0, 30.0, 120.0, "#1e293b", "#64748b"),
+            (
+                "undo",
+                210.0,
+                150.0,
+                120.0,
+                "#0284c7" if active_action == "undo" else "#1e293b",
+                "#ffffff" if active_action == "undo" else "#cbd5e1",
+            ),
+            (
+                "redo",
+                330.0,
+                270.0,
+                120.0,
+                "#10b981" if active_action == "redo" else "#1e293b",
+                "#ffffff" if active_action == "redo" else "#cbd5e1",
+            ),
+        ]
+        for sid, mid_deg, start_deg, span_deg, fill_hex, icon_hex in specs:
+            is_hi = sid == active_action
+            border = QColor("#e2e8f0") if is_hi else QColor("#475569")
+            draw_ring_sector(painter, cx, cy, 9.5, 29.0, start_deg, span_deg, QColor(fill_hex), border, 1.2)
+            mid_rad = math.radians(mid_deg)
+            pos = QPointF(cx + 19.2 * math.cos(mid_rad), cy - 19.2 * math.sin(mid_rad))
+            if sid == "select_box":
+                draw_select_box_icon(painter, pos, color=icon_hex, scale=0.52)
+            elif sid == "undo":
+                draw_undo_redo_icon(painter, pos, is_redo=False, color=icon_hex, scale=0.56)
+            else:
+                draw_undo_redo_icon(painter, pos, is_redo=True, color=icon_hex, scale=0.56)
+
+        painter.save()
+        painter.setBrush(QColor("#0f172a"))
+        painter.setPen(QPen(QColor("#64748b"), 1.1))
+        painter.drawEllipse(center, 9.0, 9.0)
+        painter.setPen(QPen(QColor("#94a3b8"), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(cx - 2.8, cy - 2.8), QPointF(cx + 2.8, cy + 2.8))
+        painter.drawLine(QPointF(cx + 2.8, cy - 2.8), QPointF(cx - 2.8, cy + 2.8))
+        painter.restore()
+
+    def draw_scene(self, painter: QPainter, phase: float) -> None:
+        state = self.sample_state(phase)
+
+        # 左側控制卡（Undo / Redo 快捷鍵 + 環形選單內圈連續點擊）
+        left_card = QRectF(18.0, 18.0, 198.0, 304.0)
+        draw_rounded_card(painter, left_card, "#111827", "#334155", radius=14.0, border_width=1.5)
+
+        # Box 1: Undo
+        undo_active = state.active_action == "undo"
+        b1_box = QRectF(30.0, 30.0, 174.0, 84.0)
+        draw_rounded_card(
+            painter,
+            b1_box,
+            "#1e293b",
+            "#38bdf8" if undo_active else "#475569",
+            radius=10.0,
+            border_width=1.7 if undo_active else 1.2,
+        )
+        draw_undo_redo_icon(
+            painter,
+            QPointF(54.0, 52.0),
+            is_redo=False,
+            color="#38bdf8" if undo_active else "#e2e8f0",
+            scale=0.95,
+        )
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(12.5, bold=True))
+        painter.drawText(QRectF(72.0, 38.0, 122.0, 26.0), Qt.AlignmentFlag.AlignCenter, t("help.page.undo_redo.undo_label"))
+
+        draw_keycap(
+            painter,
+            QRectF(62.0, 74.0, 46.0, 26.0),
+            "Ctrl",
+            pressed=(undo_active and state.key_pressed),
+            accent="#0284c7",
+        )
+        painter.setPen(QColor("#94a3b8"))
+        painter.setFont(_make_font(14.0, bold=True))
+        painter.drawText(QRectF(110.0, 74.0, 14.0, 26.0), Qt.AlignmentFlag.AlignCenter, "+")
+        draw_keycap(
+            painter,
+            QRectF(126.0, 74.0, 30.0, 26.0),
+            "Z",
+            pressed=(undo_active and state.key_pressed),
+            accent="#0284c7",
+        )
+
+        # Box 2: Redo
+        redo_active = state.active_action == "redo"
+        b2_box = QRectF(30.0, 126.0, 174.0, 84.0)
+        draw_rounded_card(
+            painter,
+            b2_box,
+            "#1e293b",
+            "#34d399" if redo_active else "#475569",
+            radius=10.0,
+            border_width=1.7 if redo_active else 1.2,
+        )
+        draw_undo_redo_icon(
+            painter,
+            QPointF(54.0, 148.0),
+            is_redo=True,
+            color="#34d399" if redo_active else "#e2e8f0",
+            scale=0.95,
+        )
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(12.5, bold=True))
+        painter.drawText(QRectF(72.0, 134.0, 122.0, 26.0), Qt.AlignmentFlag.AlignCenter, t("help.page.undo_redo.redo_label"))
+
+        draw_keycap(
+            painter,
+            QRectF(62.0, 170.0, 46.0, 26.0),
+            "Ctrl",
+            pressed=(redo_active and state.key_pressed),
+            accent="#10b981",
+        )
+        painter.setPen(QColor("#94a3b8"))
+        painter.setFont(_make_font(14.0, bold=True))
+        painter.drawText(QRectF(110.0, 170.0, 14.0, 26.0), Qt.AlignmentFlag.AlignCenter, "+")
+        draw_keycap(
+            painter,
+            QRectF(126.0, 170.0, 30.0, 26.0),
+            "Y",
+            pressed=(redo_active and state.key_pressed),
+            accent="#10b981",
+        )
+
+        # Box 3: 選單內圈連續點擊
+        b3_box = QRectF(30.0, 222.0, 174.0, 88.0)
+        draw_rounded_card(
+            painter,
+            b3_box,
+            "#1e293b",
+            "#6366f1" if state.active_action != "none" else "#475569",
+            radius=10.0,
+            border_width=1.5 if state.active_action != "none" else 1.2,
+        )
+        self._draw_mini_inner_ring(painter, QPointF(66.0, 266.0), state.active_action)
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(11.5, bold=True))
+        painter.drawText(
+            QRectF(100.0, 230.0, 96.0, 72.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.undo_redo.menu_stay"),
+        )
+
+        # 右側畫布與歷史步驟條
+        right_card = QRectF(230.0, 18.0, 392.0, 304.0)
+        draw_rounded_card(painter, right_card, "#0b0f19", "#334155", radius=14.0, border_width=1.5)
+
+        vp_rect = QRectF(244.0, 30.0, 364.0, 206.0)
+        draw_mini_landscape_image(painter, vp_rect, zoom=1.0, pan_offset=(0.0, 0.0), theme="day")
+
+        margin_x = vp_rect.width() * 0.08
+        margin_y = vp_rect.height() * 0.10
+        img_rect = QRectF(
+            vp_rect.x() + margin_x,
+            vp_rect.y() + margin_y,
+            vp_rect.width() - margin_x * 2.0,
+            vp_rect.height() - margin_y * 2.0,
+        )
+
+        # 遮罩 1：左上斜切區域
+        m1_path = QPainterPath()
+        m1_path.moveTo(img_rect.x(), img_rect.y())
+        m1_path.lineTo(img_rect.x() + img_rect.width() * 0.42, img_rect.y())
+        m1_path.lineTo(img_rect.x(), img_rect.y() + img_rect.height() * 0.56)
+        m1_path.closeSubpath()
+        self._draw_cutout_mask(
+            painter,
+            img_rect,
+            m1_path,
+            alpha=state.mask1_alpha,
+            badge_text="1",
+            badge_center=QPointF(img_rect.x() + img_rect.width() * 0.14, img_rect.y() + img_rect.height() * 0.21),
+            active_action=state.active_action if state.stage in (2, 3) else "none",
+        )
+
+        # 遮罩 2：右下矩形區域
+        m2_rect = QRectF(
+            img_rect.x() + img_rect.width() * 0.64,
+            img_rect.y() + img_rect.height() * 0.44,
+            img_rect.width() * 0.36,
+            img_rect.height() * 0.56,
+        )
+        m2_path = QPainterPath()
+        m2_path.addRect(m2_rect)
+        self._draw_cutout_mask(
+            painter,
+            img_rect,
+            m2_path,
+            alpha=state.mask2_alpha,
+            badge_text="2",
+            badge_center=m2_rect.center(),
+            active_action=state.active_action if state.stage in (1, 4) else "none",
+        )
+
+        # 底部歷史堆疊軌道（0 -> 1 -> 2）
+        rail_card = QRectF(244.0, 246.0, 364.0, 64.0)
+        draw_rounded_card(painter, rail_card, "#111827", "#334155", radius=10.0, border_width=1.4)
+
+        node_xs = (298.0, 426.0, 554.0)
+        rail_y = 269.0
+        cur_x = node_xs[0] + state.timeline_pos * (node_xs[1] - node_xs[0])
+
+        # 背景虛線軌道（代表可 Redo 堆疊）
+        painter.save()
+        painter.setPen(QPen(QColor("#475569"), 3.2, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(node_xs[0], rail_y), QPointF(node_xs[2], rail_y))
+
+        # 已套用實線軌道
+        if cur_x > node_xs[0] + 1.0:
+            painter.setPen(QPen(QColor("#6366f1"), 3.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(node_xs[0], rail_y), QPointF(cur_x, rail_y))
+        painter.restore()
+
+        # 移動方向指示箭頭
+        if state.active_action == "undo":
+            seg_mid = 0.5 * (node_xs[1] + node_xs[2]) if state.stage == 1 else 0.5 * (node_xs[0] + node_xs[1])
+            draw_arrow(painter, QPointF(seg_mid + 20.0, rail_y - 12.0), QPointF(seg_mid - 20.0, rail_y - 12.0), "#38bdf8", width=2.2, head_size=6.5)
+        elif state.active_action == "redo":
+            seg_mid = 0.5 * (node_xs[0] + node_xs[1]) if state.stage == 3 else 0.5 * (node_xs[1] + node_xs[2])
+            draw_arrow(painter, QPointF(seg_mid - 20.0, rail_y - 12.0), QPointF(seg_mid + 20.0, rail_y - 12.0), "#34d399", width=2.2, head_size=6.5)
+
+        node_labels = (
+            t("help.page.undo_redo.step_orig"),
+            t("help.page.undo_redo.step_cut1"),
+            t("help.page.undo_redo.step_cut2"),
+        )
+        for idx, (nx, label) in enumerate(zip(node_xs, node_labels)):
+            applied = state.timeline_pos >= idx - 0.05
+            bg = "#4f46e5" if applied else "#1e293b"
+            border = "#a5b4fc" if applied else "#475569"
+            painter.save()
+            painter.setBrush(QColor(bg))
+            painter.setPen(QPen(QColor(border), 1.6))
+            painter.drawEllipse(QPointF(nx, rail_y), 10.0, 10.0)
+            painter.setPen(QColor("#ffffff") if applied else QColor("#64748b"))
+            painter.setFont(_make_font(10.5, bold=True))
+            painter.drawText(QRectF(nx - 10.0, rail_y - 10.0, 20.0, 20.0), Qt.AlignmentFlag.AlignCenter, str(idx))
+            painter.setPen(QColor("#e2e8f0") if applied else QColor("#64748b"))
+            painter.setFont(_make_font(10.5, bold=True))
+            painter.drawText(QRectF(nx - 44.0, 285.0, 88.0, 20.0), Qt.AlignmentFlag.AlignCenter, label)
+            painter.restore()
+
+        # 當前歷史指標光環
+        ind_color = "#38bdf8" if state.active_action == "undo" else ("#34d399" if state.active_action == "redo" else "#fbbf24")
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(ind_color), 2.4))
+        painter.drawEllipse(QPointF(cur_x, rail_y), 13.5, 13.5)
+        painter.restore()

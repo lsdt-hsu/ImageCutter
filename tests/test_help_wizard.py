@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QColor, QImage, QKeyEvent, QPixmap
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtWidgets import QApplication, QDialog, QLabel
 
 from src.constants import (
     CUTTER_CONTROL_CURSOR,
@@ -23,7 +23,9 @@ from src.i18n import get_language, set_language, t
 from src.main_window import MainWindow
 from src.widgets.help_illustrations import (
     PanOriginIllustrationWidget,
+    RadialMenuIllustrationWidget,
     SelectBoxIllustrationWidget,
+    UndoRedoIllustrationWidget,
 )
 from src.widgets.help_wizard import HelpWizardDialog, create_default_help_pages
 from tests.helpers import ensure_qapp
@@ -115,18 +117,24 @@ class TestHelpWizard(unittest.TestCase):
         self.assertTrue(dlg.btn_next.isVisible())
         self.assertLessEqual(dlg.btn_next.geometry().right(), dlg._footer.width())
 
-        # 跳至「框選範圍」分頁並驗證所有語系於 640×480 下皆完整不溢位
+        # 跳至「環狀選單」「框選範圍」「Undo / Redo」分頁並驗證所有語系於 640×480 下皆完整不溢位
         for lang in SUPPORTED_LANGUAGES:
             set_language(lang)
-            dlg_sb = HelpWizardDialog(initial_page=dlg.page_count - 1)
-            dlg_sb.fit_to_available_rect(avail_640)
-            dlg_sb.show()
-            self.app.processEvents()
-            self.assertEqual(dlg_sb.density, "compact")
-            self.assertLessEqual(dlg_sb.width(), avail_640.width())
-            self.assertLessEqual(dlg_sb.height(), avail_640.height())
-            self.assertGreaterEqual(dlg_sb.current_illustration().height(), 220)
-            dlg_sb.close()
+            for page_idx in (4, 5, 6):
+                with self.subTest(lang=lang, page_idx=page_idx):
+                    dlg_pg = HelpWizardDialog(initial_page=page_idx)
+                    dlg_pg.fit_to_available_rect(avail_640)
+                    dlg_pg.show()
+                    self.app.processEvents()
+                    self.assertEqual(dlg_pg.density, "compact")
+                    self.assertLessEqual(dlg_pg.width(), avail_640.width())
+                    self.assertLessEqual(dlg_pg.height(), avail_640.height())
+                    self.assertGreaterEqual(dlg_pg.current_illustration().height(), 220)
+                    page_widget = dlg_pg.stack.currentWidget()
+                    for badge in page_widget.findChildren(QLabel, "HelpWizardLegendBadge"):
+                        self.assertGreaterEqual(badge.geometry().left(), 0)
+                        self.assertLessEqual(badge.geometry().right(), page_widget.width())
+                    dlg_pg.close()
         set_language(LANG_ZH_TW)
 
         # 切換至 1080p 應自動切換為 normal 密度
@@ -140,16 +148,16 @@ class TestHelpWizard(unittest.TestCase):
         dlg.show()
         self.app.processEvents()
 
-        self.assertEqual(dlg.page_count, 5)
+        self.assertEqual(dlg.page_count, 7)
         self.assertEqual(dlg.current_index, 0)
         self.assertFalse(dlg.btn_prev.isEnabled())
         self.assertEqual(dlg.btn_next.text(), t("help.btn_next"))
-        self.assertEqual(dlg.lbl_step.text(), "1 / 5")
+        self.assertEqual(dlg.lbl_step.text(), "1 / 7")
         self.assertTrue(dlg._illustrations[0].is_animation_active)
         self.assertFalse(dlg._illustrations[1].is_animation_active)
 
         # 按「下一步」逐頁前進至最後一頁
-        for expected_idx in (1, 2, 3, 4):
+        for expected_idx in range(1, 7):
             dlg.btn_next.click()
             self.app.processEvents()
             self.assertEqual(dlg.current_index, expected_idx)
@@ -157,7 +165,7 @@ class TestHelpWizard(unittest.TestCase):
             for idx, ill in enumerate(dlg._illustrations):
                 self.assertEqual(ill.is_animation_active, idx == expected_idx)
 
-        self.assertEqual(dlg.lbl_step.text(), "5 / 5")
+        self.assertEqual(dlg.lbl_step.text(), "7 / 7")
         self.assertEqual(dlg.btn_next.text(), t("help.btn_done"))
         self.assertTrue(dlg.btn_next.property("done"))
 
@@ -179,14 +187,14 @@ class TestHelpWizard(unittest.TestCase):
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_End, Qt.KeyboardModifier.NoModifier)
         )
-        self.assertEqual(dlg.current_index, 4)
+        self.assertEqual(dlg.current_index, 6)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Home, Qt.KeyboardModifier.NoModifier)
         )
         self.assertEqual(dlg.current_index, 0)
 
         # 末頁按 Enter 完成關閉並停止全部動畫
-        dlg.go_to_page(4)
+        dlg.go_to_page(6)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
         )
@@ -212,7 +220,7 @@ class TestHelpWizard(unittest.TestCase):
         pages = create_default_help_pages()
         self.assertEqual(
             [p.page_id for p in pages],
-            ["folders", "zoom", "pan_drag", "pan_origin", "select_box"],
+            ["folders", "zoom", "pan_drag", "pan_origin", "radial_menu", "select_box", "undo_redo"],
         )
 
         for lang in SUPPORTED_LANGUAGES:
@@ -342,6 +350,127 @@ class TestHelpWizard(unittest.TestCase):
         self.assertEqual(s_default.stage, 2)
         self.assertEqual(s_default.cursor_kind, "resize_h")
         self.assertTrue(s_default.is_marching)
+
+    def test_radial_menu_animation_stages_and_cycle_closure(self):
+        # 1. Stage 0: 起始關閉後右鍵展開（menu_scale 單調 0 -> 1）
+        s0 = RadialMenuIllustrationWidget.sample_state_at_cycle(0.0)
+        self.assertEqual(s0.stage, 0)
+        self.assertEqual(s0.menu_scale, 0.0)
+        self.assertIsNone(s0.hovered_target)
+        self.assertEqual(s0.hovered_ring, "none")
+
+        prev_scale = 0.0
+        for step in range(7, 15):
+            st = RadialMenuIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 0)
+            self.assertGreater(st.menu_scale, prev_scale)
+            prev_scale = st.menu_scale
+
+        # 2. Stage 1: 懸停內圈「框選範圍」
+        s1_hold = RadialMenuIllustrationWidget.sample_state_at_cycle(0.35)
+        self.assertEqual(s1_hold.stage, 1)
+        self.assertEqual(s1_hold.menu_scale, 1.0)
+        self.assertEqual(s1_hold.hovered_target, "select_box")
+        self.assertEqual(s1_hold.hovered_ring, "inner")
+
+        # 3. Stage 2: 懸停外圈「方塊裁切」
+        s2_hold = RadialMenuIllustrationWidget.sample_state_at_cycle(0.64)
+        self.assertEqual(s2_hold.stage, 2)
+        self.assertEqual(s2_hold.menu_scale, 1.0)
+        self.assertEqual(s2_hold.hovered_target, "rect_cutter")
+        self.assertEqual(s2_hold.hovered_ring, "outer")
+
+        # 4. Stage 3: 回到中心 × 關閉並與 t=0.0 首尾閉合
+        s3_click = RadialMenuIllustrationWidget.sample_state_at_cycle(0.89)
+        self.assertEqual(s3_click.stage, 3)
+        self.assertEqual(s3_click.hovered_target, "center")
+        self.assertEqual(s3_click.hovered_ring, "center")
+        self.assertGreater(s3_click.click_pulse, 0.0)
+
+        s_end = RadialMenuIllustrationWidget.sample_state_at_cycle(0.9999)
+        self.assertEqual(s_end.menu_scale, s0.menu_scale)
+        self.assertEqual(s_end.hovered_target, s0.hovered_target)
+        self.assertEqual(s_end.cursor_offset, s0.cursor_offset)
+
+        # 5. 預設靜態關鍵幀 (phase=0.0) 顯示展開中外圈高亮
+        s_default = RadialMenuIllustrationWidget.sample_state(0.0)
+        self.assertEqual(s_default.menu_scale, 1.0)
+        self.assertEqual(s_default.hovered_target, "rect_cutter")
+
+    def test_undo_redo_animation_stages_and_cycle_closure(self):
+        # 1. Stage 0: 已有 2 筆遮罩
+        s0 = UndoRedoIllustrationWidget.sample_state_at_cycle(0.0)
+        self.assertEqual(s0.stage, 0)
+        self.assertEqual(s0.mask1_alpha, 1.0)
+        self.assertEqual(s0.mask2_alpha, 1.0)
+        self.assertEqual(s0.timeline_pos, 2.0)
+
+        # 2. Stage 1: 第 1 次 Undo（mask2 單調淡出，timeline 2 -> 1，mask1 保留）
+        prev_m2 = 1.0
+        prev_tl = 2.0
+        for step in range(15, 28):
+            st = UndoRedoIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 1)
+            self.assertEqual(st.active_action, "undo")
+            self.assertEqual(st.mask1_alpha, 1.0)
+            self.assertLess(st.mask2_alpha, prev_m2)
+            self.assertLess(st.timeline_pos, prev_tl)
+            prev_m2 = st.mask2_alpha
+            prev_tl = st.timeline_pos
+
+        # 3. Stage 2: 第 2 次 Undo（mask1 單調淡出，timeline 1 -> 0，mask2 為 0）
+        prev_m1 = 1.0
+        prev_tl = 1.0
+        for step in range(37, 50):
+            st = UndoRedoIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 2)
+            self.assertEqual(st.active_action, "undo")
+            self.assertEqual(st.mask2_alpha, 0.0)
+            self.assertLess(st.mask1_alpha, prev_m1)
+            self.assertLess(st.timeline_pos, prev_tl)
+            prev_m1 = st.mask1_alpha
+            prev_tl = st.timeline_pos
+
+        # 4. Stage 3: 第 1 次 Redo（mask1 單調恢復，timeline 0 -> 1）
+        prev_m1 = 0.0
+        prev_tl = 0.0
+        for step in range(59, 72):
+            st = UndoRedoIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 3)
+            self.assertEqual(st.active_action, "redo")
+            self.assertEqual(st.mask2_alpha, 0.0)
+            self.assertGreater(st.mask1_alpha, prev_m1)
+            self.assertGreater(st.timeline_pos, prev_tl)
+            prev_m1 = st.mask1_alpha
+            prev_tl = st.timeline_pos
+
+        # 5. Stage 4: 第 2 次 Redo（mask2 單調恢復，timeline 1 -> 2）並首尾閉合
+        prev_m2 = 0.0
+        prev_tl = 1.0
+        for step in range(80, 93):
+            st = UndoRedoIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 4)
+            self.assertEqual(st.active_action, "redo")
+            self.assertEqual(st.mask1_alpha, 1.0)
+            self.assertGreater(st.mask2_alpha, prev_m2)
+            self.assertGreater(st.timeline_pos, prev_tl)
+            prev_m2 = st.mask2_alpha
+            prev_tl = st.timeline_pos
+
+        s_end = UndoRedoIllustrationWidget.sample_state_at_cycle(0.9999)
+        self.assertEqual(s_end.mask1_alpha, s0.mask1_alpha)
+        self.assertEqual(s_end.mask2_alpha, s0.mask2_alpha)
+        self.assertEqual(s_end.timeline_pos, s0.timeline_pos)
+        self.assertEqual(s_end.active_action, s0.active_action)
+
+        # 6. 預設靜態關鍵幀 (phase=0.0) 落在第 1 次復原進行中
+        s_default = UndoRedoIllustrationWidget.sample_state(0.0)
+        self.assertEqual(s_default.stage, 1)
+        self.assertEqual(s_default.active_action, "undo")
+        self.assertTrue(s_default.key_pressed)
+        self.assertEqual(s_default.mask1_alpha, 1.0)
+        self.assertGreater(s_default.mask2_alpha, 0.0)
+        self.assertLess(s_default.mask2_alpha, 1.0)
 
     def test_main_window_help_button_and_f1_preserve_tool_draft(self):
         settings = _make_settings(ui_mode=UI_MODE_STANDARD)
