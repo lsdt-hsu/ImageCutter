@@ -19,6 +19,9 @@ from PyQt6.QtWidgets import (
 
 from src.i18n import t
 from src.widgets.help_illustrations import (
+    CuttersBasicIllustrationWidget,
+    CuttersFreeformIllustrationWidget,
+    CuttersSmartIllustrationWidget,
     FoldersIllustrationWidget,
     HelpIllustrationWidget,
     PanDragIllustrationWidget,
@@ -41,7 +44,7 @@ class HelpPageSpec:
 
 
 def create_default_help_pages() -> list[HelpPageSpec]:
-    """建立預設使用說明分頁清單（依序介紹資料夾、滾輪縮放、拖曳平移、中鍵原點平移、環狀選單、框選範圍與 Undo/Redo）。"""
+    """建立預設使用說明分頁清單（依序介紹資料夾、縮放、平移、環狀選單、框選、Undo/Redo 與各裁切器總覽）。"""
     return [
         HelpPageSpec(
             page_id="folders",
@@ -109,6 +112,36 @@ def create_default_help_pages() -> list[HelpPageSpec]:
                 "help.page.undo_redo.badge_undo",
                 "help.page.undo_redo.badge_redo",
                 "help.page.undo_redo.badge_menu",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="cutters_basic",
+            title_key="help.page.cutters_basic.title",
+            illustration_factory=CuttersBasicIllustrationWidget,
+            badge_keys=(
+                "help.page.cutters_basic.badge_adjust",
+                "help.page.cutters_basic.badge_mode",
+                "help.page.cutters_basic.badge_back",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="cutters_freeform",
+            title_key="help.page.cutters_freeform.title",
+            illustration_factory=CuttersFreeformIllustrationWidget,
+            badge_keys=(
+                "help.page.cutters_freeform.badge_adjust",
+                "help.page.cutters_freeform.badge_shift",
+                "help.page.cutters_freeform.badge_mode",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="cutters_smart",
+            title_key="help.page.cutters_smart.title",
+            illustration_factory=CuttersSmartIllustrationWidget,
+            badge_keys=(
+                "help.page.cutters_smart.badge_panel",
+                "help.page.cutters_smart.badge_size",
+                "help.page.cutters_smart.badge_apply",
             ),
         ),
     ]

@@ -2782,3 +2782,344 @@ class UndoRedoIllustrationWidget(HelpIllustrationWidget):
         painter.setPen(QPen(QColor(ind_color), 2.4))
         painter.drawEllipse(QPointF(cur_x, rail_y), 13.5, 13.5)
         painter.restore()
+
+
+# --- 裁切器總覽說明頁（每頁 2–3 個裁切器） ---
+
+
+@dataclass(frozen=True)
+class CutterGuideItem:
+    """定義單張裁切器介紹卡片的識別碼與 i18n 鍵值。"""
+
+    cutter_id: str
+    desc_key: str
+    flow_key: str
+
+
+class CutterOverviewIllustrationWidget(HelpIllustrationWidget):
+    """裁切器總覽圖解：以卡片呈現 2–3 個裁切器之真實圖示、功能簡述、操作順序與裁切預覽。"""
+
+    def __init__(self, items: tuple[CutterGuideItem, ...] | list[CutterGuideItem], parent=None):
+        super().__init__(parent, cycle_sec=max(3.6, 2.0 * len(items)))
+        self._items = tuple(items)
+        registry = create_default_cutter_registry()
+        self._cutters = {item.cutter_id: registry.get(item.cutter_id) for item in self._items}
+
+    @property
+    def cutter_ids(self) -> tuple[str, ...]:
+        return tuple(item.cutter_id for item in self._items)
+
+    @staticmethod
+    def sample_active_index(count: int, phase: float) -> int:
+        """依正規化週期進度 [0, 1) 回傳目前高亮卡片索引（phase=0.0 為第 0 張）。"""
+        if count <= 1:
+            return 0
+        return int((float(phase) % 1.0) * count) % count
+
+    def _draw_cutter_mini_preview(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        cutter_id: str,
+        *,
+        active: bool,
+    ) -> None:
+        """於卡片右側繪製對應裁切器形狀的迷你透明棋盤格裁切預覽。"""
+        draw_mini_landscape_image(painter, rect, zoom=1.0, pan_offset=(0.0, 0.0), theme="day")
+
+        inner = QRectF(
+            rect.x() + rect.width() * 0.08,
+            rect.y() + rect.height() * 0.10,
+            rect.width() * 0.84,
+            rect.height() * 0.80,
+        )
+        ix, iy, iw, ih = inner.x(), inner.y(), inner.width(), inner.height()
+        edge_color = QColor("#fbbf24" if active else "#cbd5e1")
+
+        cut_path = QPainterPath()
+        stroke_only = False
+        if cutter_id == "one_cut":
+            cut_path.moveTo(ix, iy)
+            cut_path.lineTo(ix + iw * 0.64, iy)
+            cut_path.lineTo(ix, iy + ih * 0.72)
+            cut_path.closeSubpath()
+        elif cutter_id == "rect_cutter":
+            cut_path.addRect(QRectF(ix + iw * 0.18, iy + ih * 0.18, iw * 0.64, ih * 0.64))
+        elif cutter_id == "ellipse_cutter":
+            cut_path.addEllipse(QRectF(ix + iw * 0.16, iy + ih * 0.14, iw * 0.68, ih * 0.72))
+        elif cutter_id == "polygon_cutter":
+            poly = QPolygonF(
+                [
+                    QPointF(ix + iw * 0.22, iy + ih * 0.14),
+                    QPointF(ix + iw * 0.78, iy + ih * 0.22),
+                    QPointF(ix + iw * 0.86, iy + ih * 0.64),
+                    QPointF(ix + iw * 0.44, iy + ih * 0.86),
+                    QPointF(ix + iw * 0.14, iy + ih * 0.56),
+                ]
+            )
+            cut_path.addPolygon(poly)
+        elif cutter_id == "arc_cutter":
+            p_start = QPointF(ix + iw * 0.14, iy + ih * 0.68)
+            p_end = QPointF(ix + iw * 0.86, iy + ih * 0.28)
+            ctrl_main = QPointF(ix + iw * 0.22, iy + ih * 0.08)
+            ctrl_sub = QPointF(ix + iw * 0.56, iy + ih * 0.54)
+            cut_path.moveTo(p_start)
+            cut_path.quadTo(ctrl_main, p_end)
+            cut_path.quadTo(ctrl_sub, p_start)
+        elif cutter_id == "magic_wand":
+            cut_path.moveTo(ix, iy)
+            cut_path.lineTo(ix + iw, iy)
+            cut_path.lineTo(ix + iw, iy + ih * 0.45)
+            cut_path.lineTo(ix + iw * 0.80, iy + ih * 0.36)
+            cut_path.lineTo(ix + iw * 0.56, iy + ih * 0.54)
+            cut_path.lineTo(ix + iw * 0.28, iy + ih * 0.34)
+            cut_path.lineTo(ix, iy + ih * 0.56)
+            cut_path.closeSubpath()
+        else:
+            stroke_only = True
+            cut_path.moveTo(ix + iw * 0.18, iy + ih * 0.68)
+            cut_path.cubicTo(
+                QPointF(ix + iw * 0.32, iy + ih * 0.12),
+                QPointF(ix + iw * 0.66, iy + ih * 0.86),
+                QPointF(ix + iw * 0.82, iy + ih * 0.26),
+            )
+
+        painter.save()
+        inner_clip = QPainterPath()
+        inner_clip.addRoundedRect(inner, 4.0, 4.0)
+        painter.setClipPath(inner_clip)
+
+        if stroke_only:
+            # 筆刷塗抹採寬筆畫裁除路徑
+            from PyQt6.QtGui import QPainterPathStroker
+
+            stroker = QPainterPathStroker()
+            stroker.setWidth(max(10.0, min(iw, ih) * 0.24))
+            stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+            stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            fill_path = stroker.createStroke(cut_path)
+        else:
+            fill_path = cut_path
+
+        painter.save()
+        painter.setClipPath(fill_path, Qt.ClipOperation.IntersectClip)
+        painter.fillRect(inner, QColor(CHECKERBOARD_COLOR_LIGHT))
+        tile = 5.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(CHECKERBOARD_COLOR_DARK))
+        cols = int(math.ceil(iw / tile)) + 1
+        rows = int(math.ceil(ih / tile)) + 1
+        for r in range(rows):
+            for c in range(cols):
+                if (r + c) % 2 == 0:
+                    painter.drawRect(QRectF(ix + c * tile, iy + r * tile, tile, tile))
+        painter.restore()
+
+        # 裁切邊線與特徵點綴
+        if cutter_id == "one_cut":
+            painter.setPen(QPen(edge_color, 1.8, Qt.PenStyle.DashLine))
+            painter.drawLine(QPointF(ix - 4.0, iy + ih * 0.76), QPointF(ix + iw * 0.72, iy - 4.0))
+        elif stroke_only:
+            painter.setPen(QPen(edge_color, 1.4, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(fill_path)
+            end_pt = QPointF(ix + iw * 0.82, iy + ih * 0.26)
+            painter.setPen(QPen(QColor("#ffffff"), 1.3))
+            painter.drawEllipse(end_pt, max(4.5, min(iw, ih) * 0.11), max(4.5, min(iw, ih) * 0.11))
+        else:
+            painter.setPen(QPen(edge_color, 1.6, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(cut_path)
+            if cutter_id == "ellipse_cutter":
+                painter.setPen(QPen(QColor(148, 163, 184, 150), 1.0, Qt.PenStyle.DotLine))
+                painter.drawRect(QRectF(ix + iw * 0.16, iy + ih * 0.14, iw * 0.68, ih * 0.72))
+            elif cutter_id == "magic_wand":
+                seed = QPointF(ix + iw * 0.42, iy + ih * 0.22)
+                painter.setPen(QPen(QColor("#0f172a"), 1.2))
+                painter.setBrush(QColor("#fbbf24"))
+                painter.drawEllipse(seed, 3.2, 3.2)
+            elif cutter_id == "arc_cutter":
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#fbbf24"))
+                for pt in (
+                    QPointF(ix + iw * 0.14, iy + ih * 0.68),
+                    QPointF(ix + iw * 0.86, iy + ih * 0.28),
+                ):
+                    painter.drawEllipse(pt, 2.5, 2.5)
+        painter.restore()
+
+    def draw_scene(self, painter: QPainter, phase: float) -> None:
+        n = len(self._items)
+        if n == 0:
+            return
+
+        if n >= 3:
+            top_margin = 14.0
+            gap = 10.0
+            title_sz = 14.5
+            desc_sz = 11.8
+            flow_sz = 11.2
+            icon_r = 22.0
+            icon_scale = 1.18
+            preview_h = 74.0
+        else:
+            top_margin = 26.0
+            gap = 16.0
+            title_sz = 16.0
+            desc_sz = 13.0
+            flow_sz = 12.0
+            icon_r = 26.0
+            icon_scale = 1.38
+            preview_h = 94.0
+
+        card_h = (self.VIRTUAL_H - 2.0 * top_margin - gap * (n - 1)) / n
+        active_idx = self.sample_active_index(n, phase)
+
+        for idx, item in enumerate(self._items):
+            cy = top_margin + idx * (card_h + gap)
+            card_rect = QRectF(18.0, cy, 604.0, card_h)
+            active = idx == active_idx
+
+            draw_rounded_card(
+                painter,
+                card_rect,
+                "#111827",
+                "#f59e0b" if active else "#334155",
+                radius=12.0,
+                border_width=1.8 if active else 1.4,
+            )
+
+            # 左側裁切器圖示圓徽章
+            icon_center = QPointF(card_rect.x() + 42.0, card_rect.center().y())
+            painter.save()
+            painter.setBrush(QColor("#1e293b"))
+            painter.setPen(QPen(QColor("#f59e0b" if active else "#475569"), 1.6))
+            painter.drawEllipse(icon_center, icon_r, icon_r)
+            cutter = self._cutters.get(item.cutter_id)
+            if cutter is not None:
+                painter.translate(icon_center)
+                painter.scale(icon_scale, icon_scale)
+                cutter.draw_menu_icon(painter, 0.0, 0.0, QColor("#fef3c7" if active else "#e2e8f0"))
+            painter.restore()
+
+            # 中央文字區（名稱、功能說明、操作順序膠囊）
+            tx = card_rect.x() + 78.0
+            preview_w = 94.0
+            tw = card_rect.right() - 16.0 - preview_w - 14.0 - tx
+
+            title_h = 22.0 if n >= 3 else 26.0
+            flow_h = 26.0 if n >= 3 else 34.0
+            inner_pad_y = 9.0 if n >= 3 else 14.0
+            title_rect = QRectF(tx, card_rect.y() + inner_pad_y, tw, title_h)
+            flow_rect = QRectF(tx, card_rect.bottom() - inner_pad_y - flow_h, tw, flow_h)
+            desc_rect = QRectF(tx, title_rect.bottom() + 2.0, tw, max(20.0, flow_rect.top() - title_rect.bottom() - 5.0))
+
+            painter.save()
+            painter.setPen(QColor("#fbbf24" if active else "#f8fafc"))
+            painter.setFont(_make_font(title_sz, bold=True))
+            title_text = cutter.display_name if cutter is not None else item.cutter_id
+            painter.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title_text)
+
+            painter.setPen(QColor("#cbd5e1"))
+            painter.setFont(_make_font(desc_sz, bold=False))
+            painter.drawText(
+                desc_rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
+                t(item.desc_key),
+            )
+            painter.restore()
+
+            draw_rounded_card(
+                painter,
+                flow_rect,
+                "#0f172a",
+                "#b45309" if active else "#334155",
+                radius=7.0,
+                border_width=1.1,
+            )
+            painter.save()
+            painter.setPen(QColor("#fde68a" if active else "#bae6fd"))
+            painter.setFont(_make_font(flow_sz, bold=True))
+            painter.drawText(
+                flow_rect.adjusted(8.0, 1.0, -8.0, -1.0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
+                t(item.flow_key),
+            )
+            painter.restore()
+
+            # 右側迷你裁切預覽
+            preview_rect = QRectF(
+                card_rect.right() - 14.0 - preview_w,
+                card_rect.center().y() - preview_h * 0.5,
+                preview_w,
+                preview_h,
+            )
+            self._draw_cutter_mini_preview(painter, preview_rect, item.cutter_id, active=active)
+
+
+class CuttersBasicIllustrationWidget(CutterOverviewIllustrationWidget):
+    """裁切器總覽第 1 頁：一刀切、方塊裁切、圓形／橢圓裁切。"""
+
+    def __init__(self, parent=None):
+        super().__init__(
+            (
+                CutterGuideItem(
+                    cutter_id="one_cut",
+                    desc_key="help.page.cutters_basic.one_cut_desc",
+                    flow_key="help.page.cutters_basic.one_cut_flow",
+                ),
+                CutterGuideItem(
+                    cutter_id="rect_cutter",
+                    desc_key="help.page.cutters_basic.rect_desc",
+                    flow_key="help.page.cutters_basic.rect_flow",
+                ),
+                CutterGuideItem(
+                    cutter_id="ellipse_cutter",
+                    desc_key="help.page.cutters_basic.ellipse_desc",
+                    flow_key="help.page.cutters_basic.ellipse_flow",
+                ),
+            ),
+            parent=parent,
+        )
+
+
+class CuttersFreeformIllustrationWidget(CutterOverviewIllustrationWidget):
+    """裁切器總覽第 2 頁：多邊形裁切、弧形裁切。"""
+
+    def __init__(self, parent=None):
+        super().__init__(
+            (
+                CutterGuideItem(
+                    cutter_id="polygon_cutter",
+                    desc_key="help.page.cutters_freeform.polygon_desc",
+                    flow_key="help.page.cutters_freeform.polygon_flow",
+                ),
+                CutterGuideItem(
+                    cutter_id="arc_cutter",
+                    desc_key="help.page.cutters_freeform.arc_desc",
+                    flow_key="help.page.cutters_freeform.arc_flow",
+                ),
+            ),
+            parent=parent,
+        )
+
+
+class CuttersSmartIllustrationWidget(CutterOverviewIllustrationWidget):
+    """裁切器總覽第 3 頁：近似色裁切、筆刷裁切。"""
+
+    def __init__(self, parent=None):
+        super().__init__(
+            (
+                CutterGuideItem(
+                    cutter_id="magic_wand",
+                    desc_key="help.page.cutters_smart.magic_wand_desc",
+                    flow_key="help.page.cutters_smart.magic_wand_flow",
+                ),
+                CutterGuideItem(
+                    cutter_id="brush_cutter",
+                    desc_key="help.page.cutters_smart.brush_desc",
+                    flow_key="help.page.cutters_smart.brush_flow",
+                ),
+            ),
+            parent=parent,
+        )

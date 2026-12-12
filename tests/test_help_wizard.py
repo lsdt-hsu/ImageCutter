@@ -19,9 +19,11 @@ from src.constants import (
     UI_MODE_COMPACT,
     UI_MODE_STANDARD,
 )
+from src.cutters import create_default_cutter_registry
 from src.i18n import get_language, set_language, t
 from src.main_window import MainWindow
 from src.widgets.help_illustrations import (
+    CutterOverviewIllustrationWidget,
     PanOriginIllustrationWidget,
     RadialMenuIllustrationWidget,
     SelectBoxIllustrationWidget,
@@ -117,10 +119,10 @@ class TestHelpWizard(unittest.TestCase):
         self.assertTrue(dlg.btn_next.isVisible())
         self.assertLessEqual(dlg.btn_next.geometry().right(), dlg._footer.width())
 
-        # 跳至「環狀選單」「框選範圍」「Undo / Redo」分頁並驗證所有語系於 640×480 下皆完整不溢位
+        # 跳至「環狀選單」「框選範圍」「Undo / Redo」與「裁切器總覽」分頁並驗證所有語系於 640×480 下皆完整不溢位
         for lang in SUPPORTED_LANGUAGES:
             set_language(lang)
-            for page_idx in (4, 5, 6):
+            for page_idx in (4, 5, 6, 7, 8, 9):
                 with self.subTest(lang=lang, page_idx=page_idx):
                     dlg_pg = HelpWizardDialog(initial_page=page_idx)
                     dlg_pg.fit_to_available_rect(avail_640)
@@ -148,16 +150,16 @@ class TestHelpWizard(unittest.TestCase):
         dlg.show()
         self.app.processEvents()
 
-        self.assertEqual(dlg.page_count, 7)
+        self.assertEqual(dlg.page_count, 10)
         self.assertEqual(dlg.current_index, 0)
         self.assertFalse(dlg.btn_prev.isEnabled())
         self.assertEqual(dlg.btn_next.text(), t("help.btn_next"))
-        self.assertEqual(dlg.lbl_step.text(), "1 / 7")
+        self.assertEqual(dlg.lbl_step.text(), "1 / 10")
         self.assertTrue(dlg._illustrations[0].is_animation_active)
         self.assertFalse(dlg._illustrations[1].is_animation_active)
 
         # 按「下一步」逐頁前進至最後一頁
-        for expected_idx in range(1, 7):
+        for expected_idx in range(1, 10):
             dlg.btn_next.click()
             self.app.processEvents()
             self.assertEqual(dlg.current_index, expected_idx)
@@ -165,7 +167,7 @@ class TestHelpWizard(unittest.TestCase):
             for idx, ill in enumerate(dlg._illustrations):
                 self.assertEqual(ill.is_animation_active, idx == expected_idx)
 
-        self.assertEqual(dlg.lbl_step.text(), "7 / 7")
+        self.assertEqual(dlg.lbl_step.text(), "10 / 10")
         self.assertEqual(dlg.btn_next.text(), t("help.btn_done"))
         self.assertTrue(dlg.btn_next.property("done"))
 
@@ -187,14 +189,14 @@ class TestHelpWizard(unittest.TestCase):
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_End, Qt.KeyboardModifier.NoModifier)
         )
-        self.assertEqual(dlg.current_index, 6)
+        self.assertEqual(dlg.current_index, 9)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Home, Qt.KeyboardModifier.NoModifier)
         )
         self.assertEqual(dlg.current_index, 0)
 
         # 末頁按 Enter 完成關閉並停止全部動畫
-        dlg.go_to_page(6)
+        dlg.go_to_page(9)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
         )
@@ -220,7 +222,18 @@ class TestHelpWizard(unittest.TestCase):
         pages = create_default_help_pages()
         self.assertEqual(
             [p.page_id for p in pages],
-            ["folders", "zoom", "pan_drag", "pan_origin", "radial_menu", "select_box", "undo_redo"],
+            [
+                "folders",
+                "zoom",
+                "pan_drag",
+                "pan_origin",
+                "radial_menu",
+                "select_box",
+                "undo_redo",
+                "cutters_basic",
+                "cutters_freeform",
+                "cutters_smart",
+            ],
         )
 
         for lang in SUPPORTED_LANGUAGES:
@@ -471,6 +484,28 @@ class TestHelpWizard(unittest.TestCase):
         self.assertEqual(s_default.mask1_alpha, 1.0)
         self.assertGreater(s_default.mask2_alpha, 0.0)
         self.assertLess(s_default.mask2_alpha, 1.0)
+
+    def test_cutter_overview_pages_cover_all_registered_cutters_and_spotlight_cycle(self):
+        pages = [p for p in create_default_help_pages() if p.page_id.startswith("cutters_")]
+        self.assertEqual(len(pages), 3)
+
+        covered_ids: list[str] = []
+        for spec in pages:
+            widget = spec.illustration_factory()
+            self.addCleanup(widget.deleteLater)
+            self.assertIsInstance(widget, CutterOverviewIllustrationWidget)
+            self.assertIn(len(widget.cutter_ids), (2, 3))
+            covered_ids.extend(widget.cutter_ids)
+
+        expected_ids = create_default_cutter_registry().cutter_ids()
+        self.assertEqual(len(covered_ids), len(set(covered_ids)))
+        self.assertEqual(set(covered_ids), set(expected_ids))
+
+        self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(3, 0.0), 0)
+        self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(3, 0.4), 1)
+        self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(3, 0.8), 2)
+        self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(2, 0.0), 0)
+        self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(2, 0.6), 1)
 
     def test_main_window_help_button_and_f1_preserve_tool_draft(self):
         settings = _make_settings(ui_mode=UI_MODE_STANDARD)
