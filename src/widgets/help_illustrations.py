@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Tuple
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
@@ -16,7 +17,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
-from src.constants import PAN_ORIGIN_DEADZONE_RADIUS
+from src.constants import CROP_BORDER_DASH_PATTERN, PAN_ORIGIN_DEADZONE_RADIUS
 from src.i18n import t
 
 
@@ -287,6 +288,103 @@ def draw_cursor_pointer(
     painter.setPen(QPen(QColor(outline), 1.8 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     painter.setBrush(QColor(color))
     painter.drawPolygon(poly)
+    painter.restore()
+
+
+def draw_crosshair_cursor(
+    painter: QPainter,
+    center: QPointF,
+    *,
+    scale: float = 1.0,
+) -> None:
+    """繪製高對比黑外框＋白內線十字準星游標（對應框選兩角模式的準星游標）。"""
+    arm = 8.0 * scale
+    cx, cy = center.x(), center.y()
+    painter.save()
+    painter.setPen(QPen(QColor("black"), 4.0 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawLine(QPointF(cx - arm, cy), QPointF(cx + arm, cy))
+    painter.drawLine(QPointF(cx, cy - arm), QPointF(cx, cy + arm))
+
+    painter.setPen(QPen(QColor("white"), 2.0 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawLine(QPointF(cx - arm, cy), QPointF(cx + arm, cy))
+    painter.drawLine(QPointF(cx, cy - arm), QPointF(cx, cy + arm))
+    painter.restore()
+
+
+def draw_resize_h_cursor(
+    painter: QPainter,
+    center: QPointF,
+    *,
+    scale: float = 1.0,
+) -> None:
+    """繪製左右雙向縮放箭頭游標（對應 SizeHorCursor）。"""
+    pts = [
+        QPointF(-11.0, 0.0),
+        QPointF(-5.5, -5.0),
+        QPointF(-5.5, -1.8),
+        QPointF(5.5, -1.8),
+        QPointF(5.5, -5.0),
+        QPointF(11.0, 0.0),
+        QPointF(5.5, 5.0),
+        QPointF(5.5, 1.8),
+        QPointF(-5.5, 1.8),
+        QPointF(-5.5, 5.0),
+    ]
+    poly = QPolygonF([QPointF(center.x() + p.x() * scale, center.y() + p.y() * scale) for p in pts])
+    painter.save()
+    painter.setPen(
+        QPen(
+            QColor("#0f172a"),
+            1.8 * scale,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+    )
+    painter.setBrush(QColor("#f8fafc"))
+    painter.drawPolygon(poly)
+    painter.restore()
+
+
+def draw_crop_marching_border(
+    painter: QPainter,
+    rect: QRectF,
+    *,
+    width: float = 3.6,
+    dash_offset: float = 0.0,
+) -> None:
+    """於矩形正外側繪製黑底＋黃虛線交錯選取框。"""
+    half_w = width * 0.5
+    border_rect = QRectF(
+        rect.x() - half_w,
+        rect.y() - half_w,
+        rect.width() + width,
+        rect.height() + width,
+    )
+    painter.save()
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    pen_black = QPen(
+        QColor("#000000"),
+        width,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.FlatCap,
+        Qt.PenJoinStyle.MiterJoin,
+    )
+    painter.setPen(pen_black)
+    painter.drawRect(border_rect)
+
+    pen_yellow = QPen(
+        QColor("#ffff00"),
+        width,
+        Qt.PenStyle.CustomDashLine,
+        Qt.PenCapStyle.FlatCap,
+        Qt.PenJoinStyle.MiterJoin,
+    )
+    pen_yellow.setDashPattern(list(CROP_BORDER_DASH_PATTERN))
+    pen_yellow.setDashOffset(dash_offset)
+    painter.setPen(pen_yellow)
+    painter.drawRect(border_rect)
     painter.restore()
 
 
@@ -1336,3 +1434,359 @@ class PanOriginIllustrationWidget(HelpIllustrationWidget):
             draw_cursor_pointer(painter, tip, color=vec_color, scale=1.05)
 
         painter.restore()
+
+
+# --- 第 5 頁：框選範圍 ---
+
+
+@dataclass(frozen=True)
+class _SelectBoxAnimState:
+    stage: int
+    box_norm: tuple[float, float, float, float] | None
+    corner1_norm: tuple[float, float] | None
+    cursor_norm: tuple[float, float]
+    cursor_kind: str  # "arrow" | "crosshair" | "resize_h"
+    is_marching: bool
+    dash_offset: float
+    drag_from_norm: tuple[float, float] | None
+    click_pulse: float
+    ctrl_a_pressed: bool
+
+
+class SelectBoxIllustrationWidget(HelpIllustrationWidget):
+    """第 5 頁圖解：預設全圖框選 → 點選兩角框選 → 拖曳邊線微調（含流動檢視）→ Ctrl+A 全選循環。"""
+
+    _P1 = (0.20, 0.14)
+    _P2 = (0.90, 0.86)
+    _RESIZED_LEFT = 0.46
+    _EDGE_Y = 0.50
+    _DASH_PERIOD = float(sum(CROP_BORDER_DASH_PATTERN))
+    _PHASE_OFFSET = 0.62
+
+    def __init__(self, parent=None):
+        super().__init__(parent, cycle_sec=7.6)
+
+    @classmethod
+    def sample_state_at_cycle(cls, t_cycle: float) -> _SelectBoxAnimState:
+        """依正規化週期進度 [0, 1) 回傳框選範圍動畫狀態（純函式，便於單元測試）。"""
+        t_val = float(t_cycle) % 1.0
+        p1x, p1y = cls._P1
+        p2x, p2y = cls._P2
+
+        # Stage 0: 預設全圖框選（靜止態）
+        if t_val < 0.14:
+            if t_val < 0.06:
+                cur = (0.50, 0.50)
+            else:
+                s = _smoothstep((t_val - 0.06) / 0.08)
+                cur = (0.50 + (p1x - 0.50) * s, 0.50 + (p1y - 0.50) * s)
+            return _SelectBoxAnimState(
+                stage=0,
+                box_norm=(0.0, 0.0, 1.0, 1.0),
+                corner1_norm=None,
+                cursor_norm=cur,
+                cursor_kind="arrow",
+                is_marching=False,
+                dash_offset=0.0,
+                drag_from_norm=None,
+                click_pulse=0.0,
+                ctrl_a_pressed=False,
+            )
+
+        # Stage 1: 點選兩角框選
+        if t_val < 0.44:
+            if t_val < 0.20:
+                return _SelectBoxAnimState(
+                    stage=1,
+                    box_norm=None,
+                    corner1_norm=cls._P1,
+                    cursor_norm=cls._P1,
+                    cursor_kind="crosshair",
+                    is_marching=False,
+                    dash_offset=0.0,
+                    drag_from_norm=None,
+                    click_pulse=(t_val - 0.14) / 0.06,
+                    ctrl_a_pressed=False,
+                )
+            dash_off = (-(t_val - 0.20) * 18.0) % cls._DASH_PERIOD
+            if t_val < 0.36:
+                s = _smoothstep((t_val - 0.20) / 0.16)
+                cur = (p1x + (p2x - p1x) * s, p1y + (p2y - p1y) * s)
+                return _SelectBoxAnimState(
+                    stage=1,
+                    box_norm=(p1x, p1y, cur[0], cur[1]),
+                    corner1_norm=cls._P1,
+                    cursor_norm=cur,
+                    cursor_kind="crosshair",
+                    is_marching=True,
+                    dash_offset=dash_off,
+                    drag_from_norm=None,
+                    click_pulse=0.0,
+                    ctrl_a_pressed=False,
+                )
+            pulse = (t_val - 0.36) / 0.06 if t_val < 0.42 else 0.0
+            return _SelectBoxAnimState(
+                stage=1,
+                box_norm=(p1x, p1y, p2x, p2y),
+                corner1_norm=None,
+                cursor_norm=cls._P2,
+                cursor_kind="arrow",
+                is_marching=True,
+                dash_offset=dash_off,
+                drag_from_norm=None,
+                click_pulse=pulse,
+                ctrl_a_pressed=False,
+            )
+
+        # Stage 2: 懸停邊線、拖曳微調與放開後延續流動檢視
+        if t_val < 0.84:
+            march_active = t_val < 0.82
+            dash_t = min(t_val, 0.82)
+            dash_off = (-(dash_t - 0.20) * 18.0) % cls._DASH_PERIOD
+            if t_val < 0.52:
+                s = _smoothstep((t_val - 0.44) / 0.08)
+                cur = (p2x + (p1x - p2x) * s, p2y + (cls._EDGE_Y - p2y) * s)
+                return _SelectBoxAnimState(
+                    stage=2,
+                    box_norm=(p1x, p1y, p2x, p2y),
+                    corner1_norm=None,
+                    cursor_norm=cur,
+                    cursor_kind="resize_h" if t_val >= 0.49 else "arrow",
+                    is_marching=True,
+                    dash_offset=dash_off,
+                    drag_from_norm=None,
+                    click_pulse=0.0,
+                    ctrl_a_pressed=False,
+                )
+            if t_val < 0.72:
+                s = _smoothstep((t_val - 0.52) / 0.20)
+                cur_left = p1x + (cls._RESIZED_LEFT - p1x) * s
+                return _SelectBoxAnimState(
+                    stage=2,
+                    box_norm=(cur_left, p1y, p2x, p2y),
+                    corner1_norm=None,
+                    cursor_norm=(cur_left, cls._EDGE_Y),
+                    cursor_kind="resize_h",
+                    is_marching=True,
+                    dash_offset=dash_off,
+                    drag_from_norm=(p1x, cls._EDGE_Y),
+                    click_pulse=0.0,
+                    ctrl_a_pressed=False,
+                )
+            s = _smoothstep((t_val - 0.72) / 0.12)
+            cur = (
+                cls._RESIZED_LEFT + (0.30 - cls._RESIZED_LEFT) * s,
+                cls._EDGE_Y + (0.72 - cls._EDGE_Y) * s,
+            )
+            return _SelectBoxAnimState(
+                stage=2,
+                box_norm=(cls._RESIZED_LEFT, p1y, p2x, p2y),
+                corner1_norm=None,
+                cursor_norm=cur,
+                cursor_kind="arrow",
+                is_marching=march_active,
+                dash_offset=dash_off,
+                drag_from_norm=None,
+                click_pulse=0.0,
+                ctrl_a_pressed=False,
+            )
+
+        # Stage 3: Ctrl+A 一鍵全選整張並回到靜止起點
+        if t_val < 0.94:
+            s_box = _smoothstep((t_val - 0.84) / 0.08)
+            s_cur = _smoothstep((t_val - 0.84) / 0.10)
+            return _SelectBoxAnimState(
+                stage=3,
+                box_norm=(
+                    cls._RESIZED_LEFT * (1.0 - s_box),
+                    p1y * (1.0 - s_box),
+                    p2x + (1.0 - p2x) * s_box,
+                    p2y + (1.0 - p2y) * s_box,
+                ),
+                corner1_norm=None,
+                cursor_norm=(
+                    0.30 + (0.50 - 0.30) * s_cur,
+                    0.72 + (0.50 - 0.72) * s_cur,
+                ),
+                cursor_kind="arrow",
+                is_marching=False,
+                dash_offset=0.0,
+                drag_from_norm=None,
+                click_pulse=0.0,
+                ctrl_a_pressed=True,
+            )
+
+        return _SelectBoxAnimState(
+            stage=3,
+            box_norm=(0.0, 0.0, 1.0, 1.0),
+            corner1_norm=None,
+            cursor_norm=(0.50, 0.50),
+            cursor_kind="arrow",
+            is_marching=False,
+            dash_offset=0.0,
+            drag_from_norm=None,
+            click_pulse=0.0,
+            ctrl_a_pressed=False,
+        )
+
+    @classmethod
+    def sample_state(cls, phase: float) -> _SelectBoxAnimState:
+        """以預設起始關鍵幀偏移回傳動畫狀態（phase=0.0 位於拖曳邊線微調中）。"""
+        return cls.sample_state_at_cycle((float(phase) + cls._PHASE_OFFSET) % 1.0)
+
+    def draw_scene(self, painter: QPainter, phase: float) -> None:
+        state = self.sample_state(phase)
+
+        # 左側縱向 3 步流程卡
+        left_card = QRectF(18.0, 18.0, 192.0, 304.0)
+        draw_rounded_card(painter, left_card, "#111827", "#334155", radius=14.0, border_width=1.5)
+
+        # Step 1: 點選兩角
+        s1_active = (state.stage == 1)
+        s1_box = QRectF(30.0, 30.0, 168.0, 74.0)
+        draw_rounded_card(
+            painter,
+            s1_box,
+            "#1e293b",
+            "#818cf8" if s1_active else "#475569",
+            radius=10.0,
+            border_width=1.6 if s1_active else 1.2,
+        )
+        draw_mouse_diagram(painter, QRectF(42.0, 39.0, 36.0, 56.0), highlight="left", accent="#f59e0b")
+        draw_step_circle(painter, QPointF(34.0, 34.0), "1", "#6366f1", radius=10.5)
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(12.0, bold=True))
+        painter.drawText(
+            QRectF(86.0, 36.0, 104.0, 62.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.select_box.step_corners"),
+        )
+
+        draw_arrow(painter, QPointF(114.0, 108.0), QPointF(114.0, 128.0), "#818cf8", width=2.2, head_size=7.0)
+
+        # Step 2: 拖曳邊線
+        s2_active = (state.stage == 2)
+        s2_box = QRectF(30.0, 132.0, 168.0, 74.0)
+        draw_rounded_card(
+            painter,
+            s2_box,
+            "#1e293b",
+            "#fbbf24" if s2_active else "#475569",
+            radius=10.0,
+            border_width=1.6 if s2_active else 1.2,
+        )
+        draw_step_circle(painter, QPointF(34.0, 136.0), "2", "#f59e0b", radius=10.5)
+        # 迷你黃黑邊線角＋雙向調整游標示意
+        mini_rect = QRectF(44.0, 154.0, 32.0, 32.0)
+        draw_crop_marching_border(painter, mini_rect, width=3.0, dash_offset=state.dash_offset)
+        draw_resize_h_cursor(painter, QPointF(44.0, 170.0), scale=0.95)
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(12.0, bold=True))
+        painter.drawText(
+            QRectF(86.0, 138.0, 104.0, 62.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.select_box.step_resize"),
+        )
+
+        draw_arrow(painter, QPointF(114.0, 210.0), QPointF(114.0, 230.0), "#34d399", width=2.2, head_size=7.0)
+
+        # Step 3: Ctrl+A 全選整張
+        s3_active = (state.stage == 3 or state.ctrl_a_pressed)
+        s3_box = QRectF(30.0, 234.0, 168.0, 74.0)
+        draw_rounded_card(
+            painter,
+            s3_box,
+            "#1e293b",
+            "#34d399" if s3_active else "#475569",
+            radius=10.0,
+            border_width=1.6 if s3_active else 1.2,
+        )
+        draw_step_circle(painter, QPointF(34.0, 238.0), "3", "#10b981", radius=10.5)
+        draw_keycap(painter, QRectF(66.0, 245.0, 44.0, 24.0), "Ctrl", pressed=state.ctrl_a_pressed, accent="#10b981")
+        painter.setPen(QColor("#94a3b8"))
+        painter.setFont(_make_font(14.0, bold=True))
+        painter.drawText(QRectF(112.0, 245.0, 14.0, 24.0), Qt.AlignmentFlag.AlignCenter, "+")
+        draw_keycap(painter, QRectF(128.0, 245.0, 30.0, 24.0), "A", pressed=state.ctrl_a_pressed, accent="#10b981")
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(12.0, bold=True))
+        painter.drawText(
+            QRectF(42.0, 276.0, 144.0, 24.0),
+            Qt.AlignmentFlag.AlignCenter,
+            t("help.page.select_box.step_full"),
+        )
+
+        # 右側畫布區
+        right_card = QRectF(224.0, 18.0, 398.0, 304.0)
+        draw_rounded_card(painter, right_card, "#0b0f19", "#334155", radius=14.0, border_width=1.5)
+
+        vp_rect = QRectF(238.0, 32.0, 370.0, 276.0)
+        draw_mini_landscape_image(painter, vp_rect, zoom=1.0, pan_offset=(0.0, 0.0), theme="day")
+
+        margin_x = vp_rect.width() * 0.08
+        margin_y = vp_rect.height() * 0.10
+        img_rect = QRectF(
+            vp_rect.x() + margin_x,
+            vp_rect.y() + margin_y,
+            vp_rect.width() - margin_x * 2.0,
+            vp_rect.height() - margin_y * 2.0,
+        )
+
+        def _to_canvas(pt: tuple[float, float]) -> QPointF:
+            return QPointF(
+                img_rect.x() + pt[0] * img_rect.width(),
+                img_rect.y() + pt[1] * img_rect.height(),
+            )
+
+        if state.box_norm is not None:
+            l_n, t_n, r_n, b_n = state.box_norm
+            tl = _to_canvas((l_n, t_n))
+            br = _to_canvas((r_n, b_n))
+            box_rect = QRectF(tl, br).normalized()
+            if box_rect.width() >= 2.0 and box_rect.height() >= 2.0:
+                draw_crop_marching_border(
+                    painter,
+                    box_rect,
+                    width=3.6,
+                    dash_offset=state.dash_offset,
+                )
+
+        if state.corner1_norm is not None:
+            c1 = _to_canvas(state.corner1_norm)
+            painter.save()
+            painter.setPen(QPen(QColor("#000000"), 3.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(c1.x() - 7.0, c1.y()), QPointF(c1.x() + 7.0, c1.y()))
+            painter.drawLine(QPointF(c1.x(), c1.y() - 7.0), QPointF(c1.x(), c1.y() + 7.0))
+            painter.setPen(QPen(QColor("#ffff00"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(c1.x() - 7.0, c1.y()), QPointF(c1.x() + 7.0, c1.y()))
+            painter.drawLine(QPointF(c1.x(), c1.y() - 7.0), QPointF(c1.x(), c1.y() + 7.0))
+            painter.restore()
+
+        cursor_pt = _to_canvas(state.cursor_norm)
+        if state.drag_from_norm is not None:
+            drag_from_pt = _to_canvas(state.drag_from_norm)
+            if math.hypot(cursor_pt.x() - drag_from_pt.x(), cursor_pt.y() - drag_from_pt.y()) > 8.0:
+                draw_arrow(
+                    painter,
+                    drag_from_pt,
+                    cursor_pt,
+                    "#fbbf24",
+                    width=2.2,
+                    head_size=7.0,
+                    dashed=True,
+                )
+
+        if state.click_pulse > 0.0:
+            ring_r = 7.0 + 13.0 * state.click_pulse
+            alpha = int(round(220 * (1.0 - state.click_pulse)))
+            painter.save()
+            painter.setPen(QPen(QColor(251, 191, 36, max(0, alpha)), 2.2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(cursor_pt, ring_r, ring_r)
+            painter.restore()
+
+        if state.cursor_kind == "crosshair":
+            draw_crosshair_cursor(painter, cursor_pt, scale=1.05)
+        elif state.cursor_kind == "resize_h":
+            draw_resize_h_cursor(painter, cursor_pt, scale=1.05)
+        else:
+            draw_cursor_pointer(painter, cursor_pt, scale=1.05)

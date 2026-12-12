@@ -281,5 +281,12 @@
     "help.page.pan_origin.zone_fast": "고속",
     "help.page.pan_origin.badge_toggle": "휠 클릭 시작",
     "help.page.pan_origin.badge_speed": "멀수록 빠르게",
-    "help.page.pan_origin.badge_exit": "클릭 또는 Esc 종료"
+    "help.page.pan_origin.badge_exit": "클릭 또는 Esc 종료",
+    "help.page.select_box.title": "영역 선택",
+    "help.page.select_box.step_corners": "두 모서리 클릭",
+    "help.page.select_box.step_resize": "테두리 드래그",
+    "help.page.select_box.step_full": "전체 선택",
+    "help.page.select_box.badge_create": "우클릭 메뉴 → 두 모서리",
+    "help.page.select_box.badge_adjust": "테두리 드래그 조정",
+    "help.page.select_box.badge_remove": "테두리 우클릭 해제"
 }

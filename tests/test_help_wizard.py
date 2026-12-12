@@ -21,7 +21,10 @@ from src.constants import (
 )
 from src.i18n import get_language, set_language, t
 from src.main_window import MainWindow
-from src.widgets.help_illustrations import PanOriginIllustrationWidget
+from src.widgets.help_illustrations import (
+    PanOriginIllustrationWidget,
+    SelectBoxIllustrationWidget,
+)
 from src.widgets.help_wizard import HelpWizardDialog, create_default_help_pages
 from tests.helpers import ensure_qapp
 
@@ -112,6 +115,20 @@ class TestHelpWizard(unittest.TestCase):
         self.assertTrue(dlg.btn_next.isVisible())
         self.assertLessEqual(dlg.btn_next.geometry().right(), dlg._footer.width())
 
+        # 跳至「框選範圍」分頁並驗證所有語系於 640×480 下皆完整不溢位
+        for lang in SUPPORTED_LANGUAGES:
+            set_language(lang)
+            dlg_sb = HelpWizardDialog(initial_page=dlg.page_count - 1)
+            dlg_sb.fit_to_available_rect(avail_640)
+            dlg_sb.show()
+            self.app.processEvents()
+            self.assertEqual(dlg_sb.density, "compact")
+            self.assertLessEqual(dlg_sb.width(), avail_640.width())
+            self.assertLessEqual(dlg_sb.height(), avail_640.height())
+            self.assertGreaterEqual(dlg_sb.current_illustration().height(), 220)
+            dlg_sb.close()
+        set_language(LANG_ZH_TW)
+
         # 切換至 1080p 應自動切換為 normal 密度
         dlg.fit_to_available_rect(QRect(0, 0, 1920, 1040))
         self.app.processEvents()
@@ -123,16 +140,16 @@ class TestHelpWizard(unittest.TestCase):
         dlg.show()
         self.app.processEvents()
 
-        self.assertEqual(dlg.page_count, 4)
+        self.assertEqual(dlg.page_count, 5)
         self.assertEqual(dlg.current_index, 0)
         self.assertFalse(dlg.btn_prev.isEnabled())
         self.assertEqual(dlg.btn_next.text(), t("help.btn_next"))
-        self.assertEqual(dlg.lbl_step.text(), "1 / 4")
+        self.assertEqual(dlg.lbl_step.text(), "1 / 5")
         self.assertTrue(dlg._illustrations[0].is_animation_active)
         self.assertFalse(dlg._illustrations[1].is_animation_active)
 
         # 按「下一步」逐頁前進至最後一頁
-        for expected_idx in (1, 2, 3):
+        for expected_idx in (1, 2, 3, 4):
             dlg.btn_next.click()
             self.app.processEvents()
             self.assertEqual(dlg.current_index, expected_idx)
@@ -140,7 +157,7 @@ class TestHelpWizard(unittest.TestCase):
             for idx, ill in enumerate(dlg._illustrations):
                 self.assertEqual(ill.is_animation_active, idx == expected_idx)
 
-        self.assertEqual(dlg.lbl_step.text(), "4 / 4")
+        self.assertEqual(dlg.lbl_step.text(), "5 / 5")
         self.assertEqual(dlg.btn_next.text(), t("help.btn_done"))
         self.assertTrue(dlg.btn_next.property("done"))
 
@@ -162,14 +179,14 @@ class TestHelpWizard(unittest.TestCase):
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_End, Qt.KeyboardModifier.NoModifier)
         )
-        self.assertEqual(dlg.current_index, 3)
+        self.assertEqual(dlg.current_index, 4)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Home, Qt.KeyboardModifier.NoModifier)
         )
         self.assertEqual(dlg.current_index, 0)
 
         # 末頁按 Enter 完成關閉並停止全部動畫
-        dlg.go_to_page(3)
+        dlg.go_to_page(4)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
         )
@@ -195,7 +212,7 @@ class TestHelpWizard(unittest.TestCase):
         pages = create_default_help_pages()
         self.assertEqual(
             [p.page_id for p in pages],
-            ["folders", "zoom", "pan_drag", "pan_origin"],
+            ["folders", "zoom", "pan_drag", "pan_origin", "select_box"],
         )
 
         for lang in SUPPORTED_LANGUAGES:
@@ -262,6 +279,69 @@ class TestHelpWizard(unittest.TestCase):
         _, off_start = PanOriginIllustrationWidget.sample_motion_at_cycle(0.0)
         self.assertAlmostEqual(off_end[0], off_start[0], places=3)
         self.assertAlmostEqual(off_end[1], off_start[1], places=3)
+
+    def test_select_box_animation_stages_and_cycle_closure(self):
+        # 1. Stage 0: 預設全圖框選且靜止
+        s0 = SelectBoxIllustrationWidget.sample_state_at_cycle(0.0)
+        self.assertEqual(s0.stage, 0)
+        self.assertEqual(s0.box_norm, (0.0, 0.0, 1.0, 1.0))
+        self.assertFalse(s0.is_marching)
+        self.assertEqual(s0.cursor_kind, "arrow")
+
+        # 2. Stage 1: 第 1 角十字準星與拖拉第 2 角預覽（單調擴大且流動）
+        s1_click = SelectBoxIllustrationWidget.sample_state_at_cycle(0.16)
+        self.assertEqual(s1_click.stage, 1)
+        self.assertIsNone(s1_click.box_norm)
+        self.assertEqual(s1_click.corner1_norm, SelectBoxIllustrationWidget._P1)
+        self.assertEqual(s1_click.cursor_kind, "crosshair")
+
+        prev_r = SelectBoxIllustrationWidget._P1[0]
+        prev_b = SelectBoxIllustrationWidget._P1[1]
+        for step in range(21, 36):
+            st = SelectBoxIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 1)
+            self.assertTrue(st.is_marching)
+            self.assertEqual(st.cursor_kind, "crosshair")
+            self.assertIsNotNone(st.box_norm)
+            self.assertGreater(st.box_norm[2], prev_r)
+            self.assertGreater(st.box_norm[3], prev_b)
+            prev_r = st.box_norm[2]
+            prev_b = st.box_norm[3]
+
+        # 3. Stage 2: 左邊線懸停與拖曳微調（單調內縮 + resize_h 游標 + 放開後延續流動檢視）
+        prev_l = SelectBoxIllustrationWidget._P1[0]
+        for step in range(53, 72):
+            st = SelectBoxIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 2)
+            self.assertTrue(st.is_marching)
+            self.assertEqual(st.cursor_kind, "resize_h")
+            self.assertIsNotNone(st.drag_from_norm)
+            self.assertGreater(st.box_norm[0], prev_l)
+            prev_l = st.box_norm[0]
+
+        s2_hold = SelectBoxIllustrationWidget.sample_state_at_cycle(0.78)
+        self.assertEqual(s2_hold.stage, 2)
+        self.assertEqual(s2_hold.cursor_kind, "arrow")
+        self.assertTrue(s2_hold.is_marching)
+        s2_settled = SelectBoxIllustrationWidget.sample_state_at_cycle(0.83)
+        self.assertFalse(s2_settled.is_marching)
+
+        # 4. Stage 3: Ctrl+A 一鍵全選整張與週期首尾閉合
+        s3_press = SelectBoxIllustrationWidget.sample_state_at_cycle(0.88)
+        self.assertEqual(s3_press.stage, 3)
+        self.assertTrue(s3_press.ctrl_a_pressed)
+
+        s_end = SelectBoxIllustrationWidget.sample_state_at_cycle(0.9999)
+        self.assertEqual(s_end.box_norm, s0.box_norm)
+        self.assertEqual(s_end.cursor_norm, s0.cursor_norm)
+        self.assertEqual(s_end.is_marching, s0.is_marching)
+        self.assertFalse(s_end.ctrl_a_pressed)
+
+        # 5. 預設靜態關鍵幀 (phase=0.0) 落在 Stage 2 邊線拖曳狀態
+        s_default = SelectBoxIllustrationWidget.sample_state(0.0)
+        self.assertEqual(s_default.stage, 2)
+        self.assertEqual(s_default.cursor_kind, "resize_h")
+        self.assertTrue(s_default.is_marching)
 
     def test_main_window_help_button_and_f1_preserve_tool_draft(self):
         settings = _make_settings(ui_mode=UI_MODE_STANDARD)

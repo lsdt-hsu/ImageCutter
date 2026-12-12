@@ -281,5 +281,12 @@
     "help.page.pan_origin.zone_fast": "Fast",
     "help.page.pan_origin.badge_toggle": "Middle-Click Start",
     "help.page.pan_origin.badge_speed": "Farther = Faster",
-    "help.page.pan_origin.badge_exit": "Click or Esc to Exit"
+    "help.page.pan_origin.badge_exit": "Click or Esc to Exit",
+    "help.page.select_box.title": "Select Crop Area",
+    "help.page.select_box.step_corners": "Click 2 Corners",
+    "help.page.select_box.step_resize": "Drag Edges",
+    "help.page.select_box.step_full": "Select All",
+    "help.page.select_box.badge_create": "Menu → 2 Corners",
+    "help.page.select_box.badge_adjust": "Drag Edges",
+    "help.page.select_box.badge_remove": "Right-Click Edge to Remove"
 }

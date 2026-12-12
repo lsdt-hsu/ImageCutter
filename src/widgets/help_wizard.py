@@ -23,6 +23,7 @@ from src.widgets.help_illustrations import (
     HelpIllustrationWidget,
     PanDragIllustrationWidget,
     PanOriginIllustrationWidget,
+    SelectBoxIllustrationWidget,
     ZoomIllustrationWidget,
 )
 
@@ -38,7 +39,7 @@ class HelpPageSpec:
 
 
 def create_default_help_pages() -> list[HelpPageSpec]:
-    """建立預設使用說明分頁清單（依序介紹資料夾、滾輪縮放、拖曳平移與中鍵原點平移）。"""
+    """建立預設使用說明分頁清單（依序介紹資料夾、滾輪縮放、拖曳平移、中鍵原點平移與框選範圍）。"""
     return [
         HelpPageSpec(
             page_id="folders",
@@ -76,6 +77,16 @@ def create_default_help_pages() -> list[HelpPageSpec]:
                 "help.page.pan_origin.badge_toggle",
                 "help.page.pan_origin.badge_speed",
                 "help.page.pan_origin.badge_exit",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="select_box",
+            title_key="help.page.select_box.title",
+            illustration_factory=SelectBoxIllustrationWidget,
+            badge_keys=(
+                "help.page.select_box.badge_create",
+                "help.page.select_box.badge_adjust",
+                "help.page.select_box.badge_remove",
             ),
         ),
     ]

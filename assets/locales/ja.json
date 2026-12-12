@@ -281,5 +281,12 @@
     "help.page.pan_origin.zone_fast": "高速",
     "help.page.pan_origin.badge_toggle": "中クリック開始",
     "help.page.pan_origin.badge_speed": "離すほど高速",
-    "help.page.pan_origin.badge_exit": "クリック / Esc で終了"
+    "help.page.pan_origin.badge_exit": "クリック / Esc で終了",
+    "help.page.select_box.title": "範囲選択",
+    "help.page.select_box.step_corners": "2角をクリック",
+    "help.page.select_box.step_resize": "枠線をドラッグ",
+    "help.page.select_box.step_full": "全体を選択",
+    "help.page.select_box.badge_create": "右メニュー → 2角選択",
+    "help.page.select_box.badge_adjust": "枠線ドラッグで微調整",
+    "help.page.select_box.badge_remove": "枠線右クリックで解除"
 }

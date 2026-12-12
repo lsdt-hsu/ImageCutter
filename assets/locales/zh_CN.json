@@ -281,5 +281,12 @@
     "help.page.pan_origin.zone_fast": "快速",
     "help.page.pan_origin.badge_toggle": "中键开启",
     "help.page.pan_origin.badge_speed": "越远越快",
-    "help.page.pan_origin.badge_exit": "点击或 Esc 结束"
+    "help.page.pan_origin.badge_exit": "点击或 Esc 结束",
+    "help.page.select_box.title": "框选范围",
+    "help.page.select_box.step_corners": "点选两角",
+    "help.page.select_box.step_resize": "拖拽边线",
+    "help.page.select_box.step_full": "全选整张",
+    "help.page.select_box.badge_create": "右键菜单 → 点两角",
+    "help.page.select_box.badge_adjust": "拖拽边线微调",
+    "help.page.select_box.badge_remove": "边线右键移除"
 }
