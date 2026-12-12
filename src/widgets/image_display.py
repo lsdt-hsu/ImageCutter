@@ -52,6 +52,7 @@ from src.cutters.helpers import (
     EDGE_HIT_TOLERANCE,
     HANDLE_CURSORS,
     draw_cross_marker,
+    normalize_points,
 )
 from src.i18n import t
 
@@ -183,10 +184,12 @@ class ImageDisplayLabel(QLabel):
                 self.state.set_temp_image(pixmap.toImage())
         self._synced_temp_image_version = self.state.temp_image_version
 
-        # 切換影像時，清除所有選取與互動狀態
+        # 切換影像時，清除舊互動狀態；若為有效影像則預設框選整張圖片
         if self.state.active_cutter is not None and self.canvas_context is not None:
             self.state.active_cutter.exit(self.canvas_context)
         self.state.clear_crop_selection()
+        if pixmap is not None and not pixmap.isNull():
+            self.state.select_full_image(pixmap.width(), pixmap.height())
         self._hover_img_pos = None
         self._reset_pointer_state()
 
@@ -265,6 +268,34 @@ class ImageDisplayLabel(QLabel):
         """將原始影像兩角座標轉換為 Widget 座標 (left, top, right, bottom)。"""
         return BoxHandleHelper.rect_widget_coords(p1, p2, self.get_current_scale())
 
+    def _get_display_scales(self) -> tuple[float, float]:
+        """取得目前實際繪製影像在 X / Y 軸上的 Widget 縮放比例。"""
+        if (
+            self.original_pixmap is not None
+            and not self.original_pixmap.isNull()
+            and self._scaled_pixmap is not None
+            and not self._scaled_pixmap.isNull()
+            and self.original_pixmap.width() > 0
+            and self.original_pixmap.height() > 0
+        ):
+            return (
+                self._scaled_pixmap.width() / self.original_pixmap.width(),
+                self._scaled_pixmap.height() / self.original_pixmap.height(),
+            )
+        scale = self.get_current_scale()
+        return scale, scale
+
+    def get_crop_box_widget_coords(self, p1: QPoint, p2: QPoint) -> tuple[float, float, float, float]:
+        """將含端點影像選取框兩角轉換為覆蓋像素外緣的 Widget 邊界 (left, top, right, bottom)。"""
+        tl, br = normalize_points(p1, p2)
+        scale_x, scale_y = self._get_display_scales()
+        return (
+            8.0 + tl.x() * scale_x,
+            8.0 + tl.y() * scale_y,
+            8.0 + (br.x() + 1) * scale_x,
+            8.0 + (br.y() + 1) * scale_y,
+        )
+
     def _image_to_widget_point(self, pt: QPoint) -> QPointF:
         scale = self.get_current_scale()
         return QPointF(8.0 + pt.x() * scale, 8.0 + pt.y() * scale)
@@ -277,13 +308,39 @@ class ImageDisplayLabel(QLabel):
             or self.original_pixmap.isNull()
         ):
             return None
-        return BoxHandleHelper.hit_test(
+        w_left, w_top, w_right, w_bottom = self.get_crop_box_widget_coords(
+            self.state.crop_topleft, self.state.crop_bottomright
+        )
+        return BoxHandleHelper.hit_test_rect(
             pos,
-            self.state.crop_topleft,
-            self.state.crop_bottomright,
-            self.get_current_scale(),
+            w_left,
+            w_top,
+            w_right,
+            w_bottom,
             tolerance=self.EDGE_HIT_TOLERANCE,
         )
+
+    def sync_crop_box_hover_state(self) -> None:
+        """依目前滑鼠位置重新同步裁切框外框懸停游標與提示狀態。"""
+        handle: Optional[str] = None
+        if (
+            self.can_start_pan()
+            and not self.should_hide_hover_overlay()
+            and self.underMouse()
+        ):
+            local_pt = self.mapFromGlobal(QCursor.pos())
+            if self.rect().contains(local_pt):
+                handle = self._hit_test_crop_box(QPointF(local_pt))
+
+        if handle:
+            self.setCursor(HANDLE_CURSORS[handle])
+        else:
+            self.restore_default_cursor()
+
+        hovering_yellow = bool(handle)
+        if hovering_yellow != self._is_hovering_yellow_edge:
+            self._is_hovering_yellow_edge = hovering_yellow
+            self.hovering_yellow_edge_changed.emit(hovering_yellow)
 
     def _get_crosshair_cursor(self) -> QCursor:
         if not hasattr(self, '_crosshair_cursor'):
@@ -478,6 +535,9 @@ class ImageDisplayLabel(QLabel):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # 0~2 僅裁切在影像區域內繪製，保留外圍 8px 邊距供一般裁切外框顯示
+        painter.save()
         painter.setClipRect(img_rect)
 
         # 0. 圖片下方繪製淺灰棋盤格底色（用於辨識原圖與遮罩的透明區）
@@ -525,22 +585,26 @@ class ImageDisplayLabel(QLabel):
         if self.state.is_cutter_mode and cutter is not None and ctx is not None:
             cutter.paint_overlay(painter, ctx)
 
-        # 3. 一般選取框（黃框，永遠繪製在最上層）
+        painter.restore()
+
+        # 3. 一般選取框（黃框，不受 img_rect 裁切，永遠繪製在圖片外緣與最上層）
         if self.state.has_crop_selection:
-            w_left, w_top, w_right, w_bottom = self.get_rect_widget_coords(
+            w_left, w_top, w_right, w_bottom = self.get_crop_box_widget_coords(
                 self.state.crop_topleft, self.state.crop_bottomright
             )
 
             pen_black_box = QPen(QColor("black"), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
             painter.save()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(pen_black_box)
-            painter.drawRect(QRectF(w_left - 6, w_top - 6, w_right - w_left + 12, w_bottom - w_top + 12))
+            painter.drawRect(QRectF(w_left - 5.5, w_top - 5.5, (w_right - w_left) + 11.0, (w_bottom - w_top) + 11.0))
             painter.restore()
 
             pen_yellow_box = QPen(QColor("yellow"), 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
             painter.save()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(pen_yellow_box)
-            painter.drawRect(QRectF(w_left - 2, w_top - 2, w_right - w_left + 4, w_bottom - w_top + 4))
+            painter.drawRect(QRectF(w_left - 1.5, w_top - 1.5, (w_right - w_left) + 3.0, (w_bottom - w_top) + 3.0))
             painter.restore()
         elif self.state.crop_topleft is not None:
             if (
@@ -548,18 +612,20 @@ class ImageDisplayLabel(QLabel):
                 and self._hover_img_pos is not None
                 and not self.should_hide_hover_overlay()
             ):
-                w_left, w_top, w_right, w_bottom = self.get_rect_widget_coords(
+                w_left, w_top, w_right, w_bottom = self.get_crop_box_widget_coords(
                     self.state.crop_topleft, self._hover_img_pos
                 )
                 painter.save()
+                painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(QColor("black"), 4, Qt.PenStyle.DashLine))
                 painter.drawRect(QRectF(w_left, w_top, w_right - w_left, w_bottom - w_top))
                 painter.setPen(QPen(QColor("yellow"), 2, Qt.PenStyle.DashLine))
                 painter.drawRect(QRectF(w_left, w_top, w_right - w_left, w_bottom - w_top))
                 painter.restore()
 
-            tx = int(round(8 + self.state.crop_topleft.x() * scale))
-            ty = int(round(8 + self.state.crop_topleft.y() * scale))
+            scale_x, scale_y = self._get_display_scales()
+            tx = int(round(8 + self.state.crop_topleft.x() * scale_x))
+            ty = int(round(8 + self.state.crop_topleft.y() * scale_y))
             draw_cross_marker(painter, tx, ty)
 
         painter.end()

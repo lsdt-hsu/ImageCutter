@@ -123,7 +123,18 @@ class EditorState:
     def clear_crop_selection(self):
         self.crop_topleft = None
         self.crop_bottomright = None
+        self.saved_crop_before_reselect = None
         self.hovering_yellow_edge = False
+
+    def select_full_image(self, width: int, height: int) -> bool:
+        """將裁切選取框設為整張圖片範圍 (0, 0) ~ (width - 1, height - 1)。"""
+        if width <= 0 or height <= 0:
+            return False
+        self.crop_topleft = QPoint(0, 0)
+        self.crop_bottomright = QPoint(width - 1, height - 1)
+        self.saved_crop_before_reselect = None
+        self.hovering_yellow_edge = False
+        return True
 
     def enter_select_box(self):
         if self.has_crop_selection:

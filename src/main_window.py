@@ -731,6 +731,8 @@ class MainWindow(QMainWindow):
             self.shortcut_undo.setEnabled(False)
             self.shortcut_redo.setEnabled(False)
             self.shortcut_redo_alt.setEnabled(False)
+            if hasattr(self, "shortcut_select_all"):
+                self.shortcut_select_all.setEnabled(False)
             self.btn_cutter_control_mode.setEnabled(False)
             self.btn_help.setEnabled(False)
             if hasattr(self, "shortcut_help"):
@@ -740,6 +742,8 @@ class MainWindow(QMainWindow):
             self.shortcut_undo.setEnabled(True)
             self.shortcut_redo.setEnabled(True)
             self.shortcut_redo_alt.setEnabled(True)
+            if hasattr(self, "shortcut_select_all"):
+                self.shortcut_select_all.setEnabled(True)
             self.btn_cutter_control_mode.setEnabled(True)
             self.btn_help.setEnabled(True)
             if hasattr(self, "shortcut_help"):
@@ -949,6 +953,32 @@ class MainWindow(QMainWindow):
         self.image_display.restore_default_cursor()
         self.image_display.update()
 
+    def select_all_crop_box(self) -> bool:
+        """在一般模式或框選範圍模式下框選整張圖片。"""
+        if (
+            self.image_display.is_pan_mode_active
+            or self.image_display.is_left_interaction_active
+            or self.state.mode not in (ToolMode.NORMAL, ToolMode.SELECT_BOX)
+        ):
+            return False
+
+        img_w, img_h = self.image_display.image_size()
+        if img_w <= 0 or img_h <= 0:
+            return False
+
+        if not self.state.select_full_image(img_w, img_h):
+            return False
+
+        if self.state.mode == ToolMode.SELECT_BOX:
+            self.exit_to_normal_mode()
+        else:
+            self.update_crop_export_button_visibility()
+            self.update_operation_hint()
+            self.image_display.update()
+
+        self.image_display.sync_crop_box_hover_state()
+        return True
+
     def confirm_remove_selection(self):
         if not self.state.has_crop_selection:
             return
@@ -1086,6 +1116,9 @@ class MainWindow(QMainWindow):
 
         self.shortcut_redo_alt = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
         self.shortcut_redo_alt.activated.connect(self.redo_last_mask)
+
+        self.shortcut_select_all = QShortcut(QKeySequence("Ctrl+A"), self)
+        self.shortcut_select_all.activated.connect(self.select_all_crop_box)
 
         self.shortcut_tab = QShortcut(QKeySequence(Qt.Key.Key_Tab), self)
         self.shortcut_tab.setAutoRepeat(False)
@@ -1374,6 +1407,15 @@ class MainWindow(QMainWindow):
             if self.state.active_cutter.on_key_press(self._canvas_context, event.key()):
                 event.accept()
                 return
+            event.accept()
+            return
+
+        if (
+            event.key() == Qt.Key.Key_A
+            and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+            and not event.isAutoRepeat()
+        ):
+            self.select_all_crop_box()
             event.accept()
             return
 

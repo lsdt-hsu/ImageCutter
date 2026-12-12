@@ -99,22 +99,16 @@ class BoxHandleHelper:
         )
 
     @staticmethod
-    def hit_test(
+    def hit_test_rect(
         pos: QPointF,
-        p1: Optional[QPoint],
-        p2: Optional[QPoint],
-        scale: float,
+        w_left: float,
+        w_top: float,
+        w_right: float,
+        w_bottom: float,
         *,
         tolerance: float = EDGE_HIT_TOLERANCE,
-        margin_offset: float = 8.0,
     ) -> Optional[str]:
-        """檢測滑鼠是否落在矩形的 4 個角落或 4 條邊線上（四角優先）。"""
-        if p1 is None or p2 is None:
-            return None
-
-        w_left, w_top, w_right, w_bottom = BoxHandleHelper.rect_widget_coords(
-            p1, p2, scale, margin_offset=margin_offset
-        )
+        """依已正規化的 Widget 座標邊界檢測滑鼠是否落在 4 個角落或 4 條邊線上（四角優先）。"""
         x, y = pos.x(), pos.y()
 
         # 先測四個角落
@@ -138,6 +132,27 @@ class BoxHandleHelper:
             return 'bottom'
 
         return None
+
+    @staticmethod
+    def hit_test(
+        pos: QPointF,
+        p1: Optional[QPoint],
+        p2: Optional[QPoint],
+        scale: float,
+        *,
+        tolerance: float = EDGE_HIT_TOLERANCE,
+        margin_offset: float = 8.0,
+    ) -> Optional[str]:
+        """檢測滑鼠是否落在矩形的 4 個角落或 4 條邊線上（四角優先）。"""
+        if p1 is None or p2 is None:
+            return None
+
+        w_left, w_top, w_right, w_bottom = BoxHandleHelper.rect_widget_coords(
+            p1, p2, scale, margin_offset=margin_offset
+        )
+        return BoxHandleHelper.hit_test_rect(
+            pos, w_left, w_top, w_right, w_bottom, tolerance=tolerance
+        )
 
     @staticmethod
     def resize_box(
