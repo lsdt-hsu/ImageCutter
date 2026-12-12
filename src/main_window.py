@@ -185,6 +185,8 @@ class MainWindow(QMainWindow):
         self.magic_wand_consider_alpha = self.settings.get(
             "magic_wand_consider_alpha", DEFAULT_MAGIC_WAND_CONSIDER_ALPHA
         )
+        self.brush_size = SettingsManager._normalize_brush_size(self.settings.get("brush_size"))
+        self.brush_shape = SettingsManager._normalize_brush_shape(self.settings.get("brush_shape"))
         raw_ctrl_mode = self.settings.get("cutter_control_mode", DEFAULT_CUTTER_CONTROL_MODE)
         self.cutter_control_mode = (
             raw_ctrl_mode if raw_ctrl_mode in VALID_CUTTER_CONTROL_MODES else DEFAULT_CUTTER_CONTROL_MODE
@@ -220,6 +222,13 @@ class MainWindow(QMainWindow):
                 tolerance=self.magic_wand_tolerance,
                 consider_alpha=self.magic_wand_consider_alpha,
                 on_settings_changed=self._on_magic_wand_settings_changed,
+            )
+        brush_cutter = self.cutter_registry.get("brush_cutter")
+        if brush_cutter is not None and hasattr(brush_cutter, "configure_settings"):
+            brush_cutter.configure_settings(
+                brush_size=self.brush_size,
+                brush_shape=self.brush_shape,
+                on_settings_changed=self._on_brush_settings_changed,
             )
         for cutter in self.cutter_registry.all_cutters():
             if cutter.supports_control_mode_switch() and hasattr(cutter, "configure_control_mode"):
@@ -695,6 +704,10 @@ class MainWindow(QMainWindow):
         self.magic_wand_tolerance = int(tolerance)
         self.magic_wand_consider_alpha = bool(consider_alpha)
 
+    def _on_brush_settings_changed(self, brush_size: int, brush_shape: str) -> None:
+        self.brush_size = int(brush_size)
+        self.brush_shape = str(brush_shape)
+
     def _update_settings_button_tooltip(self):
         fmt_label = (
             t("settings.fmt.png_short")
@@ -1135,6 +1148,8 @@ class MainWindow(QMainWindow):
             "mask_color": self.mask_color,
             "magic_wand_tolerance": self.magic_wand_tolerance,
             "magic_wand_consider_alpha": self.magic_wand_consider_alpha,
+            "brush_size": self.brush_size,
+            "brush_shape": self.brush_shape,
             "cutter_control_mode": self.cutter_control_mode,
             "ui_mode": self.ui_mode,
             "suppress_low_res_prompt": self.suppress_low_res_prompt,

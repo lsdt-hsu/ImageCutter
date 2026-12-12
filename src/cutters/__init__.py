@@ -1,5 +1,6 @@
 from src.cutters.arc_cutter import ArcCutter, ArcMaskItem
 from src.cutters.base import CanvasContext, Cutter, MaskItem
+from src.cutters.brush_cutter import BrushCutter, BrushMaskItem, BrushStroke
 from src.cutters.ellipse_cutter import EllipseCutter, EllipseMaskItem
 from src.cutters.magic_wand_cutter import MagicWandCutter, RegionMaskItem
 from src.cutters.one_cut import CropConfirmDialog, OneCutCutter, OneCutMaskItem
@@ -17,12 +18,16 @@ def create_default_cutter_registry() -> CutterRegistry:
     registry.register(RectCutter())
     registry.register(EllipseCutter())
     registry.register(ArcCutter())
+    registry.register(BrushCutter())
     return registry
 
 
 __all__ = [
     "ArcCutter",
     "ArcMaskItem",
+    "BrushCutter",
+    "BrushMaskItem",
+    "BrushStroke",
     "CanvasContext",
     "CropConfirmDialog",
     "Cutter",

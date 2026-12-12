@@ -17,6 +17,11 @@ from src.constants import (
     MAGIC_WAND_MAX_TOLERANCE,
     DEFAULT_MAGIC_WAND_TOLERANCE,
     DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+    BRUSH_MIN_SIZE,
+    BRUSH_MAX_SIZE,
+    DEFAULT_BRUSH_SIZE,
+    VALID_BRUSH_SHAPES,
+    DEFAULT_BRUSH_SHAPE,
     VALID_CUTTER_CONTROL_MODES,
     DEFAULT_CUTTER_CONTROL_MODE,
     VALID_UI_MODES,
@@ -60,6 +65,18 @@ class SettingsManager:
         if isinstance(val, bool):
             return val
         return DEFAULT_MAGIC_WAND_CONSIDER_ALPHA
+
+    @staticmethod
+    def _normalize_brush_size(val) -> int:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return max(BRUSH_MIN_SIZE, min(BRUSH_MAX_SIZE, int(val)))
+        return DEFAULT_BRUSH_SIZE
+
+    @staticmethod
+    def _normalize_brush_shape(val) -> str:
+        if isinstance(val, str) and val in VALID_BRUSH_SHAPES:
+            return val
+        return DEFAULT_BRUSH_SHAPE
 
     @staticmethod
     def _normalize_cutter_control_mode(val) -> str:
@@ -121,6 +138,8 @@ class SettingsManager:
             "mask_color": DEFAULT_MASK_COLOR,
             "magic_wand_tolerance": DEFAULT_MAGIC_WAND_TOLERANCE,
             "magic_wand_consider_alpha": DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
+            "brush_size": DEFAULT_BRUSH_SIZE,
+            "brush_shape": DEFAULT_BRUSH_SHAPE,
             "cutter_control_mode": DEFAULT_CUTTER_CONTROL_MODE,
             "ui_mode": DEFAULT_UI_MODE,
             "suppress_low_res_prompt": DEFAULT_SUPPRESS_LOW_RES_PROMPT,
@@ -155,6 +174,12 @@ class SettingsManager:
         )
         defaults["magic_wand_consider_alpha"] = SettingsManager._normalize_magic_wand_consider_alpha(
             defaults.get("magic_wand_consider_alpha")
+        )
+        defaults["brush_size"] = SettingsManager._normalize_brush_size(
+            defaults.get("brush_size")
+        )
+        defaults["brush_shape"] = SettingsManager._normalize_brush_shape(
+            defaults.get("brush_shape")
         )
         defaults["cutter_control_mode"] = SettingsManager._normalize_cutter_control_mode(
             defaults.get("cutter_control_mode")

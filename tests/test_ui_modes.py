@@ -204,6 +204,22 @@ class TestUIModes(unittest.TestCase):
                     win.state.active_cutter.on_left_click(win._canvas_context, QPointF(43, 53), QPoint(35, 45)),
                 ),
             ),
+            ("brush_0", lambda: win.on_radial_action("brush_cutter")),
+            (
+                "brush_1",
+                lambda: (
+                    win.on_radial_action("brush_cutter"),
+                    win.state.active_cutter.on_mouse_press(win._canvas_context, QPointF(28, 28)),
+                    win.state.active_cutter.on_mouse_release(win._canvas_context, QPointF(28, 28)),
+                ),
+            ),
+            (
+                "brush_eraser",
+                lambda: (
+                    win.on_radial_action("brush_cutter"),
+                    win.state.active_cutter.set_eraser_mode(win._canvas_context, True),
+                ),
+            ),
         ]
 
         for name, action in hint_actions:
@@ -382,6 +398,16 @@ class TestUIModes(unittest.TestCase):
                 self.assertLess(panel.width(), 200)
                 arc_panel_ratio = (panel.width() * panel.height()) / vp_area
                 self.assertLess(arc_panel_ratio, 0.15)
+                win.exit_to_normal_mode()
+
+                # 筆刷裁切浮動面板在 720x480 亦應切換為 mini 密度、寬度 < 200 且佔比 < 15%
+                win.on_radial_action("brush_cutter")
+                self.app.processEvents()
+                self.assertTrue(panel.isVisible())
+                self.assertEqual(panel.density, "mini")
+                self.assertLess(panel.width(), 200)
+                brush_panel_ratio = (panel.width() * panel.height()) / vp_area
+                self.assertLess(brush_panel_ratio, 0.15)
             finally:
                 win.close()
 

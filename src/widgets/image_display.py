@@ -669,6 +669,9 @@ class ImageDisplayLabel(QLabel):
         if self._is_hovering_yellow_edge:
             self._is_hovering_yellow_edge = False
             self.hovering_yellow_edge_changed.emit(False)
+        if self.state.is_cutter_mode and self._hover_img_pos is not None:
+            self._hover_img_pos = None
+            self.update()
         super().leaveEvent(event)
 
     def moveEvent(self, event):

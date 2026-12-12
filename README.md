@@ -52,6 +52,7 @@
 - **方塊裁切**：點選兩角畫出矩形遮罩，可拖曳邊線或角落微調。
 - **圓形／橢圓裁切**：點選兩角畫出橢圓（按住 `Shift` 可鎖定為正圓），可拖曳外框或控制點微調。
 - **弧形裁切**：設定直線起點與終點後拉出弧度；支援自由 Quadratic Bézier 弓型，也可按住 `Shift` 或透過控制面板切換為對稱圓弧，另一側副邊同樣可拉彎。
+- **筆刷裁切**：按住左鍵自由塗抹（或點擊單點）建立遮罩；可於浮動面板調整筆刷大小（`[` / `]` 快捷調整）、圓形／方形筆頭與切換草稿擦除模式修正誤塗，最後按 `Enter` 或「套用」一次合併提交。
 
 > 多邊形裁切、方塊裁切、圓形／橢圓裁切與弧形裁切在調整階段時，可以按 `Space`（或點擊工具列按鈕）在「**指哪切哪**」與「**浮動控制列**」兩種操作模式之間切換，方便決定要切內側或外側並套用遮罩。
 
@@ -169,6 +170,7 @@ Right-clicking on the canvas opens the menu with several cropping tools in the o
 - **方塊裁切 (Rect Cutter)**: Click two corners to define a rectangular mask, then drag edges or corners to adjust.
 - **圓形／橢圓裁切 (Ellipse Cutter)**: Click two corners to draw an ellipse (hold `Shift` to lock a circle), then drag the frame or handles to adjust.
 - **弧形裁切 (Arc Cutter)**: Set start and end points, then pull out the curve; supports free Quadratic Bézier arcs or holding `Shift` (or using the panel) to switch to a symmetric circular arc, and the opposite edge can also be curved.
+- **筆刷裁切 (Brush Cutter)**: Drag or click to freely paint a mask; adjust brush size (`[` / `]` shortcuts), round/square tip, and toggle eraser mode to refine the draft via the floating panel, then press `Enter` or Apply to commit as a single mask.
 
 > During the adjustment phase of Polygon, Rect, Ellipse, and Arc cutters, you can press `Space` (or click the toolbar button) to toggle between **指哪切哪** (Point-and-Cut) and **控制列** (Floating Control Panel) modes to choose whether to cut inside or outside and apply the mask.
 

@@ -429,6 +429,24 @@ QPushButton#RegionCutModeButton:checked {
     color: #ffffff;
     border-color: #fbbf24;
 }
+QPushButton#BrushEraserButton {
+    background-color: #1e293b;
+    color: #cbd5e1;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#BrushEraserButton:hover {
+    background-color: #334155;
+    border-color: #94a3b8;
+}
+QPushButton#BrushEraserButton:checked {
+    background-color: #0284c7;
+    color: #ffffff;
+    border-color: #38bdf8;
+}
 QPushButton#RegionCutSwitchButton {
     background-color: #1e293b;
     color: #cbd5e1;
@@ -478,6 +496,7 @@ QFrame#FloatingOptionPanel[density="compact"] QPushButton#MagicWandApplyButton {
     padding: 2px 8px;
 }
 QFrame#FloatingOptionPanel[density="compact"] QPushButton#RegionCutModeButton,
+QFrame#FloatingOptionPanel[density="compact"] QPushButton#BrushEraserButton,
 QFrame#FloatingOptionPanel[density="compact"] QPushButton#RegionCutSwitchButton,
 QFrame#FloatingOptionPanel[density="compact"] QPushButton#RegionCutApplyButton {
     font-size: 11px;
@@ -513,6 +532,7 @@ QFrame#FloatingOptionPanel[density="mini"] QPushButton#MagicWandApplyButton {
     padding: 2px 7px;
 }
 QFrame#FloatingOptionPanel[density="mini"] QPushButton#RegionCutModeButton,
+QFrame#FloatingOptionPanel[density="mini"] QPushButton#BrushEraserButton,
 QFrame#FloatingOptionPanel[density="mini"] QPushButton#RegionCutSwitchButton,
 QFrame#FloatingOptionPanel[density="mini"] QPushButton#RegionCutApplyButton {
     font-size: 11px;

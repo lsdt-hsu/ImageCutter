@@ -43,7 +43,7 @@ class RadialMenuWidget(QWidget):
     TOOLBAR_CARD_PAD = 7
     TOOLBAR_ROW_GAP = 8
     TOOLBAR_SHADOW_PAD = 6
-    TOOLBAR_MAX_COLS = 6
+    TOOLBAR_MAX_COLS = 7
 
     _INNER_COLOR = '#4f46e5'
     _PAGE_COLOR = '#0284c7'
