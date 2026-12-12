@@ -1259,6 +1259,7 @@ class MainWindow(QMainWindow):
         if app_inst is not None:
             app_inst.removeEventFilter(self)
         self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
+        self.image_display.clear_caches()
         self.source_sidebar.stop_loader()
         self.export_sidebar.stop_loader()
         self.state.set_temp_image(None)

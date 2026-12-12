@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
 
 from src.constants import (
     BRUSH_MAX_SIZE,
+    BRUSH_MASK_TILE_SIZE,
     BRUSH_MIN_SIZE,
     BRUSH_SHAPE_ROUND,
     BRUSH_SHAPE_SQUARE,
@@ -36,6 +37,7 @@ from src.constants import (
     VALID_BRUSH_SHAPES,
 )
 from src.cutters.base import CanvasContext, Cutter, MaskItem
+from src.cutters.helpers import get_painter_visible_rect
 from src.i18n import t
 
 
@@ -207,9 +209,21 @@ class BrushMaskItem(MaskItem):
         ly0 = math.floor(min_y * scale)
         lx1 = math.ceil(max_x * scale)
         ly1 = math.ceil(max_y * scale)
-        layer_w = lx1 - lx0
-        layer_h = ly1 - ly0
-        if layer_w <= 0 or layer_h <= 0:
+
+        vis = get_painter_visible_rect(painter)
+        if vis is not None:
+            if vis.isEmpty():
+                return
+            vis_x0 = math.floor(vis.left() - margin_offset)
+            vis_y0 = math.floor(vis.top() - margin_offset)
+            vis_x1 = math.ceil(vis.right() - margin_offset)
+            vis_y1 = math.ceil(vis.bottom() - margin_offset)
+            lx0 = max(lx0, vis_x0)
+            ly0 = max(ly0, vis_y0)
+            lx1 = min(lx1, vis_x1)
+            ly1 = min(ly1, vis_y1)
+
+        if lx1 <= lx0 or ly1 <= ly0:
             return
 
         is_transparent = self.transparent if transparent is None else bool(transparent)
@@ -220,95 +234,133 @@ class BrushMaskItem(MaskItem):
         c.setAlpha(255)
         draw_color = QColor(0, 0, 0, 255) if is_transparent else c
 
-        layer = QImage(layer_w, layer_h, QImage.Format.Format_ARGB32_Premultiplied)
-        layer.fill(Qt.GlobalColor.transparent)
+        stroke_entries: list[
+            tuple[BrushStroke, str, float, float, float, float, float, float]
+        ] = []
+        for stroke in self.strokes:
+            if not stroke.points:
+                continue
+            size = _clamp_brush_size(stroke.size)
+            shape = _normalize_brush_shape(stroke.shape)
+            diameter = size * scale
+            radius = diameter / 2.0
+            pad = radius + 2.0
+            xs = [p[0] for p in stroke.points]
+            ys = [p[1] for p in stroke.points]
+            sx0 = (min(xs) + 0.5) * scale - pad
+            sy0 = (min(ys) + 0.5) * scale - pad
+            sx1 = (max(xs) + 0.5) * scale + pad
+            sy1 = (max(ys) + 0.5) * scale + pad
+            stroke_entries.append((stroke, shape, diameter, radius, sx0, sy0, sx1, sy1))
 
-        lp = QPainter(layer)
-        try:
-            for stroke in self.strokes:
-                if not stroke.points:
-                    continue
-                size = _clamp_brush_size(stroke.size)
-                shape = _normalize_brush_shape(stroke.shape)
-                diameter = size * scale
-                radius = diameter / 2.0
+        if not stroke_entries:
+            return
 
-                pts = [
-                    QPointF((px + 0.5) * scale - lx0, (py + 0.5) * scale - ly0)
-                    for px, py in stroke.points
-                ]
-
-                if stroke.eraser:
-                    lp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
-                    stroke_color = QColor(0, 0, 0, 0)
-                else:
-                    lp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-                    stroke_color = draw_color
-
-                if shape == BRUSH_SHAPE_SQUARE:
-                    lp.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-                    lp.setPen(Qt.PenStyle.NoPen)
-                    lp.setBrush(QBrush(stroke_color))
-                    if len(pts) == 1:
-                        pt = pts[0]
-                        lp.drawRect(
-                            QRectF(
-                                pt.x() - radius,
-                                pt.y() - radius,
-                                diameter,
-                                diameter,
-                            )
-                        )
-                    else:
-                        for i in range(len(pts) - 1):
-                            p0, p1 = pts[i], pts[i + 1]
-                            poly = _square_segment_polygon(
-                                p0.x(), p0.y(), p1.x(), p1.y(), radius
-                            )
-                            lp.drawPolygon(poly)
-                else:
-                    use_aa = diameter > 1.5
-                    lp.setRenderHint(QPainter.RenderHint.Antialiasing, use_aa)
-                    if len(pts) == 1:
-                        lp.setPen(Qt.PenStyle.NoPen)
-                        lp.setBrush(QBrush(stroke_color))
-                        if not use_aa:
-                            pt = pts[0]
-                            lp.drawRect(
-                                QRectF(
-                                    pt.x() - radius,
-                                    pt.y() - radius,
-                                    diameter,
-                                    diameter,
-                                )
-                            )
-                        else:
-                            lp.drawEllipse(pts[0], radius, radius)
-                    else:
-                        pen = QPen(
-                            stroke_color,
-                            diameter,
-                            Qt.PenStyle.SolidLine,
-                            Qt.PenCapStyle.RoundCap,
-                            Qt.PenJoinStyle.RoundJoin,
-                        )
-                        lp.setPen(pen)
-                        lp.setBrush(Qt.BrushStyle.NoBrush)
-                        path = QPainterPath(pts[0])
-                        for pt in pts[1:]:
-                            path.lineTo(pt)
-                        lp.drawPath(path)
-        finally:
-            lp.end()
-
+        tile_step = max(1, int(BRUSH_MASK_TILE_SIZE))
         painter.save()
         if is_transparent:
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
         else:
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setOpacity(clamped_alpha / 255.0)
-        painter.drawImage(QPointF(margin_offset + lx0, margin_offset + ly0), layer)
-        painter.restore()
+
+        try:
+            for ty0 in range(ly0, ly1, tile_step):
+                ty1 = min(ly1, ty0 + tile_step)
+                tile_h = ty1 - ty0
+                if tile_h <= 0:
+                    continue
+                for tx0 in range(lx0, lx1, tile_step):
+                    tx1 = min(lx1, tx0 + tile_step)
+                    tile_w = tx1 - tx0
+                    if tile_w <= 0:
+                        continue
+
+                    overlapping = [
+                        entry
+                        for entry in stroke_entries
+                        if entry[6] >= tx0 and entry[4] <= tx1 and entry[7] >= ty0 and entry[5] <= ty1
+                    ]
+                    if not any(not entry[0].eraser for entry in overlapping):
+                        continue
+
+                    layer = QImage(tile_w, tile_h, QImage.Format.Format_ARGB32_Premultiplied)
+                    layer.fill(Qt.GlobalColor.transparent)
+
+                    lp = QPainter(layer)
+                    try:
+                        for stroke, shape, diameter, radius, _sx0, _sy0, _sx1, _sy1 in overlapping:
+                            pts = [
+                                QPointF((px + 0.5) * scale - tx0, (py + 0.5) * scale - ty0)
+                                for px, py in stroke.points
+                            ]
+
+                            if stroke.eraser:
+                                lp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+                                stroke_color = QColor(0, 0, 0, 0)
+                            else:
+                                lp.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+                                stroke_color = draw_color
+
+                            if shape == BRUSH_SHAPE_SQUARE:
+                                lp.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                                lp.setPen(Qt.PenStyle.NoPen)
+                                lp.setBrush(QBrush(stroke_color))
+                                if len(pts) == 1:
+                                    pt = pts[0]
+                                    lp.drawRect(
+                                        QRectF(
+                                            pt.x() - radius,
+                                            pt.y() - radius,
+                                            diameter,
+                                            diameter,
+                                        )
+                                    )
+                                else:
+                                    for i in range(len(pts) - 1):
+                                        p0, p1 = pts[i], pts[i + 1]
+                                        poly = _square_segment_polygon(
+                                            p0.x(), p0.y(), p1.x(), p1.y(), radius
+                                        )
+                                        lp.drawPolygon(poly)
+                            else:
+                                use_aa = diameter > 1.5
+                                lp.setRenderHint(QPainter.RenderHint.Antialiasing, use_aa)
+                                if len(pts) == 1:
+                                    lp.setPen(Qt.PenStyle.NoPen)
+                                    lp.setBrush(QBrush(stroke_color))
+                                    if not use_aa:
+                                        pt = pts[0]
+                                        lp.drawRect(
+                                            QRectF(
+                                                pt.x() - radius,
+                                                pt.y() - radius,
+                                                diameter,
+                                                diameter,
+                                            )
+                                        )
+                                    else:
+                                        lp.drawEllipse(pts[0], radius, radius)
+                                else:
+                                    pen = QPen(
+                                        stroke_color,
+                                        diameter,
+                                        Qt.PenStyle.SolidLine,
+                                        Qt.PenCapStyle.RoundCap,
+                                        Qt.PenJoinStyle.RoundJoin,
+                                    )
+                                    lp.setPen(pen)
+                                    lp.setBrush(Qt.BrushStyle.NoBrush)
+                                    path = QPainterPath(pts[0])
+                                    for pt in pts[1:]:
+                                        path.lineTo(pt)
+                                    lp.drawPath(path)
+                    finally:
+                        lp.end()
+
+                    painter.drawImage(QPointF(margin_offset + tx0, margin_offset + ty0), layer)
+        finally:
+            painter.restore()
 
 
 class _BrushSizeSpinBox(QSpinBox):

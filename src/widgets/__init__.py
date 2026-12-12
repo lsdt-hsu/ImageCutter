@@ -1,4 +1,5 @@
 # ImageCutter src/widgets package
+from .canvas_cache import CanvasTileCache
 from .image_display import ImageDisplayLabel, ImageScrollArea
 from .thumbnail import (
     ThumbnailCache,

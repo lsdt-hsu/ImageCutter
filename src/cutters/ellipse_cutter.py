@@ -20,6 +20,7 @@ from src.cutters.helpers import (
     RegionCutControlWidget,
     configure_mask_painter,
     draw_cross_marker,
+    get_invert_outer_rect,
     normalize_inclusive_rect,
     normalize_points,
 )
@@ -70,7 +71,7 @@ class EllipseMaskItem(MaskItem):
         if self.invert:
             path = QPainterPath()
             path.setFillRule(Qt.FillRule.OddEvenFill)
-            path.addRect(QRectF(-1000000.0, -1000000.0, 2000000.0, 2000000.0))
+            path.addRect(get_invert_outer_rect(painter))
             path.addEllipse(bounds)
             painter.drawPath(path)
         else:

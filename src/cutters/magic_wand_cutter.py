@@ -27,7 +27,7 @@ from src.constants import (
     MAGIC_WAND_MIN_TOLERANCE,
 )
 from src.cutters.base import CanvasContext, Cutter, MaskItem
-from src.cutters.helpers import draw_cross_marker
+from src.cutters.helpers import draw_cross_marker, get_painter_visible_rect
 from src.i18n import t
 
 try:
@@ -297,11 +297,12 @@ def build_outline_image(bbox: tuple[int, int, int, int], mask_data: bytes) -> Op
             | (~padded[1 : h + 1, 2 : w + 2])
         )
         # 外框深底：本身為 0 且 4-鄰居有 1
+        padded2 = np.pad(padded, 1, mode="constant")
         outer_halo = (~padded) & (
-            np.pad(padded, 1, mode="constant")[0:out_h, 1 : out_w + 1]
-            | np.pad(padded, 1, mode="constant")[2 : out_h + 2, 1 : out_w + 1]
-            | np.pad(padded, 1, mode="constant")[1 : out_h + 1, 0:out_w]
-            | np.pad(padded, 1, mode="constant")[1 : out_h + 1, 2 : out_w + 2]
+            padded2[0:out_h, 1 : out_w + 1]
+            | padded2[2 : out_h + 2, 1 : out_w + 1]
+            | padded2[1 : out_h + 1, 0:out_w]
+            | padded2[1 : out_h + 1, 2 : out_w + 2]
         )
         out_arr = np.zeros((out_h, out_w), dtype=np.uint8)
         out_arr[outer_halo] = 1
@@ -369,8 +370,30 @@ class RegionMaskItem(MaskItem):
         transparent: bool | None = None,
     ) -> None:
         left, top, w, h = self.bbox
-        if w <= 0 or h <= 0 or len(self.mask_data) < w * h:
+        if w <= 0 or h <= 0 or len(self.mask_data) < w * h or scale <= 0.0:
             return
+
+        target_rect = QRectF(
+            margin_offset + left * scale,
+            margin_offset + top * scale,
+            w * scale,
+            h * scale,
+        )
+        src_rect = QRectF(0.0, 0.0, float(w), float(h))
+        vis = get_painter_visible_rect(painter)
+        if vis is not None:
+            draw_target = target_rect.intersected(vis)
+            if draw_target.isEmpty():
+                return
+            sx0 = max(0.0, (draw_target.left() - target_rect.left()) / scale)
+            sy0 = max(0.0, (draw_target.top() - target_rect.top()) / scale)
+            sx1 = min(float(w), (draw_target.right() - target_rect.left()) / scale)
+            sy1 = min(float(h), (draw_target.bottom() - target_rect.top()) / scale)
+            if sx1 <= sx0 or sy1 <= sy0:
+                return
+            src_rect = QRectF(sx0, sy0, sx1 - sx0, sy1 - sy0)
+        else:
+            draw_target = target_rect
 
         clamped_alpha = max(0, min(255, int(alpha)))
         is_transparent = self.transparent if transparent is None else bool(transparent)
@@ -378,6 +401,7 @@ class RegionMaskItem(MaskItem):
 
         mask_img = QImage(self.mask_data, w, h, w, QImage.Format.Format_Indexed8)
         painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         if is_transparent:
             mask_img.setColorTable([qRgba(0, 0, 0, 0), qRgba(0, 0, 0, clamped_alpha)])
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
@@ -390,13 +414,7 @@ class RegionMaskItem(MaskItem):
             )
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
-        target_rect = QRectF(
-            margin_offset + left * scale,
-            margin_offset + top * scale,
-            w * scale,
-            h * scale,
-        )
-        painter.drawImage(target_rect, mask_img)
+        painter.drawImage(draw_target, mask_img, src_rect)
         painter.restore()
 
 
@@ -853,7 +871,7 @@ class MagicWandCutter(Cutter):
             return
 
         scale = ctx.scale()
-        if self._outline_image is not None and self._draft_mask is not None:
+        if self._outline_image is not None and self._draft_mask is not None and scale > 0.0:
             left, top, w, h = self._draft_mask.bbox
             target = QRectF(
                 8.0 + (left - 1) * scale,
@@ -861,9 +879,31 @@ class MagicWandCutter(Cutter):
                 (w + 2) * scale,
                 (h + 2) * scale,
             )
-            painter.save()
-            painter.drawImage(target, self._outline_image)
-            painter.restore()
+            out_w = float(self._outline_image.width())
+            out_h = float(self._outline_image.height())
+            src_rect = QRectF(0.0, 0.0, out_w, out_h)
+            vis = get_painter_visible_rect(painter)
+            if vis is not None:
+                draw_target = target.intersected(vis)
+                if draw_target.isEmpty():
+                    draw_target = None
+                else:
+                    sx0 = max(0.0, (draw_target.left() - target.left()) / scale)
+                    sy0 = max(0.0, (draw_target.top() - target.top()) / scale)
+                    sx1 = min(out_w, (draw_target.right() - target.left()) / scale)
+                    sy1 = min(out_h, (draw_target.bottom() - target.top()) / scale)
+                    if sx1 <= sx0 or sy1 <= sy0:
+                        draw_target = None
+                    else:
+                        src_rect = QRectF(sx0, sy0, sx1 - sx0, sy1 - sy0)
+            else:
+                draw_target = target
+
+            if draw_target is not None:
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                painter.drawImage(draw_target, self._outline_image, src_rect)
+                painter.restore()
 
         w_seed = ctx.image_to_widget(self.seed_point)
         draw_cross_marker(painter, int(round(w_seed.x())), int(round(w_seed.y())))

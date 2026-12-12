@@ -19,6 +19,7 @@ from src.cutters.helpers import (
     EDGE_HIT_TOLERANCE,
     RegionCutControlWidget,
     configure_mask_painter,
+    get_invert_outer_rect,
 )
 from src.i18n import t
 
@@ -64,7 +65,7 @@ class PolygonMaskItem(MaskItem):
         if self.invert:
             path = QPainterPath()
             path.setFillRule(Qt.FillRule.OddEvenFill)
-            path.addRect(QRectF(-1000000.0, -1000000.0, 2000000.0, 2000000.0))
+            path.addRect(get_invert_outer_rect(painter))
             path.addPolygon(poly)
             path.closeSubpath()
             painter.drawPath(path)

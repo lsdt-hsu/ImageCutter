@@ -37,6 +37,10 @@ from PyQt6.QtCore import (
 )
 
 from src.constants import (
+    CANVAS_PREVIEW_SCRATCH_TILE_SIZE,
+    CANVAS_SMOOTH_DOWNSCALE_MAX_PIXELS,
+    CANVAS_TILE_CACHE_MAX_BYTES,
+    CANVAS_TILE_SIZE,
     CHECKERBOARD_TILE_SIZE,
     CHECKERBOARD_COLOR_LIGHT,
     CHECKERBOARD_COLOR_DARK,
@@ -51,9 +55,13 @@ from src.constants import (
     CROP_BORDER_MARCH_STEP,
     CROP_BORDER_MARCH_INTERVAL_MS,
     CROP_BORDER_POST_DRAG_HOLD_MS,
+    ZOOM_MAX_SCALE,
+    ZOOM_PIXEL_SNAP_SCALE,
+    ZOOM_SMALL_IMAGE_MIN_SCALE,
+    ZOOM_WHEEL_STEP_FACTOR,
 )
 from src.editor_state import EditorState, ToolMode
-from src.cutters.base import CanvasContext
+from src.cutters.base import CanvasContext, MaskItem
 from src.cutters.helpers import (
     BoxHandleHelper,
     EDGE_HIT_TOLERANCE,
@@ -62,6 +70,7 @@ from src.cutters.helpers import (
     normalize_points,
 )
 from src.i18n import t
+from src.widgets.canvas_cache import CanvasTileCache
 
 
 # Custom widget to hold and resize the main image dynamically
@@ -84,8 +93,13 @@ class ImageDisplayLabel(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.original_pixmap = None
         self._scaled_pixmap = None
-        self._composited_cache: QImage | None = None
-        self._composited_cache_key = None
+        self._display_width: int = 0
+        self._display_height: int = 0
+        self.max_zoom_scale: float = ZOOM_MAX_SCALE
+        self._tile_cache = CanvasTileCache(
+            tile_size=CANVAS_TILE_SIZE,
+            max_bytes=CANVAS_TILE_CACHE_MAX_BYTES,
+        )
         self._checkerboard_brush: QBrush | None = None
         self.zoom_progress = 0.0
         self.setText(t("canvas.empty_placeholder"))
@@ -188,14 +202,22 @@ class ImageDisplayLabel(QLabel):
     def set_canvas_context(self, ctx: Optional[CanvasContext]) -> None:
         self.canvas_context = ctx
 
+    @property
+    def display_size(self) -> QSize:
+        return QSize(self._display_width, self._display_height)
+
+    def clear_caches(self) -> None:
+        self._scaled_pixmap = None
+        self._tile_cache.clear()
+
     def set_pixmap(self, pixmap, *, sync_temp_image: bool = True):
         if self.original_pixmap is not None:
             _old = self.original_pixmap
             self.original_pixmap = None
             del _old  # 強制觸發 C++ 端 pixel buffer 釋放
-        self._scaled_pixmap = None
-        self._composited_cache = None
-        self._composited_cache_key = None
+        self.clear_caches()
+        self._display_width = 0
+        self._display_height = 0
         self.original_pixmap = pixmap
 
         if sync_temp_image:
@@ -248,27 +270,61 @@ class ImageDisplayLabel(QLabel):
         self._ignore_next_left_release = False
         self._stop_crop_march_timers(reset_offset=True)
 
+    def _get_viewport_content_size(self) -> tuple[int, int]:
+        viewport = self.parent()
+        if viewport:
+            return viewport.width() - 16, viewport.height() - 16
+        return 384, 284
+
+    def get_zoom_bounds(self) -> tuple[float, float, float]:
+        """回傳目前影像與可視畫布的 (R_min, S_min, S_max) 倍率邊界。"""
+        max_s = max(ZOOM_SMALL_IMAGE_MIN_SCALE, float(self.max_zoom_scale))
+        if not self.original_pixmap or self.original_pixmap.isNull():
+            return 1.0, 1.0, max_s
+        I_w = self.original_pixmap.width()
+        I_h = self.original_pixmap.height()
+        L_w, L_h = self._get_viewport_content_size()
+        if L_w <= 0 or L_h <= 0 or I_w <= 0 or I_h <= 0:
+            return 1.0, 1.0, max_s
+        R_min = min(L_w / I_w, L_h / I_h)
+        S_min = min(R_min, ZOOM_SMALL_IMAGE_MIN_SCALE)
+        S_max = max(S_min, float(self.max_zoom_scale))
+        return R_min, S_min, S_max
+
+    @staticmethod
+    def scale_for_progress(progress: float, s_min: float, s_max: float) -> float:
+        if s_max <= s_min or s_min <= 0.0:
+            return s_min
+        p = max(0.0, min(1.0, float(progress)))
+        if p <= 0.0:
+            return s_min
+        if p >= 1.0:
+            return s_max
+        return s_min * ((s_max / s_min) ** p)
+
+    @staticmethod
+    def progress_for_scale(scale: float, s_min: float, s_max: float) -> float:
+        if s_max <= s_min or s_min <= 0.0:
+            return 0.0
+        if scale <= s_min:
+            return 0.0
+        if scale >= s_max:
+            return 1.0
+        return max(0.0, min(1.0, math.log(scale / s_min) / math.log(s_max / s_min)))
+
     def reset_zoom(self):
         if self.original_pixmap and not self.original_pixmap.isNull():
-            viewport = self.parent()
-            if viewport:
-                L_w = viewport.width() - 16
-                L_h = viewport.height() - 16
-                I_w = self.original_pixmap.width()
-                I_h = self.original_pixmap.height()
-                if L_w > 0 and L_h > 0 and I_w > 0 and I_h > 0:
-                    R_min = min(L_w / I_w, L_h / I_h)
-                    self.zoom_progress = 0.0 if R_min < 1.0 else 1.0
-                else:
-                    self.zoom_progress = 0.0
-            else:
-                self.zoom_progress = 0.0
+            R_min, S_min, S_max = self.get_zoom_bounds()
+            init_scale = min(R_min, S_max)
+            self.zoom_progress = self.progress_for_scale(init_scale, S_min, S_max)
         else:
             self.zoom_progress = 0.0
 
     def get_current_scale(self) -> float:
         if not self.original_pixmap or self.original_pixmap.isNull() or self.original_pixmap.width() <= 0:
             return 1.0
+        if self._display_width > 0:
+            return self._display_width / self.original_pixmap.width()
         return (self.width() - 16) / self.original_pixmap.width()
 
     def image_size(self) -> tuple[int, int]:
@@ -277,11 +333,11 @@ class ImageDisplayLabel(QLabel):
         return self.original_pixmap.width(), self.original_pixmap.height()
 
     def _widget_to_image_point(self, pos: QPointF) -> QPoint:
-        scale = self.get_current_scale()
+        scale_x, scale_y = self._get_display_scales()
         img_x = pos.x() - 8.0
         img_y = pos.y() - 8.0
-        orig_x = int(round(img_x / scale))
-        orig_y = int(round(img_y / scale))
+        orig_x = int(math.floor(img_x / scale_x + 1e-9)) if scale_x > 0 else 0
+        orig_y = int(math.floor(img_y / scale_y + 1e-9)) if scale_y > 0 else 0
         orig_x = max(0, min(orig_x, self.original_pixmap.width() - 1))
         orig_y = max(0, min(orig_y, self.original_pixmap.height() - 1))
         return QPoint(orig_x, orig_y)
@@ -295,14 +351,14 @@ class ImageDisplayLabel(QLabel):
         if (
             self.original_pixmap is not None
             and not self.original_pixmap.isNull()
-            and self._scaled_pixmap is not None
-            and not self._scaled_pixmap.isNull()
             and self.original_pixmap.width() > 0
             and self.original_pixmap.height() > 0
+            and self._display_width > 0
+            and self._display_height > 0
         ):
             return (
-                self._scaled_pixmap.width() / self.original_pixmap.width(),
-                self._scaled_pixmap.height() / self.original_pixmap.height(),
+                self._display_width / self.original_pixmap.width(),
+                self._display_height / self.original_pixmap.height(),
             )
         scale = self.get_current_scale()
         return scale, scale
@@ -319,8 +375,8 @@ class ImageDisplayLabel(QLabel):
         )
 
     def _image_to_widget_point(self, pt: QPoint) -> QPointF:
-        scale = self.get_current_scale()
-        return QPointF(8.0 + pt.x() * scale, 8.0 + pt.y() * scale)
+        scale_x, scale_y = self._get_display_scales()
+        return QPointF(8.0 + pt.x() * scale_x, 8.0 + pt.y() * scale_y)
 
     def _hit_test_crop_box(self, pos: QPointF) -> Optional[str]:
         if (
@@ -453,7 +509,16 @@ class ImageDisplayLabel(QLabel):
         region = region.united(QRect(outer_l, inner_bottom - pad, outer_r - outer_l, bw + 2 * pad))
         region = region.united(QRect(outer_l, outer_t, bw + 2 * pad, outer_b - outer_t))
         region = region.united(QRect(inner_right - pad, outer_t, bw + 2 * pad, outer_b - outer_t))
-        return region.intersected(QRegion(self.rect()))
+        visible_bounds = QRect(self.rect())
+        scroll_area = self._get_scroll_area()
+        if scroll_area is not None:
+            vp = scroll_area.viewport()
+            if vp is not None and vp.width() > 0 and vp.height() > 0:
+                vp_in_widget = QRect(self.mapFrom(vp, QPoint(0, 0)), vp.size())
+                visible_bounds = visible_bounds.intersected(vp_in_widget)
+        if visible_bounds.isEmpty():
+            return QRegion()
+        return region.intersected(QRegion(visible_bounds))
 
     def _on_crop_march_tick(self) -> None:
         if not self._should_march_crop_border():
@@ -462,8 +527,9 @@ class ImageDisplayLabel(QLabel):
         period = float(sum(CROP_BORDER_DASH_PATTERN))
         self._crop_dash_offset = (self._crop_dash_offset - CROP_BORDER_MARCH_STEP) % period
         region = self._crop_border_update_region()
-        if region is not None and not region.isEmpty():
-            self.update(region)
+        if region is not None:
+            if not region.isEmpty():
+                self.update(region)
         else:
             self.update()
 
@@ -582,42 +648,52 @@ class ImageDisplayLabel(QLabel):
 
     def update_image(self):
         if self.original_pixmap and not self.original_pixmap.isNull():
-            viewport = self.parent()
-            if viewport:
-                L_w = viewport.width() - 16
-                L_h = viewport.height() - 16
-            else:
-                L_w, L_h = 384, 284
             I_w = self.original_pixmap.width()
             I_h = self.original_pixmap.height()
+            L_w, L_h = self._get_viewport_content_size()
 
             if L_w > 0 and L_h > 0 and I_w > 0 and I_h > 0:
-                R_min = min(L_w / I_w, L_h / I_h)
-                S_min = min(R_min, 1.0)
-                S_max = max(R_min, 1.0)
+                R_min, S_min, S_max = self.get_zoom_bounds()
+                scale = self.scale_for_progress(self.zoom_progress, S_min, S_max)
 
-                if S_max > S_min:
-                    scale = S_min + self.zoom_progress * (S_max - S_min)
-                else:
-                    scale = S_min
-
-                target_w = max(1, int(I_w * scale))
-                target_h = max(1, int(I_h * scale))
-
-                self.setFixedSize(target_w + 16, target_h + 16)
-
-                scaled = self.original_pixmap.scaled(
-                    target_w,
-                    target_h,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation
-                )
-                self._scaled_pixmap = scaled
+                target_w = max(1, int(round(I_w * scale)))
+                target_h = max(1, int(round(I_h * scale)))
+                if scale <= R_min + 1e-9:
+                    target_w = max(1, min(target_w, L_w))
+                    target_h = max(1, min(target_h, L_h))
             else:
-                self._scaled_pixmap = self.original_pixmap
+                scale = 1.0
+                target_w = max(1, I_w)
+                target_h = max(1, I_h)
 
-            self._composited_cache = None
-            self._composited_cache_key = None
+            size_changed = (target_w != self._display_width) or (target_h != self._display_height)
+            self._display_width = target_w
+            self._display_height = target_h
+            self.setFixedSize(target_w + 16, target_h + 16)
+
+            use_downscale_cache = (
+                scale < 1.0
+                and (target_w < I_w or target_h < I_h)
+                and (target_w * target_h) <= CANVAS_SMOOTH_DOWNSCALE_MAX_PIXELS
+            )
+            if use_downscale_cache:
+                if (
+                    self._scaled_pixmap is None
+                    or self._scaled_pixmap.isNull()
+                    or self._scaled_pixmap.width() != target_w
+                    or self._scaled_pixmap.height() != target_h
+                ):
+                    self._scaled_pixmap = self.original_pixmap.scaled(
+                        target_w,
+                        target_h,
+                        Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+            else:
+                self._scaled_pixmap = None
+
+            if size_changed:
+                self._tile_cache.clear()
             self.update()
             self.overlay_layout_changed.emit()
 
@@ -633,25 +709,25 @@ class ImageDisplayLabel(QLabel):
             del _old
         self.original_pixmap = new_pm
 
-        if self._scaled_pixmap is not None and not self._scaled_pixmap.isNull():
-            target_w = self._scaled_pixmap.width()
-            target_h = self._scaled_pixmap.height()
-            if target_w == new_pm.width() and target_h == new_pm.height():
-                self._scaled_pixmap = new_pm
-            elif target_w > 0 and target_h > 0:
-                self._scaled_pixmap = new_pm.scaled(
-                    target_w,
-                    target_h,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            else:
-                self._scaled_pixmap = new_pm
+        target_w = self._display_width if self._display_width > 0 else new_pm.width()
+        target_h = self._display_height if self._display_height > 0 else new_pm.height()
+        scale = target_w / new_pm.width() if new_pm.width() > 0 else 1.0
+        use_downscale_cache = (
+            scale < 1.0
+            and (target_w < new_pm.width() or target_h < new_pm.height())
+            and (target_w * target_h) <= CANVAS_SMOOTH_DOWNSCALE_MAX_PIXELS
+        )
+        if use_downscale_cache and target_w > 0 and target_h > 0:
+            self._scaled_pixmap = new_pm.scaled(
+                target_w,
+                target_h,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
         else:
-            self._scaled_pixmap = new_pm
+            self._scaled_pixmap = None
 
-        self._composited_cache = None
-        self._composited_cache_key = None
+        self._tile_cache.clear()
         self._synced_temp_image_version = self.state.temp_image_version
 
     def refresh_base_from_temp_image(self) -> None:
@@ -674,94 +750,241 @@ class ImageDisplayLabel(QLabel):
             self._checkerboard_brush = QBrush(pm)
         return self._checkerboard_brush
 
-    def _get_composited_image(self, scale: float) -> QImage:
-        """取得離屏合成（縮放原圖 + 所有已套用遮罩）的快取 QImage，確保透明遮罩可正確透出下方棋盤格。"""
+    def _ensure_tile_cache_generation(self) -> None:
+        if self.state.has_temp_image and self._synced_temp_image_version != self.state.temp_image_version:
+            self._sync_base_pixmap_from_temp_image()
+        mask_sig = tuple(m.cache_key() for m in self.state.applied_masks)
+        gen_key = (
+            id(self.original_pixmap),
+            self._synced_temp_image_version,
+            self._display_width,
+            self._display_height,
+            mask_sig,
+        )
+        self._tile_cache.set_generation(gen_key)
+
+    def _render_tile(self, tile_rect: QRect, scale: float) -> QImage:
+        """離屏合成單一畫布格塊（底圖切片 + 所有已套用遮罩）。"""
+        tile_w = tile_rect.width()
+        tile_h = tile_rect.height()
+        tile = QImage(tile_w, tile_h, QImage.Format.Format_ARGB32_Premultiplied)
+        tile.fill(Qt.GlobalColor.transparent)
+
+        p = QPainter(tile)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            if self._scaled_pixmap is not None and not self._scaled_pixmap.isNull():
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                p.drawPixmap(
+                    QRectF(0.0, 0.0, float(tile_w), float(tile_h)),
+                    self._scaled_pixmap,
+                    QRectF(tile_rect),
+                )
+            elif self.original_pixmap is not None and not self.original_pixmap.isNull():
+                scale_x, scale_y = self._get_display_scales()
+                smooth = (scale < 1.0) or (1.0 < scale < ZOOM_PIXEL_SNAP_SCALE)
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
+                src_rect = QRectF(
+                    tile_rect.x() / scale_x,
+                    tile_rect.y() / scale_y,
+                    tile_rect.width() / scale_x,
+                    tile_rect.height() / scale_y,
+                )
+                p.drawPixmap(
+                    QRectF(0.0, 0.0, float(tile_w), float(tile_h)),
+                    self.original_pixmap,
+                    src_rect,
+                )
+
+            if self.state.applied_masks:
+                tx = float(tile_rect.x())
+                ty = float(tile_rect.y())
+                p.translate(-tx, -ty)
+                p.setClipRect(QRectF(tx, ty, float(tile_w), float(tile_h)))
+                for mask in self.state.applied_masks:
+                    mask.draw(p, alpha=255, scale=scale, margin_offset=0.0)
+        finally:
+            p.end()
+        return tile
+
+    def _paint_composited_tiles(
+        self,
+        painter: QPainter,
+        display_region: QRect,
+        scale: float,
+        *,
+        dest_offset: QPointF,
+    ) -> None:
+        """僅渲染並繪製與 display_region 相交的快取格塊至 painter。"""
+        self._ensure_tile_cache_generation()
+        disp_w = self._display_width
+        disp_h = self._display_height
+        for col, row, tile_rect in self._tile_cache.iter_tile_rects(display_region, disp_w, disp_h):
+            tile = self._tile_cache.get(col, row)
+            if tile is None:
+                tile = self._render_tile(tile_rect, scale)
+                self._tile_cache.put(col, row, tile)
+            inter = tile_rect.intersected(display_region)
+            if inter.isEmpty():
+                continue
+            src_sub = QRectF(
+                float(inter.x() - tile_rect.x()),
+                float(inter.y() - tile_rect.y()),
+                float(inter.width()),
+                float(inter.height()),
+            )
+            dst_pos = QPointF(dest_offset.x() + inter.x(), dest_offset.y() + inter.y())
+            painter.drawImage(dst_pos, tile, src_sub)
+
+    def _paint_transparent_preview(
+        self,
+        painter: QPainter,
+        display_region: QRect,
+        scale: float,
+        preview_mask: MaskItem,
+        preview_alpha: int,
+    ) -> None:
+        """以有界暫存區塊合成透明預覽遮罩，避免高倍率縮放下配置整張圖層。"""
+        chunk_step = max(1, int(CANVAS_PREVIEW_SCRATCH_TILE_SIZE))
+        x0, y0 = display_region.left(), display_region.top()
+        x1, y1 = x0 + display_region.width(), y0 + display_region.height()
+        for cy0 in range(y0, y1, chunk_step):
+            cy1 = min(y1, cy0 + chunk_step)
+            ch = cy1 - cy0
+            for cx0 in range(x0, x1, chunk_step):
+                cx1 = min(x1, cx0 + chunk_step)
+                cw = cx1 - cx0
+                chunk_rect = QRect(cx0, cy0, cw, ch)
+                scratch = QImage(cw, ch, QImage.Format.Format_ARGB32_Premultiplied)
+                scratch.fill(Qt.GlobalColor.transparent)
+                sp = QPainter(scratch)
+                try:
+                    sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    self._paint_composited_tiles(
+                        sp,
+                        chunk_rect,
+                        scale,
+                        dest_offset=QPointF(-float(cx0), -float(cy0)),
+                    )
+                    sp.translate(-float(cx0), -float(cy0))
+                    sp.setClipRect(QRectF(float(cx0), float(cy0), float(cw), float(ch)))
+                    preview_mask.draw(
+                        sp,
+                        alpha=preview_alpha,
+                        scale=scale,
+                        margin_offset=0.0,
+                        transparent=True,
+                    )
+                finally:
+                    sp.end()
+                painter.drawImage(QPointF(8.0 + cx0, 8.0 + cy0), scratch)
+
+    def _get_composited_image(self, scale: float, region: Optional[QRect] = None) -> QImage:
+        """取得離屏合成（縮放原圖 + 所有已套用遮罩）的 QImage（支援局部區域取樣與既有測試相容）。"""
         if self.state.has_temp_image and self._synced_temp_image_version != self.state.temp_image_version:
             self._sync_base_pixmap_from_temp_image()
 
-        base_pm = self._scaled_pixmap
-        mask_sig = tuple(m.cache_key() for m in self.state.applied_masks)
-        cache_key = (id(base_pm), self._synced_temp_image_version, base_pm.width(), base_pm.height(), mask_sig)
+        disp_w = self._display_width if self._display_width > 0 else (
+            self.original_pixmap.width() if self.original_pixmap else 0
+        )
+        disp_h = self._display_height if self._display_height > 0 else (
+            self.original_pixmap.height() if self.original_pixmap else 0
+        )
+        target_region = (
+            QRect(0, 0, disp_w, disp_h)
+            if region is None
+            else region.intersected(QRect(0, 0, disp_w, disp_h))
+        )
+        if target_region.isEmpty():
+            return QImage()
 
-        if self._composited_cache is not None and self._composited_cache_key == cache_key:
-            return self._composited_cache
-
-        img = QImage(base_pm.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        img = QImage(target_region.size(), QImage.Format.Format_ARGB32_Premultiplied)
         img.fill(Qt.GlobalColor.transparent)
         p = QPainter(img)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.drawPixmap(0, 0, base_pm)
-        for mask in self.state.applied_masks:
-            mask.draw(p, alpha=255, scale=scale, margin_offset=0.0)
-        p.end()
-
-        self._composited_cache = img
-        self._composited_cache_key = cache_key
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._paint_composited_tiles(
+                p,
+                target_region,
+                scale,
+                dest_offset=QPointF(-float(target_region.x()), -float(target_region.y())),
+            )
+        finally:
+            p.end()
         return img
 
     def paintEvent(self, event):
-        if not self.original_pixmap or self.original_pixmap.isNull() or not self._scaled_pixmap:
+        if (
+            not self.original_pixmap
+            or self.original_pixmap.isNull()
+            or self._display_width <= 0
+            or self._display_height <= 0
+        ):
             super().paintEvent(event)
             return
 
         scale = self.get_current_scale()
-        img_w = float(self._scaled_pixmap.width())
-        img_h = float(self._scaled_pixmap.height())
-        img_rect = QRectF(8.0, 8.0, img_w, img_h)
+        img_w = self._display_width
+        img_h = self._display_height
+        full_img_widget_rect = QRect(8, 8, img_w, img_h)
+        dirty_widget_rect = event.rect().intersected(full_img_widget_rect)
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # 0~2 僅裁切在影像區域內繪製，保留外圍 8px 邊距供一般裁切外框顯示
-        painter.save()
-        painter.setClipRect(img_rect)
+        if not dirty_widget_rect.isEmpty():
+            display_region = dirty_widget_rect.translated(-8, -8)
+            vis_img_rect_f = QRectF(dirty_widget_rect)
 
-        # 0. 圖片下方繪製淺灰棋盤格底色（用於辨識原圖與遮罩的透明區）
-        painter.save()
-        painter.setBrushOrigin(8, 8)
-        painter.fillRect(img_rect, self._get_checkerboard_brush())
-        painter.restore()
+            # 0~2 僅裁切在可視髒矩形內的影像區域繪製，保留外圍 8px 邊距供一般裁切外框顯示
+            painter.save()
+            painter.setClipRect(vis_img_rect_f)
 
-        # 1. 準備已套用影像遮罩的離屏圖層（若當前裁切器預覽為透明遮罩，於離屏圖層上做半透明擦除預覽）
-        base_img = self._get_composited_image(scale)
-        cutter = self.state.active_cutter
-        ctx = self.canvas_context
-        preview_mask = None
-        preview_alpha = 178
-        if self.state.is_cutter_mode and cutter is not None and ctx is not None:
-            # 根據裁切器生成遮罩（預覽）
-            preview_mask, preview_alpha = cutter.get_preview_mask(ctx)
+            # 0. 圖片下方繪製淺灰棋盤格底色（用於辨識原圖與遮罩的透明區）
+            painter.save()
+            painter.setBrushOrigin(8, 8)
+            painter.fillRect(vis_img_rect_f, self._get_checkerboard_brush())
+            painter.restore()
 
-        if preview_mask is not None and self.state.mask_transparent:
-            display_img = base_img.copy()
-            p_prev = QPainter(display_img)
-            p_prev.setRenderHint(QPainter.RenderHint.Antialiasing)
-            preview_mask.draw(
-                p_prev,
-                alpha=preview_alpha,
-                scale=scale,
-                margin_offset=0.0,
-                transparent=True,
-            )
-            p_prev.end()
-            painter.drawImage(QPointF(8.0, 8.0), display_img)
-        else:
-            painter.drawImage(QPointF(8.0, 8.0), base_img)
-            if preview_mask is not None:
-                preview_mask.draw(
+            # 1. 準備已套用影像遮罩的格塊圖層（若當前裁切器預覽為透明遮罩，於有界暫存區塊上做半透明擦除預覽）
+            cutter = self.state.active_cutter
+            ctx = self.canvas_context
+            preview_mask = None
+            preview_alpha = 178
+            if self.state.is_cutter_mode and cutter is not None and ctx is not None:
+                # 根據裁切器生成遮罩（預覽）
+                preview_mask, preview_alpha = cutter.get_preview_mask(ctx)
+
+            if preview_mask is not None and self.state.mask_transparent:
+                self._paint_transparent_preview(
                     painter,
-                    alpha=preview_alpha,
-                    scale=scale,
-                    margin_offset=8.0,
-                    color=self.state.mask_color,
-                    transparent=False,
+                    display_region,
+                    scale,
+                    preview_mask,
+                    preview_alpha,
                 )
+            else:
+                self._paint_composited_tiles(
+                    painter,
+                    display_region,
+                    scale,
+                    dest_offset=QPointF(8.0, 8.0),
+                )
+                if preview_mask is not None:
+                    preview_mask.draw(
+                        painter,
+                        alpha=preview_alpha,
+                        scale=scale,
+                        margin_offset=8.0,
+                        color=self.state.mask_color,
+                        transparent=False,
+                    )
 
-        # 2. 由活躍裁切器繪製專屬輔助線、邊框與控制點
-        if self.state.is_cutter_mode and cutter is not None and ctx is not None:
-            cutter.paint_overlay(painter, ctx)
+            # 2. 由活躍裁切器繪製專屬輔助線、邊框與控制點
+            if self.state.is_cutter_mode and cutter is not None and ctx is not None:
+                cutter.paint_overlay(painter, ctx)
 
-        painter.restore()
+            painter.restore()
 
         # 3. 一般選取框（黃黑交錯框，不受 img_rect 裁切，永遠繪製在圖片外緣與最上層）
         if self.state.has_crop_selection:
@@ -976,7 +1199,31 @@ class ImageDisplayLabel(QLabel):
             return
 
         if self.original_pixmap and not self.original_pixmap.isNull():
+            delta = event.angleDelta().y()
+            if delta == 0:
+                event.accept()
+                return
+
+            _, S_min, S_max = self.get_zoom_bounds()
+            old_progress = self.zoom_progress
+            cur_scale = self.scale_for_progress(old_progress, S_min, S_max)
+            next_scale = cur_scale * (ZOOM_WHEEL_STEP_FACTOR ** (delta / 120.0))
+
+            if delta > 0 and next_scale >= S_max * 0.995:
+                new_progress = 1.0
+            elif delta < 0 and next_scale <= S_min * 1.005:
+                new_progress = 0.0
+            else:
+                new_progress = self.progress_for_scale(next_scale, S_min, S_max)
+
+            if abs(new_progress - old_progress) < 1e-12:
+                event.accept()
+                return
+
             scroll_area = self._get_scroll_area()
+            x_viewport = y_viewport = 0.0
+            img_x = img_y = 0.0
+            has_anchor = False
 
             if scroll_area:
                 global_pos = QCursor.pos()
@@ -986,25 +1233,19 @@ class ImageDisplayLabel(QLabel):
 
                 pos_global = scroll_area.viewport().mapToGlobal(pos_in_viewport)
                 pos_in_widget = self.mapFromGlobal(pos_global)
-                x_widget_before = pos_in_widget.x()
-                y_widget_before = pos_in_widget.y()
+                scale_x_before, scale_y_before = self._get_display_scales()
+                if scale_x_before > 0 and scale_y_before > 0:
+                    img_x = (pos_in_widget.x() - 8.0) / scale_x_before
+                    img_y = (pos_in_widget.y() - 8.0) / scale_y_before
+                    has_anchor = True
 
-                w_before = self.width()
-                h_before = self.height()
-
-            delta = event.angleDelta().y()
-            if delta > 0:
-                self.zoom_progress = min(1.0, self.zoom_progress + 0.05)
-            elif delta < 0:
-                self.zoom_progress = max(0.0, self.zoom_progress - 0.05)
+            self.zoom_progress = new_progress
             self.update_image()
 
-            if scroll_area and w_before > 0 and h_before > 0:
-                w_after = self.width()
-                h_after = self.height()
-
-                x_widget_after = x_widget_before * (w_after / w_before)
-                y_widget_after = y_widget_before * (h_after / h_before)
+            if scroll_area and has_anchor:
+                scale_x_after, scale_y_after = self._get_display_scales()
+                x_widget_after = 8.0 + img_x * scale_x_after
+                y_widget_after = 8.0 + img_y * scale_y_after
 
                 h_bar = scroll_area.horizontalScrollBar()
                 v_bar = scroll_area.verticalScrollBar()

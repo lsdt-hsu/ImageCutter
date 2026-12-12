@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PyQt6.QtCore import QPoint, QPointF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from src.constants import DEFAULT_MASK_COLOR
@@ -77,6 +77,40 @@ def draw_cross_marker(painter: QPainter, cx: int, cy: int) -> None:
     painter.drawLine(cx - 10, cy, cx + 10, cy)
     painter.drawLine(cx, cy - 10, cx, cy + 10)
     painter.restore()
+
+
+def get_painter_visible_rect(painter: QPainter) -> Optional[QRectF]:
+    """取得目前 QPainter 邏輯座標系下的實際可視／裁切矩形（用於避免超大虛擬矩形或離屏分配）。"""
+    vis_rect: Optional[QRectF] = None
+    dev = painter.device()
+    if dev is not None and dev.width() > 0 and dev.height() > 0:
+        if isinstance(dev, (QImage, QPixmap)):
+            dpr = dev.devicePixelRatio() or 1.0
+            dev_w = dev.width() / dpr
+            dev_h = dev.height() / dpr
+        else:
+            dev_w = float(dev.width())
+            dev_h = float(dev.height())
+        inv, ok = painter.combinedTransform().inverted()
+        if ok:
+            vis_rect = inv.mapRect(QRectF(0.0, 0.0, dev_w, dev_h))
+
+    if painter.hasClipping():
+        clip_rect = painter.clipBoundingRect()
+        if vis_rect is None:
+            vis_rect = clip_rect
+        else:
+            vis_rect = vis_rect.intersected(clip_rect)
+
+    return vis_rect
+
+
+def get_invert_outer_rect(painter: QPainter, pad: float = 16.0) -> QRectF:
+    """取得反選（切框外）遮罩使用的外框矩形，優先貼合可視區域以避免高倍率縮放下座標溢位。"""
+    vis = get_painter_visible_rect(painter)
+    if vis is not None and not vis.isEmpty():
+        return vis.adjusted(-pad, -pad, pad, pad)
+    return QRectF(-1000000.0, -1000000.0, 2000000.0, 2000000.0)
 
 
 class BoxHandleHelper:

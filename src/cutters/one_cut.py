@@ -5,12 +5,12 @@ from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from typing import Optional
 
-from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from src.cutters.base import CanvasContext, Cutter, MaskItem
-from src.cutters.helpers import configure_mask_painter, draw_cross_marker
+from src.cutters.helpers import configure_mask_painter, draw_cross_marker, get_painter_visible_rect
 from src.i18n import t
 from src.utils import get_line_abc, get_line_intersections
 
@@ -150,14 +150,40 @@ class OneCutMaskItem(MaskItem):
         ux = -ny
         uy = nx
 
-        if abs(A) > abs(B):
-            ref_x = -C / A
-            ref_y = 0.0
-        else:
-            ref_x = 0.0
-            ref_y = -C / B
+        is_transparent = self.transparent if transparent is None else bool(transparent)
+        mask_color = self.color if color is None else color
 
-        L = 1000000.0
+        vis = get_painter_visible_rect(painter)
+        if vis is not None and not vis.isEmpty() and scale > 0.0:
+            cx_img = (vis.center().x() - margin_offset) / scale
+            cy_img = (vis.center().y() - margin_offset) / scale
+            half_diag_img = (math.hypot(vis.width(), vis.height()) * 0.5 + 4.0) / scale
+            d_center = (A * cx_img + B * cy_img + C) * S / length
+            if d_center < -half_diag_img:
+                return
+            if d_center > half_diag_img:
+                painter.save()
+                configure_mask_painter(
+                    painter,
+                    alpha=alpha,
+                    color=mask_color,
+                    transparent=is_transparent,
+                )
+                painter.drawRect(vis.adjusted(-2.0, -2.0, 2.0, 2.0))
+                painter.restore()
+                return
+            ref_x = cx_img - d_center * nx
+            ref_y = cy_img - d_center * ny
+            L = half_diag_img * 4.0 + 16.0 / scale
+        else:
+            if abs(A) > abs(B):
+                ref_x = -C / A
+                ref_y = 0.0
+            else:
+                ref_x = 0.0
+                ref_y = -C / B
+            L = 1000000.0 / max(1.0, scale)
+
         v1_x = ref_x - L * ux
         v1_y = ref_y - L * uy
         v2_x = ref_x + L * ux
@@ -173,9 +199,6 @@ class OneCutMaskItem(MaskItem):
         p4 = QPointF(margin_offset + v4_x * scale, margin_offset + v4_y * scale)
 
         poly = QPolygonF([p1, p2, p3, p4])
-
-        is_transparent = self.transparent if transparent is None else bool(transparent)
-        mask_color = self.color if color is None else color
 
         painter.save()
         configure_mask_painter(

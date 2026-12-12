@@ -31,6 +31,7 @@ from src.cutters.helpers import (
     EDGE_HIT_TOLERANCE,
     configure_mask_painter,
     draw_cross_marker,
+    get_invert_outer_rect,
 )
 from src.i18n import t
 
@@ -286,7 +287,7 @@ class ArcMaskItem(MaskItem):
         if self.invert:
             outer = QPainterPath()
             outer.setFillRule(Qt.FillRule.OddEvenFill)
-            outer.addRect(QRectF(-1000000.0, -1000000.0, 2000000.0, 2000000.0))
+            outer.addRect(get_invert_outer_rect(painter))
             outer.addPath(shape_path)
             painter.drawPath(outer)
         else:
