@@ -328,5 +328,17 @@ class TestLocalization(unittest.TestCase):
                         f"Brush mini floating panel too wide ({panel.width()}px) in {lang}",
                     )
                     win.exit_to_normal_mode()
+
+                    # 確認磁性套索迷你密度浮動面板在所有語系下寬度均 < 200px
+                    win.on_radial_action("magnetic_lasso")
+                    panel.set_density("mini")
+                    self.app.processEvents()
+                    self.assertTrue(panel.isVisible())
+                    self.assertLess(
+                        panel.width(),
+                        200,
+                        f"MagneticLasso mini floating panel too wide ({panel.width()}px) in {lang}",
+                    )
+                    win.exit_to_normal_mode()
             finally:
                 win.close()

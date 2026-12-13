@@ -149,7 +149,7 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertGreater(c_brush.blue(), c_brush.red() + 20)
 
     def test_radial_menu_dynamic_sectors_and_hit_test(self):
-        # 預設 7 種裁切器：內圈固定 3 鍵（120°）+ 外圈固定 8 格（45°，7 工具剛好填滿第 1 頁 + 1 換頁鍵）
+        # 預設 8 種裁切器：內圈固定 3 鍵（120°）+ 外圈固定 8 格（45°，7 工具填滿第 1 頁 + magnetic_lasso 排入第 2 頁）
         menu = RadialMenuWidget()
         self.assertFalse(menu.is_toolbar_mode)
         self.assertEqual(menu.width(), 240)
@@ -157,7 +157,7 @@ class TestCutterIntegration(unittest.TestCase):
         self.assertEqual(len(menu.inner_sectors), 3)
         self.assertEqual(len(menu.outer_sectors), 8)
         self.assertEqual(len(menu.sectors), 11)
-        self.assertEqual(menu.page_count, 1)
+        self.assertEqual(menu.page_count, 2)
         self.assertEqual(menu.current_page, 0)
 
         self.assertEqual([s['id'] for s in menu.inner_sectors], ['select_box', 'undo', 'redo'])
@@ -182,7 +182,12 @@ class TestCutterIntegration(unittest.TestCase):
         self.assertAlmostEqual(menu.outer_sectors[0]['span_deg'], 45.0)
         self.assertAlmostEqual(menu.outer_sectors[0]['mid_deg'], 157.5)
         self.assertAlmostEqual(menu.outer_sectors[7]['mid_deg'], 202.5)
-        self.assertTrue(menu._is_disabled_target('next_page'))
+        self.assertFalse(menu._is_disabled_target('next_page'))
+
+        # 僅傳入 7 個裁切器時為單頁，next_page 應為停用狀態
+        menu_seven = RadialMenuWidget(cutters=create_default_cutter_registry().all_cutters()[:7])
+        self.assertEqual(menu_seven.page_count, 1)
+        self.assertTrue(menu_seven._is_disabled_target('next_page'))
 
         cx = menu.width() / 2.0
         cy = menu.height() / 2.0
@@ -263,9 +268,9 @@ class TestCutterIntegration(unittest.TestCase):
             self.assertEqual(
                 [s['id'] for s in menu.outer_sectors],
                 [
+                    'magnetic_lasso',
                     'dummy_circle',
                     'dummy_hex',
-                    '__empty_2',
                     '__empty_3',
                     '__empty_4',
                     '__empty_5',

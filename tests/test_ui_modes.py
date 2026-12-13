@@ -220,6 +220,36 @@ class TestUIModes(unittest.TestCase):
                     win.state.active_cutter.set_eraser_mode(win._canvas_context, True),
                 ),
             ),
+            ("magnetic_lasso_0", lambda: win.on_radial_action("magnetic_lasso")),
+            (
+                "magnetic_lasso_1",
+                lambda: (
+                    win.on_radial_action("magnetic_lasso"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 18), QPoint(10, 10)),
+                ),
+            ),
+            (
+                "magnetic_lasso_2_cursor",
+                lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_CURSOR, persist=False),
+                    win.on_radial_action("magnetic_lasso"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 18), QPoint(10, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(48, 18), QPoint(40, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(28, 48), QPoint(20, 40)),
+                    win.state.active_cutter.close_draft(win._canvas_context, force_straight=True),
+                ),
+            ),
+            (
+                "magnetic_lasso_2_panel",
+                lambda: (
+                    win.set_cutter_control_mode(CUTTER_CONTROL_PANEL, persist=False),
+                    win.on_radial_action("magnetic_lasso"),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(18, 18), QPoint(10, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(48, 18), QPoint(40, 10)),
+                    win.state.active_cutter.on_left_click(win._canvas_context, QPointF(28, 48), QPoint(20, 40)),
+                    win.state.active_cutter.close_draft(win._canvas_context, force_straight=True),
+                ),
+            ),
         ]
 
         for name, action in hint_actions:

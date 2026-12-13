@@ -6,7 +6,7 @@ from typing import Optional
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QColor, QCursor, QImage
 from PyQt6.QtWidgets import QApplication, QWidget
 
@@ -61,6 +61,14 @@ class FakeCanvasContext:
         self.floating_panel_widget: Optional[QWidget] = None
         self.floating_panel_anchor: Optional[QPoint] = None
         self.floating_panel_title: str = ""
+
+        self.min_zoom_scale_override: Optional[float] = None
+        self.min_zoom_override_history: list[Optional[float]] = []
+        self._visible_image_rect: QRect = QRect(0, 0, width, height)
+        self.centered_points: list[QPoint] = []
+        self.transient_messages: list[tuple[str, int]] = []
+        self.transient_message_visible: bool = False
+        self.last_transient_message: Optional[str] = None
 
     @property
     def parent_widget(self) -> Optional[QWidget]:
@@ -152,3 +160,29 @@ class FakeCanvasContext:
         self.floating_panel_widget = None
         self.floating_panel_anchor = None
         self.floating_panel_title = ""
+
+    def set_min_zoom_scale_override(self, min_scale: Optional[float]) -> None:
+        self.min_zoom_scale_override = min_scale
+        self.min_zoom_override_history.append(min_scale)
+
+    def set_visible_image_rect(self, rect: QRect) -> None:
+        self._visible_image_rect = QRect(rect)
+
+    def visible_image_rect(self) -> QRect:
+        return QRect(self._visible_image_rect)
+
+    def center_viewport_on_image_point(self, img_pt: QPoint) -> None:
+        self.centered_points.append(QPoint(img_pt))
+        vw = max(1, min(self._visible_image_rect.width(), self._width))
+        vh = max(1, min(self._visible_image_rect.height(), self._height))
+        x0 = max(0, min(img_pt.x() - vw // 2, self._width - vw))
+        y0 = max(0, min(img_pt.y() - vh // 2, self._height - vh))
+        self._visible_image_rect = QRect(x0, y0, vw, vh)
+
+    def show_transient_message(self, text: str, duration_ms: int = 3200) -> None:
+        self.transient_message_visible = True
+        self.last_transient_message = text
+        self.transient_messages.append((text, duration_ms))
+
+    def hide_transient_message(self) -> None:
+        self.transient_message_visible = False

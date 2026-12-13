@@ -48,6 +48,12 @@ QPushButton#btn_floating_apply {
     border-radius: 12px;
 }
 
+QLabel#CanvasTransientNotice {
+    padding: 4px 9px;
+    font-size: 11px;
+    border-radius: 7px;
+}
+
 QScrollBar:vertical {
     width: 6px;
 }

@@ -5,7 +5,7 @@ from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field, replace
 from typing import Optional, Protocol, TYPE_CHECKING
 
-from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QColor, QCursor, QImage, QPainter
 
 from src.constants import CUTTER_CONTROL_CURSOR, DEFAULT_MASK_COLOR
@@ -129,6 +129,26 @@ class CanvasContext(Protocol):
         """隱藏浮動參數面板並重置手動拖曳狀態。"""
         ...
 
+    def set_min_zoom_scale_override(self, min_scale: Optional[float]) -> None:
+        """暫時覆寫畫布最小縮放倍率下限（傳入 None 表示解除覆寫）。"""
+        ...
+
+    def visible_image_rect(self) -> QRect:
+        """取得目前視窗可視範圍對應的原圖像素矩形（半開區間 [x0, x1) × [y0, y1)）。"""
+        ...
+
+    def center_viewport_on_image_point(self, img_pt: QPoint) -> None:
+        """依圖片－視窗邊緣規則將視窗盡可能置中於指定原圖像素座標。"""
+        ...
+
+    def show_transient_message(self, text: str, duration_ms: int = 3200) -> None:
+        """於畫布頂部顯示滑鼠穿透的短暫／狀態浮動提示訊息（duration_ms <= 0 表示持續顯示）。"""
+        ...
+
+    def hide_transient_message(self) -> None:
+        """立即隱藏畫布頂部的浮動提示訊息。"""
+        ...
+
 
 class Cutter(ABC):
     """裁切器操作流程抽象介面（由各裁切器模組各自實作階段狀態、預覽與輔助線繪製）。"""
@@ -244,6 +264,18 @@ class Cutter(ABC):
     def on_key_press(self, ctx: CanvasContext, key: int) -> bool:
         """處理裁切器專屬鍵盤事件（例如 Enter 確認或閉合）。回傳 True 表示已處理。"""
         return False
+
+    def on_key_release(self, ctx: CanvasContext, key: int) -> bool:
+        """處理裁切器專屬鍵盤放開事件（例如放開 Shift 恢復模式）。回傳 True 表示已處理。"""
+        return False
+
+    def is_available(self) -> bool:
+        """目前執行環境是否具備此裁切器所需的相依套件或能力。"""
+        return True
+
+    def unavailable_reason(self) -> str:
+        """當 is_available() 為 False 時，回傳顯示於選單 Tooltip 或提示的說明文字。"""
+        return ""
 
     def on_viewport_changed(self, ctx: CanvasContext) -> None:
         """畫布縮放、捲動或尺寸改變時的同步通知。"""

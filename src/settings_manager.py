@@ -22,6 +22,9 @@ from src.constants import (
     DEFAULT_BRUSH_SIZE,
     VALID_BRUSH_SHAPES,
     DEFAULT_BRUSH_SHAPE,
+    MAGNETIC_LASSO_MIN_SENSITIVITY,
+    MAGNETIC_LASSO_MAX_SENSITIVITY,
+    DEFAULT_MAGNETIC_LASSO_SENSITIVITY,
     VALID_CUTTER_CONTROL_MODES,
     DEFAULT_CUTTER_CONTROL_MODE,
     VALID_UI_MODES,
@@ -77,6 +80,15 @@ class SettingsManager:
         if isinstance(val, str) and val in VALID_BRUSH_SHAPES:
             return val
         return DEFAULT_BRUSH_SHAPE
+
+    @staticmethod
+    def _normalize_magnetic_lasso_sensitivity(val) -> int:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return max(
+                MAGNETIC_LASSO_MIN_SENSITIVITY,
+                min(MAGNETIC_LASSO_MAX_SENSITIVITY, int(val)),
+            )
+        return DEFAULT_MAGNETIC_LASSO_SENSITIVITY
 
     @staticmethod
     def _normalize_cutter_control_mode(val) -> str:
@@ -140,6 +152,7 @@ class SettingsManager:
             "magic_wand_consider_alpha": DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
             "brush_size": DEFAULT_BRUSH_SIZE,
             "brush_shape": DEFAULT_BRUSH_SHAPE,
+            "magnetic_lasso_sensitivity": DEFAULT_MAGNETIC_LASSO_SENSITIVITY,
             "cutter_control_mode": DEFAULT_CUTTER_CONTROL_MODE,
             "ui_mode": DEFAULT_UI_MODE,
             "suppress_low_res_prompt": DEFAULT_SUPPRESS_LOW_RES_PROMPT,
@@ -180,6 +193,11 @@ class SettingsManager:
         )
         defaults["brush_shape"] = SettingsManager._normalize_brush_shape(
             defaults.get("brush_shape")
+        )
+        defaults["magnetic_lasso_sensitivity"] = (
+            SettingsManager._normalize_magnetic_lasso_sensitivity(
+                defaults.get("magnetic_lasso_sensitivity")
+            )
         )
         defaults["cutter_control_mode"] = SettingsManager._normalize_cutter_control_mode(
             defaults.get("cutter_control_mode")

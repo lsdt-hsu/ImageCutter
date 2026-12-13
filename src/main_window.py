@@ -142,6 +142,21 @@ class _MainWindowCanvasContext:
     def hide_floating_panel(self) -> None:
         self._mw.image_scroll_area.hide_floating_panel()
 
+    def set_min_zoom_scale_override(self, min_scale: Optional[float]) -> None:
+        self._mw.image_display.set_min_zoom_scale_override(min_scale)
+
+    def visible_image_rect(self) -> QRect:
+        return self._mw.image_scroll_area.visible_image_rect()
+
+    def center_viewport_on_image_point(self, img_pt: QPoint) -> None:
+        self._mw.image_scroll_area.center_viewport_on_image_point(img_pt)
+
+    def show_transient_message(self, text: str, duration_ms: int = 3200) -> None:
+        self._mw.image_scroll_area.show_transient_message(text, duration_ms=duration_ms)
+
+    def hide_transient_message(self) -> None:
+        self._mw.image_scroll_area.hide_transient_message()
+
 
 # Main Window application
 class MainWindow(QMainWindow):
@@ -189,6 +204,11 @@ class MainWindow(QMainWindow):
         )
         self.brush_size = SettingsManager._normalize_brush_size(self.settings.get("brush_size"))
         self.brush_shape = SettingsManager._normalize_brush_shape(self.settings.get("brush_shape"))
+        self.magnetic_lasso_sensitivity = (
+            SettingsManager._normalize_magnetic_lasso_sensitivity(
+                self.settings.get("magnetic_lasso_sensitivity")
+            )
+        )
         raw_ctrl_mode = self.settings.get("cutter_control_mode", DEFAULT_CUTTER_CONTROL_MODE)
         self.cutter_control_mode = (
             raw_ctrl_mode if raw_ctrl_mode in VALID_CUTTER_CONTROL_MODES else DEFAULT_CUTTER_CONTROL_MODE
@@ -231,6 +251,12 @@ class MainWindow(QMainWindow):
                 brush_size=self.brush_size,
                 brush_shape=self.brush_shape,
                 on_settings_changed=self._on_brush_settings_changed,
+            )
+        magnetic_lasso = self.cutter_registry.get("magnetic_lasso")
+        if magnetic_lasso is not None and hasattr(magnetic_lasso, "configure_settings"):
+            magnetic_lasso.configure_settings(
+                sensitivity=self.magnetic_lasso_sensitivity,
+                on_settings_changed=self._on_magnetic_lasso_settings_changed,
             )
         for cutter in self.cutter_registry.all_cutters():
             if cutter.supports_control_mode_switch() and hasattr(cutter, "configure_control_mode"):
@@ -758,6 +784,9 @@ class MainWindow(QMainWindow):
         self.brush_size = int(brush_size)
         self.brush_shape = str(brush_shape)
 
+    def _on_magnetic_lasso_settings_changed(self, sensitivity: int) -> None:
+        self.magnetic_lasso_sensitivity = int(sensitivity)
+
     def _update_settings_button_tooltip(self):
         fmt_label = (
             t("settings.fmt.png_short")
@@ -826,6 +855,10 @@ class MainWindow(QMainWindow):
             limit_msg = t("radial.mask_limit_disabled", max_masks=MAX_MASKS)
             for cutter_id in self.cutter_registry.cutter_ids():
                 disabled_ids[cutter_id] = limit_msg
+        else:
+            for cutter in self.cutter_registry.all_cutters():
+                if not cutter.is_available():
+                    disabled_ids[cutter.cutter_id] = cutter.unavailable_reason()
         return disabled_ids
 
     def show_radial_menu(self, global_pos: QPoint):
@@ -880,6 +913,11 @@ class MainWindow(QMainWindow):
         self._sync_ui_for_mode_change(enabled=False)
 
     def enter_cutter(self, cutter: Cutter):
+        if not cutter.is_available():
+            reason = cutter.unavailable_reason()
+            if reason:
+                QMessageBox.information(self, t("dialog.title.info"), reason)
+            return
         if not self._check_mask_limit():
             return
         self.state.enter_cutter(cutter)
@@ -899,6 +937,8 @@ class MainWindow(QMainWindow):
         if self.state.active_cutter is not None:
             self.state.active_cutter.exit(self._canvas_context)
         self.state.exit_to_normal()
+        self.image_display.set_min_zoom_scale_override(None)
+        self.image_scroll_area.hide_transient_message()
         self.image_scroll_area.hide_floating_action()
         self.image_scroll_area.hide_floating_panel()
         self._sync_ui_for_mode_change(enabled=True)
@@ -1244,6 +1284,7 @@ class MainWindow(QMainWindow):
             "magic_wand_consider_alpha": self.magic_wand_consider_alpha,
             "brush_size": self.brush_size,
             "brush_shape": self.brush_shape,
+            "magnetic_lasso_sensitivity": self.magnetic_lasso_sensitivity,
             "cutter_control_mode": self.cutter_control_mode,
             "ui_mode": self.ui_mode,
             "suppress_low_res_prompt": self.suppress_low_res_prompt,
@@ -1330,6 +1371,8 @@ class MainWindow(QMainWindow):
         if etype == QEvent.Type.WindowDeactivate and obj is self:
             self.image_display.set_space_pan_held(False)
             self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
+            if self.state.is_cutter_mode and self.state.active_cutter is not None:
+                self.state.active_cutter.on_key_release(self._canvas_context, Qt.Key.Key_Shift)
             self._swallow_mouse_release_buttons.clear()
             return False
 
@@ -1391,6 +1434,23 @@ class MainWindow(QMainWindow):
                     self.image_display.set_space_pan_held(False)
                     return True
 
+        if etype in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Shift:
+            if (
+                QApplication.activePopupWidget() is not None
+                or QApplication.activeModalWidget() is not None
+            ):
+                return False
+            if (
+                self.state.is_cutter_mode
+                and self.state.active_cutter is not None
+                and not event.isAutoRepeat()
+            ):
+                if etype == QEvent.Type.KeyPress:
+                    self.state.active_cutter.on_key_press(self._canvas_context, event.key())
+                else:
+                    self.state.active_cutter.on_key_release(self._canvas_context, event.key())
+            return False
+
         return False
 
     def keyPressEvent(self, event):
@@ -1429,6 +1489,13 @@ class MainWindow(QMainWindow):
             event.accept()
         else:
             super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if self.state.is_cutter_mode and self.state.active_cutter is not None:
+            if self.state.active_cutter.on_key_release(self._canvas_context, event.key()):
+                event.accept()
+                return
+        super().keyReleaseEvent(event)
 
     def handle_esc_pressed(self):
         if not self.state.is_normal:

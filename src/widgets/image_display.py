@@ -96,6 +96,7 @@ class ImageDisplayLabel(QLabel):
         self._display_width: int = 0
         self._display_height: int = 0
         self.max_zoom_scale: float = ZOOM_MAX_SCALE
+        self._min_zoom_scale_override: Optional[float] = None
         self._tile_cache = CanvasTileCache(
             tile_size=CANVAS_TILE_SIZE,
             max_bytes=CANVAS_TILE_CACHE_MAX_BYTES,
@@ -218,6 +219,7 @@ class ImageDisplayLabel(QLabel):
         self.clear_caches()
         self._display_width = 0
         self._display_height = 0
+        self._min_zoom_scale_override = None
         self.original_pixmap = pixmap
 
         if sync_temp_image:
@@ -289,7 +291,27 @@ class ImageDisplayLabel(QLabel):
         R_min = min(L_w / I_w, L_h / I_h)
         S_min = min(R_min, ZOOM_SMALL_IMAGE_MIN_SCALE)
         S_max = max(S_min, float(self.max_zoom_scale))
+        if self._min_zoom_scale_override is not None:
+            override = max(0.01, float(self._min_zoom_scale_override))
+            S_min = max(S_min, min(override, S_max))
+            S_max = max(S_min, S_max)
         return R_min, S_min, S_max
+
+    def set_min_zoom_scale_override(self, min_scale: Optional[float]) -> None:
+        """暫時覆寫畫布最小縮放倍率下限（解除時保持當前倍率與視窗捲動位置不變）。"""
+        new_override = float(min_scale) if min_scale is not None else None
+        if new_override == self._min_zoom_scale_override:
+            return
+        cur_scale = self.get_current_scale()
+        self._min_zoom_scale_override = new_override
+        if not self.original_pixmap or self.original_pixmap.isNull():
+            return
+        _, S_min, S_max = self.get_zoom_bounds()
+        if cur_scale < S_min - 1e-9:
+            self.zoom_progress = self.progress_for_scale(S_min, S_min, S_max)
+            self.update_image()
+        else:
+            self.zoom_progress = self.progress_for_scale(cur_scale, S_min, S_max)
 
     @staticmethod
     def scale_for_progress(progress: float, s_min: float, s_max: float) -> float:
@@ -1786,6 +1808,36 @@ class _PanOriginOverlay(QWidget):
         painter.end()
 
 
+class _TransientNoticeOverlay(QLabel):
+    """畫布頂部置中顯示之滑鼠穿透浮動提示訊息條。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("CanvasTransientNotice")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setWordWrap(True)
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.hide)
+        self.hide()
+
+    def show_message(self, text: str, duration_ms: int = 3200) -> None:
+        self._hide_timer.stop()
+        if not text:
+            self.hide()
+            return
+        self.setText(text)
+        self.show()
+        self.raise_()
+        if duration_ms > 0:
+            self._hide_timer.start(int(duration_ms))
+
+    def hide_message(self) -> None:
+        self._hide_timer.stop()
+        self.hide()
+
+
 # Custom QScrollArea to wrap the image display
 class ImageScrollArea(QScrollArea):
     def __init__(self, display_label: ImageDisplayLabel, parent=None):
@@ -1814,6 +1866,9 @@ class ImageScrollArea(QScrollArea):
         # 中鍵原點平移模式視覺圖示
         self.pan_origin_overlay = _PanOriginOverlay(self.viewport())
         self.pan_origin_overlay.hide()
+
+        # 畫布頂部短暫／狀態浮動提示訊息條
+        self.transient_notice = _TransientNoticeOverlay(self.viewport())
 
         self.horizontalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
         self.verticalScrollBar().valueChanged.connect(self._on_viewport_layout_changed)
@@ -1938,11 +1993,78 @@ class ImageScrollArea(QScrollArea):
 
     def _on_viewport_layout_changed(self):
         self._update_floating_action_pos()
+        self._update_transient_notice_pos()
         self.floating_panel.clamp_to_viewport()
         cutter = self.display_label.state.active_cutter
         ctx = self.display_label.canvas_context
         if self.display_label.state.is_cutter_mode and cutter is not None and ctx is not None:
             cutter.on_viewport_changed(ctx)
+
+    def visible_image_rect(self) -> QRect:
+        """取得目前視窗可視範圍對應的原圖像素矩形（半開區間 [x0, x1) × [y0, y1)）。"""
+        img_w, img_h = self.display_label.image_size()
+        if img_w <= 0 or img_h <= 0:
+            return QRect()
+        vp = self.viewport()
+        if vp is None or vp.width() <= 0 or vp.height() <= 0:
+            return QRect()
+        scale_x, scale_y = self.display_label._get_display_scales()
+        if scale_x <= 0.0 or scale_y <= 0.0:
+            return QRect()
+
+        tl_in_label = self.display_label.mapFrom(vp, QPoint(0, 0))
+        br_in_label = self.display_label.mapFrom(vp, QPoint(vp.width(), vp.height()))
+        x0 = max(0, int(math.floor((tl_in_label.x() - 8.0) / scale_x)))
+        y0 = max(0, int(math.floor((tl_in_label.y() - 8.0) / scale_y)))
+        x1 = min(img_w, int(math.ceil((br_in_label.x() - 8.0) / scale_x)))
+        y1 = min(img_h, int(math.ceil((br_in_label.y() - 8.0) / scale_y)))
+        if x1 <= x0 or y1 <= y0:
+            return QRect()
+        return QRect(x0, y0, x1 - x0, y1 - y0)
+
+    def center_viewport_on_image_point(self, img_pt: QPoint) -> None:
+        """依圖片－視窗邊緣規則將視窗盡可能置中於指定原圖像素座標。"""
+        img_w, img_h = self.display_label.image_size()
+        if img_w <= 0 or img_h <= 0:
+            return
+        vp = self.viewport()
+        if vp is None or vp.width() <= 0 or vp.height() <= 0:
+            return
+        scale_x, scale_y = self.display_label._get_display_scales()
+        cx = max(0, min(int(img_pt.x()), img_w - 1))
+        cy = max(0, min(int(img_pt.y()), img_h - 1))
+        wx = 8.0 + (cx + 0.5) * scale_x
+        wy = 8.0 + (cy + 0.5) * scale_y
+
+        h_bar = self.horizontalScrollBar()
+        v_bar = self.verticalScrollBar()
+        target_h = int(round(wx - vp.width() / 2.0))
+        target_v = int(round(wy - vp.height() / 2.0))
+        h_bar.setValue(max(h_bar.minimum(), min(target_h, h_bar.maximum())))
+        v_bar.setValue(max(v_bar.minimum(), min(target_v, v_bar.maximum())))
+
+    def _update_transient_notice_pos(self) -> None:
+        if not self.transient_notice.isVisible():
+            return
+        vp = self.viewport()
+        if vp is None or vp.width() <= 0 or vp.height() <= 0:
+            return
+        max_w = max(120, vp.width() - 24)
+        self.transient_notice.setMaximumWidth(max_w)
+        self.transient_notice.adjustSize()
+        nw = min(max_w, self.transient_notice.sizeHint().width() + 4)
+        nh = self.transient_notice.sizeHint().height()
+        self.transient_notice.resize(nw, nh)
+        x = max(12, (vp.width() - nw) // 2)
+        self.transient_notice.move(x, 12)
+        self.transient_notice.raise_()
+
+    def show_transient_message(self, text: str, duration_ms: int = 3200) -> None:
+        self.transient_notice.show_message(text, duration_ms=duration_ms)
+        self._update_transient_notice_pos()
+
+    def hide_transient_message(self) -> None:
+        self.transient_notice.hide_message()
 
     def _update_floating_action_pos(self):
         """更新浮動動作按鈕位置（置於錨點框中心；過小時退至框正下方，隨縮放與捲動動態跟隨）。"""
@@ -1999,5 +2121,6 @@ class ImageScrollArea(QScrollArea):
         super().resizeEvent(event)
         self.display_label.update_image()
         self._update_floating_action_pos()
+        self._update_transient_notice_pos()
         self._sync_floating_panel_density()
         self.floating_panel.clamp_to_viewport()
