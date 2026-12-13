@@ -232,6 +232,16 @@ class TestBrushCutter(unittest.TestCase):
         cutter.draw_menu_icon(p_ov, 40.0, 40.0, QColor("#fbbf24"))
         p_ov.end()
 
+        icon_img = QImage(40, 40, QImage.Format.Format_ARGB32)
+        icon_img.fill(Qt.GlobalColor.transparent)
+        p_icon = QPainter(icon_img)
+        cutter.draw_menu_icon(p_icon, 20.0, 20.0, QColor("#e2e8f0"))
+        p_icon.end()
+        self.assertGreater(
+            sum(1 for y in range(icon_img.height()) for x in range(icon_img.width()) if icon_img.pixelColor(x, y).alpha() > 0),
+            0,
+        )
+
         orig_lang = set_language(LANG_EN)
         try:
             cutter.retranslate_ui()

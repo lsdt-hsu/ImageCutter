@@ -32,7 +32,6 @@ QPushButton#btn_settings {
 
 QPushButton#btn_help {
     padding: 0px;
-    font-size: 12px;
     border-radius: 5px;
 }
 

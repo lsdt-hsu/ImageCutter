@@ -967,39 +967,26 @@ class BrushCutter(Cutter):
     ) -> None:
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        # 畫筆筆桿（右上至左下斜向）
-        handle_pen = QPen(
-            color,
-            2.6,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-        painter.setPen(handle_pen)
-        painter.drawLine(QPointF(cx + 8.0, cy - 8.0), QPointF(cx + 0.5, cy - 0.5))
-
-        # 金屬套圈
-        ferrule_pen = QPen(
-            color,
-            3.2,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.FlatCap,
-        )
-        painter.setPen(ferrule_pen)
-        painter.drawLine(QPointF(cx + 1.2, cy - 1.2), QPointF(cx - 1.5, cy + 1.5))
-
-        # 筆毛尖端（水滴狀曲線）
-        tip = QPainterPath()
-        tip.moveTo(cx - 1.0, cy + 1.0)
-        tip.quadTo(cx - 5.2, cy + 1.8, cx - 7.8, cy + 7.8)
-        tip.quadTo(cx - 1.8, cy + 5.2, cx - 1.0, cy + 1.0)
-        tip.closeSubpath()
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(color))
+
+        # 斜向漸細畫筆筆桿（右上圓鈍尾端向中段金屬套圈處收窄）
+        handle = QPainterPath()
+        handle.moveTo(cx + 6.3, cy - 9.1)
+        handle.quadTo(cx + 9.4, cy - 10.2, cx + 9.8, cy - 7.7)
+        handle.quadTo(cx + 10.0, cy - 6.4, cx + 8.7, cy - 5.1)
+        handle.lineTo(cx + 1.6, cy + 0.8)
+        handle.lineTo(cx - 0.8, cy - 1.6)
+        handle.closeSubpath()
+        painter.drawPath(handle)
+
+        # 飽滿彎曲毛筆頭（與筆桿間保留清晰負空間套圈分界，向左下自然收尖）
+        tip = QPainterPath()
+        tip.moveTo(cx - 2.0, cy - 0.4)
+        tip.lineTo(cx + 0.4, cy + 2.0)
+        tip.cubicTo(cx + 0.1, cy + 6.6, cx - 3.3, cy + 9.4, cx - 9.6, cy + 9.0)
+        tip.cubicTo(cx - 6.6, cy + 6.9, cx - 6.8, cy + 1.0, cx - 2.0, cy - 0.4)
+        tip.closeSubpath()
         painter.drawPath(tip)
 
-        # 點綴筆觸小點
-        painter.drawEllipse(QPointF(cx - 7.0, cy - 4.0), 1.4, 1.4)
-        painter.drawEllipse(QPointF(cx + 5.5, cy + 6.0), 1.4, 1.4)
         painter.restore()

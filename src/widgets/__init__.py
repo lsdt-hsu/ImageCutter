@@ -14,4 +14,5 @@ from .toolbar_hint import OperationHintWidget
 from .export_sidebar import ExportSidebar
 from .source_sidebar import SourceSidebar
 from .sidebar_toggle import SidebarToggleButton
+from .help_button import HelpButton
 from .help_wizard import HelpWizardDialog, HelpPageSpec, create_default_help_pages

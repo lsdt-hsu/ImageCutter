@@ -155,8 +155,6 @@ QPushButton#btn_help {
     border: 1px solid #475569;
     border-radius: 6px;
     padding: 0px;
-    font-size: 14px;
-    font-weight: 700;
 }
 QPushButton#btn_help:hover {
     background-color: #475569;
@@ -166,6 +164,11 @@ QPushButton#btn_help:hover {
 QPushButton#btn_help:pressed {
     background-color: #1e293b;
     border-color: #475569;
+}
+QPushButton#btn_help:disabled {
+    background-color: #1e293b;
+    border-color: #334155;
+    color: #64748b;
 }
 
 /* Settings Dialog */

@@ -1933,40 +1933,50 @@ class MagneticLassoCutter(Cutter):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # 套索曲線環（左側延展）
-        lasso_path = QPainterPath()
-        lasso_path.moveTo(cx - 8.5, cy + 5.5)
-        lasso_path.cubicTo(cx - 11.5, cy - 3.5, cx - 4.5, cy - 10.5, cx + 2.5, cy - 8.0)
-        lasso_path.cubicTo(cx + 6.0, cy - 6.8, cx + 6.5, cy - 2.0, cx + 2.5, cy + 1.0)
-        lasso_path.cubicTo(cx - 1.5, cy + 3.8, cx - 5.5, cy + 3.5, cx - 8.5, cy + 5.5)
-        painter.setPen(
-            QPen(color, 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        # 滑順傾斜橢圓套索繩環（不畫定位點，保持純粹套索輪廓）
+        rope_pen = QPen(
+            color,
+            1.95,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
         )
+        painter.setPen(rope_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(lasso_path)
 
-        # 吸附錨點小圓
+        loop = QPainterPath()
+        loop.moveTo(cx - 5.8, cy + 1.8)
+        loop.cubicTo(cx - 10.8, cy - 0.8, cx - 9.2, cy - 8.6, cx - 1.0, cy - 9.0)
+        loop.cubicTo(cx + 6.4, cy - 9.4, cx + 8.2, cy - 2.8, cx + 2.2, cy + 0.6)
+        loop.cubicTo(cx - 1.0, cy + 2.4, cx - 3.9, cy + 2.6, cx - 5.8, cy + 1.8)
+        painter.drawPath(loop)
+
+        # 套索垂尾（由左下收束處自然垂落的 S 形繩尾）
+        tail = QPainterPath()
+        tail.moveTo(cx - 5.8, cy + 1.8)
+        tail.cubicTo(cx - 7.4, cy + 4.4, cx - 4.8, cy + 7.0, cx - 9.0, cy + 9.0)
+        painter.drawPath(tail)
+
+        # 收束繩結斜線（強化繩環收緊感，不使用圓點）
+        cinch_pen = QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(cinch_pen)
+        painter.drawLine(QPointF(cx - 7.3, cy + 2.9), QPointF(cx - 4.3, cy + 1.6))
+
+        # 右下 U 型磁鐵（與套索保持適度間距）
+        mag = QPainterPath()
+        mag.moveTo(cx + 2.2, cy + 3.8)
+        mag.lineTo(cx + 2.2, cy + 6.0)
+        mag.arcTo(QRectF(cx + 2.2, cy + 2.6, 6.8, 6.8), 180.0, 180.0)
+        mag.lineTo(cx + 9.0, cy + 3.8)
+        painter.setPen(
+            QPen(color, 2.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.RoundJoin)
+        )
+        painter.drawPath(mag)
+
+        # 磁鐵兩極端塊（以負空間細縫區隔，跟隨 color 以適配停用與懸停狀態）
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(color))
-        painter.drawEllipse(QPointF(cx - 8.5, cy + 5.5), 2.1, 2.1)
-        painter.drawEllipse(QPointF(cx - 4.0, cy - 8.2), 1.8, 1.8)
-
-        # 右下 U 型磁鐵（象徵磁性吸附）
-        mag_path = QPainterPath()
-        mag_path.moveTo(cx + 2.0, cy + 1.5)
-        mag_path.lineTo(cx + 2.0, cy + 5.0)
-        mag_path.arcTo(QRectF(cx + 2.0, cy + 1.2, 7.6, 7.6), 180.0, 180.0)
-        mag_path.lineTo(cx + 9.6, cy + 1.5)
-        painter.setPen(
-            QPen(color, 2.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.RoundJoin)
-        )
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(mag_path)
-
-        # 磁鐵兩極亮端點
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor("#fef3c7")))
-        painter.drawRect(QRectF(cx + 0.9, cy - 0.3, 2.2, 1.8))
-        painter.drawRect(QRectF(cx + 8.5, cy - 0.3, 2.2, 1.8))
+        painter.drawRect(QRectF(cx + 1.12, cy + 1.1, 2.16, 1.65))
+        painter.drawRect(QRectF(cx + 7.92, cy + 1.1, 2.16, 1.65))
 
         painter.restore()

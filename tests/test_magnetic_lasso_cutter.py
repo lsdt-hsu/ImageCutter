@@ -524,6 +524,39 @@ class TestMagneticLassoIntegrationAndFallback(unittest.TestCase):
                 finally:
                     win.close()
 
+    def test_draw_menu_icon_respects_color_and_alpha(self):
+        cutter = MagneticLassoCutter()
+        for color in (QColor("#e2e8f0"), QColor(100, 116, 139, 170)):
+            img = QImage(40, 40, QImage.Format.Format_ARGB32)
+            img.fill(Qt.GlobalColor.transparent)
+            p = QPainter(img)
+            cutter.draw_menu_icon(p, 20.0, 20.0, color)
+            p.end()
+            non_empty = sum(
+                1
+                for y in range(img.height())
+                for x in range(img.width())
+                if img.pixelColor(x, y).alpha() > 0
+            )
+            self.assertGreater(non_empty, 0)
+            # 檢查右磁極與所有不重複筆畫區域：應依循傳入 color，不殘留寫死的 #fef3c7
+            right_pole_pixels = [
+                img.pixelColor(x, y)
+                for y in range(21, 23)
+                for x in range(28, 31)
+                if img.pixelColor(x, y).alpha() > 20
+            ]
+            self.assertGreater(len(right_pole_pixels), 0)
+            self.assertLessEqual(max(px.alpha() for px in right_pole_pixels), color.alpha())
+            opaque_enough = [
+                img.pixelColor(x, y)
+                for y in range(img.height())
+                for x in range(img.width())
+                if img.pixelColor(x, y).alpha() >= 80
+            ]
+            self.assertGreater(len(opaque_enough), 0)
+            self.assertLessEqual(max(px.red() for px in opaque_enough), color.red() + 10)
+
 
 if __name__ == "__main__":
     unittest.main()

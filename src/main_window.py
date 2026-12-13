@@ -55,7 +55,7 @@ from src.dialogs import (
 )
 from src.widgets import (
     ImageDisplayLabel, ImageScrollArea, ExportSidebar, SourceSidebar,
-    RadialMenuWidget, OperationHintWidget, SidebarToggleButton, HelpWizardDialog
+    RadialMenuWidget, OperationHintWidget, SidebarToggleButton, HelpButton, HelpWizardDialog
 )
 
 
@@ -401,10 +401,7 @@ class MainWindow(QMainWindow):
         self._center_toolbar_layout.addWidget(self.btn_settings)
 
         # 使用說明按鈕（點擊開啟 Setup Wizard）
-        self.btn_help = QPushButton("?")
-        self.btn_help.setObjectName("btn_help")
-        self.btn_help.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_help.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_help = HelpButton()
         self.btn_help.setToolTip(t("toolbar.help_tooltip"))
         self.btn_help.clicked.connect(self.open_help_dialog)
         self._center_toolbar_layout.addWidget(self.btn_help)
@@ -568,7 +565,6 @@ class MainWindow(QMainWindow):
             self.btn_crop_export.setText(t("toolbar.export_compact"))
             self.btn_crop_export.setIconSize(QSize(14, 14))
             self.btn_settings.setText("⚙")
-            self.btn_help.setFixedSize(24, 24)
         else:
             self.setMinimumSize(720, 480)
             self._image_container_layout.setContentsMargins(24, 24, 24, 24)
@@ -577,11 +573,11 @@ class MainWindow(QMainWindow):
             self.btn_crop_export.setText(t("toolbar.export"))
             self.btn_crop_export.setIconSize(QSize(16, 16))
             self.btn_settings.setText(f"⚙ {t('toolbar.settings')}")
-            self.btn_help.setFixedSize(30, 30)
 
         self._center_widget.setMinimumWidth(self._center_min_width())
         self.btn_toggle_source_sidebar.set_compact_mode(is_compact)
         self.btn_toggle_export_sidebar.set_compact_mode(is_compact)
+        self.btn_help.set_compact_mode(is_compact)
         self.op_hint.set_compact_mode(is_compact)
         self.source_sidebar.set_compact_mode(is_compact)
         self.export_sidebar.set_compact_mode(is_compact)
