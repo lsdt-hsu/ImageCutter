@@ -43,7 +43,7 @@ from src.constants import (
 )
 from src.cutters.base import CanvasContext, Cutter, MaskItem
 from src.cutters.helpers import EDGE_HIT_TOLERANCE, RegionCutControlWidget
-from src.cutters.magic_wand_cutter import qimage_rgba_to_numpy, qimage_to_rgba8888
+from src.cutters.magic_wand_cutter import iter_qimage_rgba_chunks
 from src.cutters.polygon_cutter import PolygonCutter, PolygonMaskItem
 from src.i18n import t
 
@@ -64,6 +64,9 @@ except ImportError:  # pragma: no cover - 依環境是否安裝加速套件而�
 SEGMENT_MODE_NORMAL = "normal"
 SEGMENT_MODE_PRECISION = "precision"
 SEGMENT_MODE_STRAIGHT = "straight"
+
+_LASSO_CHUNK_MAX_PIXELS = 524_288
+_LASSO_BAND_MAX_BYTES = 8 * 1024 * 1024
 
 _SEGMENT_COLORS: dict[str, tuple[str, str]] = {
     SEGMENT_MODE_NORMAL: ("#f59e0b", "#fbbf24"),
@@ -88,31 +91,156 @@ def sensitivity_to_scissors_params(sensitivity: int) -> tuple[int, int, int]:
     return canny_low, canny_high, grad_limit
 
 
+def _detect_alpha_and_bg_from_chunks(chunk_iter) -> Optional[tuple[int, int, int]]:
+    """單趟分塊偵測影像是否含透明像素並計算高對比均勻底色 (R, G, B)，全不透明時回傳 None。"""
+    has_transparent = False
+    opaque_count = 0
+    rgb_sum = np.zeros(3, dtype=np.int64)
+
+    for _, _, chunk in chunk_iter:
+        alpha = chunk[:, :, 3]
+        if bool(np.all(alpha == 255)):
+            opaque_count += int(alpha.size)
+            rgb_sum += chunk[:, :, :3].sum(axis=(0, 1), dtype=np.int64)
+        else:
+            has_transparent = True
+            opaque_mask = alpha > 0
+            cnt = int(np.count_nonzero(opaque_mask))
+            if cnt > 0:
+                opaque_count += cnt
+                rgb_sum += chunk[:, :, :3][opaque_mask].sum(axis=0, dtype=np.int64)
+
+    if not has_transparent:
+        return None
+
+    if opaque_count > 0:
+        mean_rgb = rgb_sum / float(opaque_count)
+    else:
+        mean_rgb = (128.0, 128.0, 128.0)
+
+    return tuple(240 if float(c) < 128.0 else 16 for c in mean_rgb)
+
+
+def _composite_rgba_chunk_to_bgr(
+    rgba_chunk: "np.ndarray",
+    bg_rgb: Optional[tuple[int, int, int]],
+    out_bgr_chunk: "np.ndarray",
+) -> None:
+    """將單一 RGBA uint8 分塊以定點整數運算直接寫入 BGR uint8 目標切片。"""
+    if bg_rgb is None:
+        out_bgr_chunk[:, :, 0] = rgba_chunk[:, :, 2]
+        out_bgr_chunk[:, :, 1] = rgba_chunk[:, :, 1]
+        out_bgr_chunk[:, :, 2] = rgba_chunk[:, :, 0]
+        return
+
+    a16 = rgba_chunk[:, :, 3].astype(np.uint16)
+    inv_a16 = np.uint16(255) - a16
+    for dst_c, src_c in ((0, 2), (1, 1), (2, 0)):
+        val = (
+            rgba_chunk[:, :, src_c].astype(np.uint16) * a16
+            + np.uint16(bg_rgb[src_c]) * inv_a16
+        )
+        out_bgr_chunk[:, :, dst_c] = ((val + np.uint16(127)) // np.uint16(255)).astype(
+            np.uint8
+        )
+
+
+def _build_bgr_from_qimage(
+    image: QImage,
+    work_w: int,
+    work_h: int,
+    bg_rgb: Optional[tuple[int, int, int]],
+    *,
+    max_band_bytes: int = _LASSO_BAND_MAX_BYTES,
+) -> "np.ndarray":
+    """分塊（或分帶降採樣）將 QImage 轉為目標工作尺寸 BGR uint8 陣列。"""
+    img_w = image.width()
+    img_h = image.height()
+    if work_w <= 0 or work_h <= 0 or img_w <= 0 or img_h <= 0:
+        return np.empty((0, 0, 3), dtype=np.uint8)
+
+    if work_w == img_w and work_h == img_h:
+        out_bgr = np.empty((img_h, img_w, 3), dtype=np.uint8)
+        for y0, y1, chunk in iter_qimage_rgba_chunks(
+            image, max_chunk_pixels=_LASSO_CHUNK_MAX_PIXELS
+        ):
+            _composite_rgba_chunk_to_bgr(chunk, bg_rgb, out_bgr[y0:y1])
+        return out_bgr
+
+    out_bgr = np.empty((work_h, work_w, 3), dtype=np.uint8)
+    src_rows_per_out = max(1, math.ceil(img_h / float(work_h)))
+    band_out_h = max(
+        1,
+        min(work_h, int(max_band_bytes) // max(1, img_w * 3 * src_rows_per_out)),
+    )
+
+    is_rgba8888 = image.format() == QImage.Format.Format_RGBA8888
+    raw_view = None
+    ptr = None
+    if is_rgba8888:
+        bpl = image.bytesPerLine()
+        ptr = image.constBits()
+        ptr.setsize(img_h * bpl)
+        raw_view = np.frombuffer(ptr, dtype=np.uint8).reshape((img_h, bpl))
+
+    try:
+        for wy0 in range(0, work_h, band_out_h):
+            wy1 = min(work_h, wy0 + band_out_h)
+            sy0 = int(math.floor(wy0 * img_h / float(work_h)))
+            sy1 = min(img_h, max(sy0 + 1, int(math.ceil(wy1 * img_h / float(work_h)))))
+            band_src_h = sy1 - sy0
+            band_bgr = np.empty((band_src_h, img_w, 3), dtype=np.uint8)
+
+            if is_rgba8888 and raw_view is not None:
+                chunk_rows = max(1, min(band_src_h, _LASSO_CHUNK_MAX_PIXELS // max(1, img_w)))
+                for off0 in range(0, band_src_h, chunk_rows):
+                    off1 = min(band_src_h, off0 + chunk_rows)
+                    rgba_chunk = raw_view[sy0 + off0 : sy0 + off1, : img_w * 4].reshape(
+                        (off1 - off0, img_w, 4)
+                    )
+                    _composite_rgba_chunk_to_bgr(rgba_chunk, bg_rgb, band_bgr[off0:off1])
+            else:
+                strip_img = image.copy(0, sy0, img_w, band_src_h)
+                for off0, off1, rgba_chunk in iter_qimage_rgba_chunks(
+                    strip_img, max_chunk_pixels=_LASSO_CHUNK_MAX_PIXELS
+                ):
+                    _composite_rgba_chunk_to_bgr(rgba_chunk, bg_rgb, band_bgr[off0:off1])
+                del strip_img
+
+            out_bgr[wy0:wy1] = cv2.resize(
+                band_bgr,
+                (work_w, wy1 - wy0),
+                interpolation=cv2.INTER_AREA,
+            )
+            del band_bgr
+    finally:
+        if raw_view is not None:
+            del raw_view
+        if ptr is not None:
+            del ptr
+
+    return out_bgr
+
+
 def prepare_bgr_for_scissors(rgba_arr: "np.ndarray") -> "np.ndarray":
     """將 RGBA8888 ndarray 轉為 BGR uint8；含透明像素時預先合成至高對比均勻底色。"""
     if cv2 is None or np is None:
         raise RuntimeError(t("radial.magnetic_lasso_dep_disabled"))
 
-    alpha = rgba_arr[:, :, 3]
-    if bool(np.all(alpha == 255)):
-        return cv2.cvtColor(rgba_arr[:, :, :3], cv2.COLOR_RGB2BGR)
+    h, w = rgba_arr.shape[:2]
+    if h <= 0 or w <= 0:
+        return np.empty((h, w, 3), dtype=np.uint8)
 
-    opaque_mask = alpha > 0
-    if bool(np.any(opaque_mask)):
-        mean_rgb = rgba_arr[:, :, :3][opaque_mask].mean(axis=0)
-    else:
-        mean_rgb = np.array([128.0, 128.0, 128.0], dtype=np.float32)
-
-    bg_rgb = np.array(
-        [240.0 if float(c) < 128.0 else 16.0 for c in mean_rgb],
-        dtype=np.float32,
+    chunk_rows = max(1, min(h, _LASSO_CHUNK_MAX_PIXELS // max(1, w)))
+    bg_rgb = _detect_alpha_and_bg_from_chunks(
+        (y, min(h, y + chunk_rows), rgba_arr[y : min(h, y + chunk_rows)])
+        for y in range(0, h, chunk_rows)
     )
-    a_norm = (alpha.astype(np.float32) / 255.0)[:, :, None]
-    rgb_f = rgba_arr[:, :, :3].astype(np.float32)
-    blended = np.clip(np.round(rgb_f * a_norm + bg_rgb * (1.0 - a_norm)), 0, 255).astype(
-        np.uint8
-    )
-    return cv2.cvtColor(blended, cv2.COLOR_RGB2BGR)
+    out_bgr = np.empty((h, w, 3), dtype=np.uint8)
+    for y0 in range(0, h, chunk_rows):
+        y1 = min(h, y0 + chunk_rows)
+        _composite_rgba_chunk_to_bgr(rgba_arr[y0:y1], bg_rgb, out_bgr[y0:y1])
+    return out_bgr
 
 
 def compute_normal_work_size(img_w: int, img_h: int) -> tuple[int, int, bool]:
@@ -226,7 +354,10 @@ class _MagneticScissorsEngine:
 
     def __init__(self, sensitivity: int = DEFAULT_MAGNETIC_LASSO_SENSITIVITY):
         self._sensitivity = clamp_sensitivity(sensitivity)
-        self._full_bgr = None
+        self._normal_bgr = None
+        self._bg_rgb: Optional[tuple[int, int, int]] = None
+        self._roi_sampler: Optional[Callable[[QRect], Optional[QImage]]] = None
+        self._fallback_source_image: Optional[QImage] = None
         self.img_w: int = 0
         self.img_h: int = 0
 
@@ -237,6 +368,7 @@ class _MagneticScissorsEngine:
         self._normal_map_anchor: Optional[tuple[int, int]] = None
 
         self._prec_tool = None
+        self._prec_bgr = None
         self._prec_roi: QRect = QRect()
         self._prec_work_w: int = 0
         self._prec_work_h: int = 0
@@ -244,10 +376,13 @@ class _MagneticScissorsEngine:
 
     @property
     def is_loaded(self) -> bool:
-        return self._full_bgr is not None and self.img_w > 0 and self.img_h > 0
+        return self._normal_bgr is not None and self.img_w > 0 and self.img_h > 0
 
     def clear(self) -> None:
-        self._full_bgr = None
+        self._normal_bgr = None
+        self._bg_rgb = None
+        self._roi_sampler = None
+        self._fallback_source_image = None
         self.img_w = 0
         self.img_h = 0
         self._normal_tool = None
@@ -259,6 +394,7 @@ class _MagneticScissorsEngine:
 
     def clear_precision(self) -> None:
         self._prec_tool = None
+        self._prec_bgr = None
         self._prec_roi = QRect()
         self._prec_work_w = 0
         self._prec_work_h = 0
@@ -273,33 +409,48 @@ class _MagneticScissorsEngine:
         return tool
 
     def _build_normal_tool(self) -> None:
-        if self._full_bgr is None or not HAS_MAGNETIC_LASSO_DEPS:
+        if self._normal_bgr is None or not HAS_MAGNETIC_LASSO_DEPS:
             return
-        work_w, work_h, downscaled = compute_normal_work_size(self.img_w, self.img_h)
-        self._normal_work_w = work_w
-        self._normal_work_h = work_h
-        self.normal_is_downscaled = downscaled
-        if downscaled:
-            work_bgr = cv2.resize(
-                self._full_bgr,
-                (work_w, work_h),
-                interpolation=cv2.INTER_AREA,
-            )
-        else:
-            work_bgr = self._full_bgr
-        self._normal_tool = self._create_tool(work_bgr)
+        self._normal_tool = self._create_tool(self._normal_bgr)
         self._normal_map_anchor = None
 
-    def load_image(self, image: Optional[QImage]) -> bool:
+    def _ensure_normal_tool(self) -> None:
+        if self._normal_tool is None and self._normal_bgr is not None:
+            self._build_normal_tool()
+
+    def load_image(
+        self,
+        image: Optional[QImage],
+        *,
+        roi_sampler: Optional[Callable[[QRect], Optional[QImage]]] = None,
+    ) -> bool:
         self.clear()
         if not HAS_MAGNETIC_LASSO_DEPS or image is None or image.isNull():
             return False
-        rgba_img = qimage_to_rgba8888(image)
-        rgba_arr = qimage_rgba_to_numpy(rgba_img)
-        if rgba_arr.size == 0:
+        img_w = image.width()
+        img_h = image.height()
+        if img_w <= 0 or img_h <= 0:
             return False
-        self._full_bgr = prepare_bgr_for_scissors(rgba_arr)
-        self.img_h, self.img_w = self._full_bgr.shape[:2]
+
+        work_w, work_h, downscaled = compute_normal_work_size(img_w, img_h)
+        bg_rgb = _detect_alpha_and_bg_from_chunks(
+            iter_qimage_rgba_chunks(image, max_chunk_pixels=_LASSO_CHUNK_MAX_PIXELS)
+        )
+        normal_bgr = _build_bgr_from_qimage(image, work_w, work_h, bg_rgb)
+
+        self.img_w = img_w
+        self.img_h = img_h
+        self._normal_work_w = work_w
+        self._normal_work_h = work_h
+        self.normal_is_downscaled = downscaled
+        self._bg_rgb = bg_rgb
+        self._normal_bgr = normal_bgr
+        self._roi_sampler = roi_sampler
+        if roi_sampler is None and downscaled:
+            self._fallback_source_image = QImage(image)
+
+        # 在建構 OpenCV IntelligentScissorsMB 之前先釋放全圖 QImage 參考以壓低瞬時尖峰
+        image = None
         self._build_normal_tool()
         return True
 
@@ -308,15 +459,20 @@ class _MagneticScissorsEngine:
         if clamped == self._sensitivity:
             return
         self._sensitivity = clamped
-        if self._full_bgr is not None and HAS_MAGNETIC_LASSO_DEPS:
-            last_norm = self._normal_map_anchor
-            self._build_normal_tool()
-            if last_norm is not None:
-                self.build_normal_map(last_norm)
-            if not self._prec_roi.isEmpty() and self._prec_tool is not None:
+        if self.is_loaded and HAS_MAGNETIC_LASSO_DEPS:
+            if self._normal_tool is not None:
+                last_norm = self._normal_map_anchor
+                self._build_normal_tool()
+                if last_norm is not None:
+                    self.build_normal_map(last_norm)
+            if (
+                not self._prec_roi.isEmpty()
+                and self._prec_tool is not None
+                and self._prec_bgr is not None
+            ):
                 last_prec = self._prec_map_anchor
-                roi = QRect(self._prec_roi)
-                self.prepare_precision_roi(roi, exact_roi=roi)
+                self._prec_tool = self._create_tool(self._prec_bgr)
+                self._prec_map_anchor = None
                 if last_prec is not None:
                     self.build_precision_map(last_prec)
 
@@ -452,7 +608,10 @@ class _MagneticScissorsEngine:
         return tuple(pts)
 
     def build_normal_map(self, anchor: tuple[int, int]) -> bool:
-        if self._normal_tool is None or not self.is_loaded:
+        if not self.is_loaded:
+            return False
+        self._ensure_normal_tool()
+        if self._normal_tool is None:
             return False
         roi = QRect(0, 0, self.img_w, self.img_h)
         built = self._build_map_in_roi(
@@ -462,6 +621,7 @@ class _MagneticScissorsEngine:
         return built is not None
 
     def get_normal_contour(self, target: tuple[int, int]) -> tuple[tuple[int, int], ...]:
+        self._ensure_normal_tool()
         roi = QRect(0, 0, self.img_w, self.img_h)
         return self._get_contour_in_roi(
             self._normal_tool,
@@ -478,7 +638,7 @@ class _MagneticScissorsEngine:
         *,
         exact_roi: Optional[QRect] = None,
     ) -> bool:
-        if self._full_bgr is None or not HAS_MAGNETIC_LASSO_DEPS:
+        if not self.is_loaded or not HAS_MAGNETIC_LASSO_DEPS:
             return False
         if exact_roi is not None and not exact_roi.isEmpty():
             roi = exact_roi.intersected(QRect(0, 0, self.img_w, self.img_h))
@@ -491,13 +651,37 @@ class _MagneticScissorsEngine:
         if roi.isEmpty() or work_w <= 0 or work_h <= 0:
             return False
 
-        crop = self._full_bgr[roi.y() : roi.y() + roi.height(), roi.x() : roi.x() + roi.width()]
-        if work_w != roi.width() or work_h != roi.height():
-            crop = cv2.resize(crop, (work_w, work_h), interpolation=cv2.INTER_AREA)
+        if not self.normal_is_downscaled:
+            crop_view = self._normal_bgr[
+                roi.y() : roi.y() + roi.height(),
+                roi.x() : roi.x() + roi.width(),
+            ]
+            if work_w != roi.width() or work_h != roi.height():
+                crop = cv2.resize(crop_view, (work_w, work_h), interpolation=cv2.INTER_AREA)
+            else:
+                crop = crop_view.copy()
+        else:
+            if self._roi_sampler is not None:
+                roi_img = self._roi_sampler(roi)
+            elif self._fallback_source_image is not None:
+                roi_img = self._fallback_source_image.copy(roi)
+            else:
+                roi_img = None
+            if roi_img is None or roi_img.isNull():
+                return False
+            crop = _build_bgr_from_qimage(roi_img, work_w, work_h, self._bg_rgb)
+            del roi_img
+
+        # 進入精確模式時釋放閒置的一般模式 C++ 建圖物件與先前的精確工具
+        self._normal_tool = None
+        self._normal_map_anchor = None
+        self._prec_tool = None
+        self._prec_bgr = None
 
         self._prec_roi = roi
         self._prec_work_w = work_w
         self._prec_work_h = work_h
+        self._prec_bgr = crop
         self._prec_tool = self._create_tool(crop)
         self._prec_map_anchor = None
         return True
@@ -898,8 +1082,10 @@ class MagneticLassoCutter(Cutter):
         super().enter(ctx)
         self._active_ctx = ctx
         self._ensure_debounce_timer()
-        sampled = ctx.sample_composited_image()
-        self._engine.load_image(sampled)
+        self._engine.load_image(
+            ctx.sample_composited_image(),
+            roi_sampler=getattr(ctx, "sample_composited_region", None),
+        )
         self._sync_active_panel(ctx, preserve_user_pos=False)
         ctx.sync_hint()
 

@@ -114,6 +114,10 @@ class CanvasContext(Protocol):
         """取得目前原始解析度且已套用所有遮罩的合成影像（供像素分析型裁切器取樣）。"""
         ...
 
+    def sample_composited_region(self, rect: QRect) -> Optional[QImage]:
+        """取得指定原圖矩形範圍內已套用遮罩的合成影像（供精確 ROI 局部取樣使用）。"""
+        ...
+
     def show_floating_panel(
         self,
         widget: "QWidget",

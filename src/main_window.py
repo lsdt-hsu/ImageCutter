@@ -113,7 +113,14 @@ class _MainWindowCanvasContext:
     def sample_composited_image(self) -> Optional[QImage]:
         state = self._mw.state
         if state.has_temp_image:
-            base = state.temp_image.copy()
+            if not state.applied_masks:
+                return QImage(state.temp_image)
+            if state.temp_image.format() != QImage.Format.Format_ARGB32_Premultiplied:
+                base = state.temp_image.convertToFormat(
+                    QImage.Format.Format_ARGB32_Premultiplied
+                )
+            else:
+                base = state.temp_image.copy()
         else:
             pm = self._mw.image_display.original_pixmap
             if pm is None or pm.isNull():
@@ -123,6 +130,33 @@ class _MainWindowCanvasContext:
         if state.applied_masks:
             base = _apply_masks_to_image(base, state.applied_masks)
         return base
+
+    def sample_composited_region(self, rect: QRect) -> Optional[QImage]:
+        state = self._mw.state
+        if state.has_temp_image:
+            src = state.temp_image
+            bounds = QRect(0, 0, src.width(), src.height())
+            clipped = rect.intersected(bounds)
+            if clipped.isEmpty():
+                return None
+            sub = src.copy(clipped)
+        else:
+            pm = self._mw.image_display.original_pixmap
+            if pm is None or pm.isNull():
+                return None
+            bounds = QRect(0, 0, pm.width(), pm.height())
+            clipped = rect.intersected(bounds)
+            if clipped.isEmpty():
+                return None
+            sub = pm.copy(clipped).toImage()
+
+        if state.applied_masks:
+            sub = _apply_masks_to_image(
+                sub,
+                state.applied_masks,
+                offset=clipped.topLeft(),
+            )
+        return sub
 
     def show_floating_panel(
         self,

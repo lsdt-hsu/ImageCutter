@@ -142,6 +142,15 @@ class FakeCanvasContext:
     def sample_composited_image(self) -> Optional[QImage]:
         return self._sample_image
 
+    def sample_composited_region(self, rect: QRect) -> Optional[QImage]:
+        if self._sample_image is None or self._sample_image.isNull():
+            return None
+        bounds = QRect(0, 0, self._sample_image.width(), self._sample_image.height())
+        clipped = rect.intersected(bounds)
+        if clipped.isEmpty():
+            return None
+        return self._sample_image.copy(clipped)
+
     def show_floating_panel(
         self,
         widget: QWidget,

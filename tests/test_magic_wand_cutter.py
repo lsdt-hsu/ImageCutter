@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
@@ -8,6 +9,8 @@ from src.cutters.magic_wand_cutter import (
     HAS_CV2_ACCEL,
     MagicWandCutter,
     RegionMaskItem,
+    build_outline_image,
+    compute_distance_map_np,
     flood_fill_region,
 )
 from tests.helpers import FakeCanvasContext, create_solid_image, ensure_qapp
@@ -247,6 +250,89 @@ class TestMagicWandCutter(unittest.TestCase):
 
         cutter.exit(ctx)
         self.assertFalse(ctx.floating_panel_visible)
+
+    def test_chunked_distance_lut_and_outline_parity(self):
+        if not HAS_CV2_ACCEL:
+            self.skipTest("numpy/cv2 未安裝，跳過加速路徑等價測試。")
+        import numpy as np
+
+        # 1. 驗證 sq_sum 精確門檻邊界 3k^2 - 1, 3k^2, 3k^2 + 1 與分塊運算一致
+        # seed=(0, 0, 0, 255) -> (10, 10, 10) sq=300 (d=10), (10, 10, 9) sq=299 (d=10), (10, 10, 11) sq=321 (d=11)
+        # tol=10 時 max_sq = 300：像素 (0,1)->299 應納入、(0,2)->300 應納入、(0,3)->301(例如10,10,10 vs 1,10,14 -> 1+100+196=297; 14,10,2 -> 196+100+4=300; 17,3,1 -> 289+9+1=299; 17,3,3 -> 289+9+9=307; 11,12,6 -> 121+144+36=301)
+        rgba = np.zeros((6, 5, 4), dtype=np.uint8)
+        rgba[:, :, 3] = 255
+        rgba[0, 0] = [0, 0, 0, 255]
+        rgba[0, 1] = [17, 3, 1, 255]    # sq = 299 <= 300
+        rgba[0, 2] = [14, 10, 2, 255]   # sq = 300 <= 300
+        rgba[0, 3] = [11, 12, 6, 255]   # sq = 301 > 300
+        rgba[1, 0] = [10, 10, 10, 255]  # sq = 300 <= 300
+        rgba[1, 1] = [10, 10, 10, 244]  # da = 11 > 10
+
+        with patch("src.cutters.magic_wand_cutter._DIST_CHUNK_MAX_PIXELS", 7):
+            dist_on = compute_distance_map_np(rgba, 0, 0, consider_alpha=True)
+            dist_off = compute_distance_map_np(rgba, 0, 0, consider_alpha=False)
+
+        self.assertEqual(int(dist_on[0, 1]), 10)
+        self.assertEqual(int(dist_on[0, 2]), 10)
+        self.assertEqual(int(dist_on[0, 3]), 11)
+        self.assertEqual(int(dist_on[1, 0]), 10)
+        self.assertEqual(int(dist_on[1, 1]), 11)
+        self.assertEqual(int(dist_off[1, 1]), 10)
+
+        # 與 Python fallback 逐像素比對
+        img = QImage(rgba.data, 5, 6, 5 * 4, QImage.Format.Format_RGBA8888).copy()
+        with patch("src.cutters.magic_wand_cutter._DIST_CHUNK_MAX_PIXELS", 7):
+            for ca in (True, False):
+                for tol in (9, 10, 11):
+                    self.assertEqual(
+                        flood_fill_region(img, (0, 0), tol, consider_alpha=ca, engine="cv2"),
+                        flood_fill_region(img, (0, 0), tol, consider_alpha=ca, engine="python"),
+                    )
+
+        # 2. 驗證 build_outline_image 分塊加速路徑與純 Python fallback 逐像素完全一致
+        patterns = [
+            ((0, 0, 1, 1), b"\x01"),
+            ((3, 4, 7, 9), bytes(1 if ((x + y) % 2 == 0 or (1 <= x <= 5 and 1 <= y <= 7)) and not (x == 3 and y == 4) else 0 for y in range(9) for x in range(7))),
+        ]
+        for bbox, mask_bytes in patterns:
+            with patch("src.cutters.magic_wand_cutter._OUTLINE_CHUNK_MAX_PIXELS", 15):
+                img_cv2 = build_outline_image(bbox, mask_bytes)
+            with patch("src.cutters.magic_wand_cutter.HAS_CV2_ACCEL", False):
+                img_py = build_outline_image(bbox, mask_bytes)
+            self.assertIsNotNone(img_cv2)
+            self.assertIsNotNone(img_py)
+            self.assertEqual(img_cv2, img_py)
+
+    def test_cv2_mode_releases_sampled_rgba_and_debounces_large_images(self):
+        if not HAS_CV2_ACCEL:
+            self.skipTest("numpy/cv2 未安裝，跳過 CV2 快取測試。")
+
+        sample = create_solid_image(30, 20, "#ffffff")
+        for y in range(4, 10):
+            for x in range(4, 10):
+                sample.setPixelColor(x, y, QColor("#ff0000"))
+
+        cutter = MagicWandCutter(tolerance=5, consider_alpha=True, engine="cv2")
+        ctx = FakeCanvasContext(width=30, height=20)
+        ctx.set_sample_image(sample)
+        cutter.enter(ctx)
+
+        cutter.on_left_click(ctx, QPointF(6, 6), QPoint(6, 6))
+        self.assertIsNone(cutter._sampled_rgba)
+        self.assertIsNotNone(cutter._cached_rgba_arr)
+        self.assertEqual(cutter._sampled_size, (30, 20))
+        self.assertEqual(cutter.build_mask(ctx).bbox, (4, 4, 6, 6))
+        self.assertFalse(cutter._should_debounce())
+
+        # 換點重新選取仍可正確運算且不殘留 _sampled_rgba
+        cutter.on_left_click(ctx, QPointF(1, 1), QPoint(1, 1))
+        self.assertIsNone(cutter._sampled_rgba)
+        self.assertEqual(cutter.build_mask(ctx).bbox, (0, 0, 30, 20))
+
+        # 超過 4MP 門檻應啟用防抖，低於門檻維持即時
+        cutter._sampled_size = (2500, 2000)  # 5 MP > 4 MP
+        self.assertTrue(cutter._should_debounce())
+        cutter.exit(ctx)
 
 
 if __name__ == "__main__":

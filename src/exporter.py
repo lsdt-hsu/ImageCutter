@@ -71,12 +71,19 @@ def get_next_export_filename(export_folder: str, ext: str = ".png") -> str:
     return f"{new_stem}{ext}"
 
 
-def _apply_masks_to_image(image: QImage, applied_masks: list[MaskItem]) -> QImage:
+def _apply_masks_to_image(
+    image: QImage,
+    applied_masks: list[MaskItem],
+    *,
+    offset: Optional[QPoint] = None,
+) -> QImage:
     """將已套用遮罩依序繪製到指定 QImage 上（必要時轉為 ARGB32_Premultiplied）。"""
     if image.format() != QImage.Format.Format_ARGB32_Premultiplied:
         image = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     image_painter = QPainter(image)
     image_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if offset is not None and (offset.x() != 0 or offset.y() != 0):
+        image_painter.translate(-float(offset.x()), -float(offset.y()))
     for mask in applied_masks:
         mask.draw(image_painter, alpha=255, scale=1.0, margin_offset=0.0)
     image_painter.end()

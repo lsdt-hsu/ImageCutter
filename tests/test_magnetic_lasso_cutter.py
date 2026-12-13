@@ -162,6 +162,89 @@ class TestMagneticLassoAlgorithms(unittest.TestCase):
         mid_y = c2[len(c2) // 2][1]
         self.assertLessEqual(abs(mid_y - 30), 3)
 
+    @unittest.skipUnless(HAS_MAGNETIC_LASSO_DEPS, "OpenCV IntelligentScissorsMB unavailable")
+    def test_chunked_prepare_bgr_matches_float64_reference(self):
+        import cv2
+
+        # 奇數寬高 37x29，涵蓋全不透明、半透明漸層與全透明雜訊
+        rng = np.random.default_rng(42)
+        rgba_grad = rng.integers(0, 256, size=(29, 37, 4), dtype=np.uint8)
+        rgba_grad[:, :10, 3] = 255
+        rgba_grad[:, 10:20, 3] = 0
+        rgba_opaque = rgba_grad.copy()
+        rgba_opaque[:, :, 3] = 255
+        rgba_all_trans = rgba_grad.copy()
+        rgba_all_trans[:, :, 3] = 0
+
+        def _ref_bgr(arr):
+            alpha = arr[:, :, 3]
+            if bool(np.all(alpha == 255)):
+                return cv2.cvtColor(arr[:, :, :3], cv2.COLOR_RGB2BGR)
+            opaque = alpha > 0
+            mean_rgb = arr[:, :, :3][opaque].mean(axis=0) if np.any(opaque) else np.array([128.0, 128.0, 128.0])
+            bg = np.array([240.0 if float(c) < 128.0 else 16.0 for c in mean_rgb], dtype=np.float64)
+            a = (alpha.astype(np.float64) / 255.0)[:, :, None]
+            blended = np.clip(np.round(arr[:, :, :3].astype(np.float64) * a + bg * (1.0 - a)), 0, 255).astype(np.uint8)
+            return cv2.cvtColor(blended, cv2.COLOR_RGB2BGR)
+
+        with patch("src.cutters.magnetic_lasso_cutter._LASSO_CHUNK_MAX_PIXELS", 64):
+            for sample in (rgba_grad, rgba_opaque, rgba_all_trans):
+                got = prepare_bgr_for_scissors(sample)
+                expected = _ref_bgr(sample)
+                self.assertTrue(np.array_equal(got, expected))
+
+    @unittest.skipUnless(HAS_MAGNETIC_LASSO_DEPS, "OpenCV IntelligentScissorsMB unavailable")
+    def test_engine_no_full_bgr_lazy_normal_rebuild_and_roi_sampler(self):
+        # 2000x1400 觸發一般模式降採樣，驗證無 _full_bgr、精確模式釋放與延遲重建
+        big = QImage(2000, 1400, QImage.Format.Format_ARGB32_Premultiplied)
+        big.fill(QColor("#102030"))
+        p = QPainter(big)
+        p.fillRect(400, 300, 1000, 700, QColor("#f8fafc"))
+        p.end()
+
+        # 1. 有 roi_sampler（模擬主視窗局部取樣）
+        sampled_rects: list[QRect] = []
+
+        def _roi_sampler(rect: QRect) -> QImage:
+            sampled_rects.append(QRect(rect))
+            return big.copy(rect)
+
+        eng = _MagneticScissorsEngine(50)
+        self.assertTrue(eng.load_image(big, roi_sampler=_roi_sampler))
+        self.assertFalse(hasattr(eng, "_full_bgr"))
+        self.assertIsNone(eng._fallback_source_image)
+        self.assertTrue(eng.normal_is_downscaled)
+        self.assertIsNotNone(eng._normal_tool)
+        self.assertTrue(eng.build_normal_map((400, 300)))
+
+        # 進入精確模式 -> 應釋放 _normal_tool 並只透過 roi_sampler 取局部區域
+        self.assertTrue(eng.prepare_precision_roi(QRect(350, 250, 400, 300)))
+        self.assertEqual(len(sampled_rects), 1)
+        self.assertIsNone(eng._normal_tool)
+        self.assertIsNotNone(eng._prec_tool)
+        self.assertTrue(eng.build_precision_map((400, 300)))
+        eng.set_sensitivity(65)
+        self.assertIsNone(eng._normal_tool)
+        self.assertIsNotNone(eng._prec_tool)
+
+        # 切回一般模式 -> 釋放精確緩衝並於 build_normal_map 時延遲重建 _normal_tool
+        eng.clear_precision()
+        self.assertIsNone(eng._prec_tool)
+        self.assertIsNone(eng._prec_bgr)
+        self.assertTrue(eng.build_normal_map((400, 300)))
+        self.assertIsNotNone(eng._normal_tool)
+        eng.set_sensitivity(75)
+        self.assertIsNotNone(eng._normal_tool)
+
+        # 2. 無 roi_sampler 獨立呼叫（相容路徑）
+        eng_standalone = _MagneticScissorsEngine(50)
+        self.assertTrue(eng_standalone.load_image(big))
+        self.assertIsNotNone(eng_standalone._fallback_source_image)
+        self.assertTrue(eng_standalone.prepare_precision_roi(QRect(350, 250, 400, 300)))
+        self.assertTrue(eng_standalone.build_precision_map((400, 300)))
+        eng_standalone.clear()
+        self.assertIsNone(eng_standalone._fallback_source_image)
+
 
 @unittest.skipUnless(HAS_MAGNETIC_LASSO_DEPS, "OpenCV IntelligentScissorsMB unavailable")
 class TestMagneticLassoCutterStateMachine(unittest.TestCase):

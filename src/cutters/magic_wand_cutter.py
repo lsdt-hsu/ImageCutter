@@ -43,6 +43,12 @@ except ImportError:  # pragma: no cover - 依環境是否安裝加速套件而�
 
 _DEBOUNCE_PIXEL_THRESHOLD = 500_000
 _DEBOUNCE_DELAY_MS = 60
+_CV2_DEBOUNCE_PIXEL_THRESHOLD = 4_000_000
+_CV2_DEBOUNCE_DELAY_MS = 50
+_RGBA_CHUNK_MAX_PIXELS = 524_288
+_DIST_CHUNK_MAX_PIXELS = 262_144
+_OUTLINE_CHUNK_MAX_PIXELS = 524_288
+_SQ_SUM_TO_DIST_LUT = None
 
 
 def _clamp_tolerance(value: int) -> int:
@@ -67,6 +73,86 @@ def qimage_rgba_to_numpy(rgba_img: QImage) -> "np.ndarray":
     return arr[:, : w * 4].reshape((h, w, 4)).copy()
 
 
+def iter_qimage_rgba_chunks(
+    image: QImage,
+    *,
+    max_chunk_pixels: int = _RGBA_CHUNK_MAX_PIXELS,
+):
+    """逐列條帶產生 (y0, y1, (ch, w, 4) uint8 RGBA view)，避免配置整張轉換暫存圖。"""
+    if np is None:
+        raise RuntimeError(t("error.cv2_not_installed"))
+    if image is None or image.isNull():
+        return
+    w = image.width()
+    h = image.height()
+    if w <= 0 or h <= 0:
+        return
+
+    chunk_rows = max(1, min(h, int(max_chunk_pixels) // max(1, w)))
+    if image.format() == QImage.Format.Format_RGBA8888:
+        bpl = image.bytesPerLine()
+        ptr = image.constBits()
+        ptr.setsize(h * bpl)
+        raw = np.frombuffer(ptr, dtype=np.uint8).reshape((h, bpl))
+        try:
+            for y0 in range(0, h, chunk_rows):
+                y1 = min(h, y0 + chunk_rows)
+                chunk = raw[y0:y1, : w * 4].reshape((y1 - y0, w, 4))
+                yield y0, y1, chunk
+        finally:
+            del raw
+            del ptr
+        return
+
+    for y0 in range(0, h, chunk_rows):
+        y1 = min(h, y0 + chunk_rows)
+        ch = y1 - y0
+        strip = image.copy(0, y0, w, ch).convertToFormat(QImage.Format.Format_RGBA8888)
+        bpl = strip.bytesPerLine()
+        ptr = strip.constBits()
+        ptr.setsize(ch * bpl)
+        raw = np.frombuffer(ptr, dtype=np.uint8).reshape((ch, bpl))
+        chunk = raw[:, : w * 4].reshape((ch, w, 4))
+        try:
+            yield y0, y1, chunk
+        finally:
+            del chunk
+            del raw
+            del ptr
+            del strip
+
+
+def qimage_to_rgba8888_numpy(
+    image: QImage,
+    *,
+    max_chunk_pixels: int = _RGBA_CHUNK_MAX_PIXELS,
+) -> "np.ndarray":
+    """分塊將任意 QImage 寫入單一 (H, W, 4) uint8 RGBA8888 ndarray。"""
+    if np is None:
+        raise RuntimeError(t("error.cv2_not_installed"))
+    w = image.width()
+    h = image.height()
+    if w <= 0 or h <= 0:
+        return np.empty((0, 0, 4), dtype=np.uint8)
+    out = np.empty((h, w, 4), dtype=np.uint8)
+    for y0, y1, chunk in iter_qimage_rgba_chunks(image, max_chunk_pixels=max_chunk_pixels):
+        out[y0:y1] = chunk
+    return out
+
+
+def _get_sq_sum_to_dist_lut() -> "np.ndarray":
+    """延遲建立平方差總和 (0..195075) 對應至 uint8 色彩距離 ceil(sqrt(sq/3)) 的靜態查表（約 195 KB）。"""
+    global _SQ_SUM_TO_DIST_LUT
+    if _SQ_SUM_TO_DIST_LUT is None:
+        thresholds = 3 * (np.arange(256, dtype=np.int32) ** 2)
+        _SQ_SUM_TO_DIST_LUT = np.searchsorted(
+            thresholds,
+            np.arange(3 * 255 * 255 + 1, dtype=np.int32),
+            side="left",
+        ).astype(np.uint8)
+    return _SQ_SUM_TO_DIST_LUT
+
+
 def compute_distance_map_np(
     rgba_arr: "np.ndarray",
     sx: int,
@@ -75,6 +161,10 @@ def compute_distance_map_np(
     consider_alpha: bool,
 ) -> "np.ndarray":
     """計算整張 RGBA 影像各像素相對於種子點 (sx, sy) 的色彩距離圖（uint8, 0..255）。"""
+    h, w = rgba_arr.shape[:2]
+    if h <= 0 or w <= 0:
+        return np.empty((h, w), dtype=np.uint8)
+
     sr = int(rgba_arr[sy, sx, 0])
     sg = int(rgba_arr[sy, sx, 1])
     sb = int(rgba_arr[sy, sx, 2])
@@ -83,16 +173,27 @@ def compute_distance_map_np(
     if consider_alpha and sa == 0:
         return rgba_arr[:, :, 3].copy()
 
-    dr = rgba_arr[:, :, 0].astype(np.int32) - sr
-    dg = rgba_arr[:, :, 1].astype(np.int32) - sg
-    db = rgba_arr[:, :, 2].astype(np.int32) - sb
-    sq_sum = dr * dr + dg * dg + db * db
-    d_rgb = np.ceil(np.sqrt(sq_sum / 3.0)).astype(np.uint8)
+    vals = np.arange(256, dtype=np.int32)
+    sq_r = (vals - sr) ** 2
+    sq_g = (vals - sg) ** 2
+    sq_b = (vals - sb) ** 2
+    da_lut = np.abs(vals - sa).astype(np.uint8) if consider_alpha else None
+    dist_lut = _get_sq_sum_to_dist_lut()
 
-    if consider_alpha:
-        da = np.abs(rgba_arr[:, :, 3].astype(np.int16) - sa).astype(np.uint8)
-        return np.maximum(d_rgb, da)
-    return d_rgb
+    out = np.empty((h, w), dtype=np.uint8)
+    chunk_rows = max(1, min(h, _DIST_CHUNK_MAX_PIXELS // max(1, w)))
+    for y0 in range(0, h, chunk_rows):
+        y1 = min(h, y0 + chunk_rows)
+        chunk = rgba_arr[y0:y1]
+        sq = sq_r[chunk[:, :, 0]]
+        sq += sq_g[chunk[:, :, 1]]
+        sq += sq_b[chunk[:, :, 2]]
+        d_rgb = dist_lut[sq]
+        if da_lut is not None:
+            np.maximum(d_rgb, da_lut[chunk[:, :, 3]], out=out[y0:y1])
+        else:
+            out[y0:y1] = d_rgb
+    return out
 
 
 def flood_fill_from_dist_map_cv2(
@@ -107,9 +208,14 @@ def flood_fill_from_dist_map_cv2(
         return None
     tol = _clamp_tolerance(tolerance)
 
-    within = (dist_map <= tol).astype(np.uint8)
+    within_bool = dist_map <= tol
+    if not within_bool.flags.c_contiguous:
+        within_bool = np.ascontiguousarray(within_bool)
+    within = within_bool.view(np.uint8)
+    del within_bool
+
     ff_mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
-    cv2.floodFill(
+    area, _, _, rect = cv2.floodFill(
         within,
         ff_mask,
         (sx, sy),
@@ -118,18 +224,15 @@ def flood_fill_from_dist_map_cv2(
         0,
         4 | (1 << 8) | cv2.FLOODFILL_MASK_ONLY,
     )
-    selected = ff_mask[1:-1, 1:-1]
-    ys, xs = np.nonzero(selected)
-    if ys.size == 0:
+    del within
+
+    left, top, bw, bh = int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])
+    if area <= 0 or bw <= 0 or bh <= 0:
         return None
 
-    left = int(xs.min())
-    right = int(xs.max())
-    top = int(ys.min())
-    bottom = int(ys.max())
-    cropped = np.ascontiguousarray(selected[top : bottom + 1, left : right + 1])
-    bbox = (left, top, right - left + 1, bottom - top + 1)
-    return bbox, cropped.tobytes()
+    mask_bytes = ff_mask[top + 1 : top + 1 + bh, left + 1 : left + 1 + bw].tobytes()
+    del ff_mask
+    return (left, top, bw, bh), mask_bytes
 
 
 def flood_fill_rgba_python(
@@ -257,15 +360,16 @@ def flood_fill_region(
     if not (0 <= sx < w and 0 <= sy < h):
         return None
 
-    rgba_img = qimage_to_rgba8888(image)
     use_cv2 = (engine == "cv2") or (engine == "auto" and HAS_CV2_ACCEL)
     if use_cv2:
         if not HAS_CV2_ACCEL:
             raise RuntimeError(t("error.cv2_not_installed"))
-        rgba_arr = qimage_rgba_to_numpy(rgba_img)
+        rgba_arr = qimage_to_rgba8888_numpy(image)
         dist_map = compute_distance_map_np(rgba_arr, sx, sy, consider_alpha=consider_alpha)
+        del rgba_arr
         return flood_fill_from_dist_map_cv2(dist_map, sx, sy, tolerance)
 
+    rgba_img = qimage_to_rgba8888(image)
     return flood_fill_rgba_python(
         rgba_img,
         sx,
@@ -283,63 +387,79 @@ def build_outline_image(bbox: tuple[int, int, int, int], mask_data: bytes) -> Op
 
     out_w = w + 2
     out_h = h + 2
+    color_table = [
+        qRgba(0, 0, 0, 0),
+        qRgba(15, 23, 42, 230),
+        qRgba(245, 158, 11, 255),
+    ]
 
     if HAS_CV2_ACCEL:
-        mask_arr = np.frombuffer(mask_data[: w * h], dtype=np.uint8).reshape((h, w)) > 0
-        padded = np.zeros((out_h, out_w), dtype=bool)
-        padded[1 : h + 1, 1 : w + 1] = mask_arr
+        img = QImage(out_w, out_h, QImage.Format.Format_Indexed8)
+        img.setColorTable(color_table)
+        img.fill(0)
 
-        # 內邊界：本身為 1 且 4-鄰居有 0
-        inner_edge = mask_arr & (
-            (~padded[0:h, 1 : w + 1])
-            | (~padded[2 : h + 2, 1 : w + 1])
-            | (~padded[1 : h + 1, 0:w])
-            | (~padded[1 : h + 1, 2 : w + 2])
-        )
-        # 外框深底：本身為 0 且 4-鄰居有 1
-        padded2 = np.pad(padded, 1, mode="constant")
-        outer_halo = (~padded) & (
-            padded2[0:out_h, 1 : out_w + 1]
-            | padded2[2 : out_h + 2, 1 : out_w + 1]
-            | padded2[1 : out_h + 1, 0:out_w]
-            | padded2[1 : out_h + 1, 2 : out_w + 2]
-        )
-        out_arr = np.zeros((out_h, out_w), dtype=np.uint8)
-        out_arr[outer_halo] = 1
-        out_arr[1 : h + 1, 1 : w + 1][inner_edge] = 2
-        raw = out_arr.tobytes()
-    else:
-        out_buf = bytearray(out_w * out_h)
-        # 標記外圍 1px 深底（0 的像素只要有任一 4-鄰居為 1）
-        # 並標記內側 1px 亮邊（1 的像素只要有任一 4-鄰居為 0）
-        for y in range(h):
-            row_off = y * w
-            for x in range(w):
-                if mask_data[row_off + x]:
-                    up = y > 0 and mask_data[(y - 1) * w + x]
-                    down = y < h - 1 and mask_data[(y + 1) * w + x]
-                    left = x > 0 and mask_data[row_off + x - 1]
-                    right = x < w - 1 and mask_data[row_off + x + 1]
-                    if not (up and down and left and right):
-                        out_buf[(y + 1) * out_w + (x + 1)] = 2
-                        if not up:
-                            out_buf[y * out_w + (x + 1)] = 1
-                        if not down:
-                            out_buf[(y + 2) * out_w + (x + 1)] = 1
-                        if not left:
-                            out_buf[(y + 1) * out_w + x] = 1
-                        if not right:
-                            out_buf[(y + 1) * out_w + (x + 2)] = 1
-        raw = bytes(out_buf)
+        mask_u8 = np.frombuffer(mask_data, dtype=np.uint8, count=w * h).reshape((h, w))
+        bpl = img.bytesPerLine()
+        ptr = img.bits()
+        ptr.setsize(out_h * bpl)
+        out_view = np.frombuffer(ptr, dtype=np.uint8).reshape((out_h, bpl))[:, :out_w]
+
+        chunk_rows = max(1, min(out_h, _OUTLINE_CHUNK_MAX_PIXELS // max(1, out_w)))
+        try:
+            for oy0 in range(0, out_h, chunk_rows):
+                oy1 = min(out_h, oy0 + chunk_rows)
+                ch = oy1 - oy0
+                strip = np.zeros((ch + 2, out_w + 2), dtype=bool)
+                my_start = max(0, oy0 - 2)
+                my_end = min(h, oy1)
+                if my_end > my_start:
+                    sr0 = my_start - (oy0 - 2)
+                    sr1 = sr0 + (my_end - my_start)
+                    strip[sr0:sr1, 2 : 2 + w] = mask_u8[my_start:my_end, :] != 0
+
+                center = strip[1 : ch + 1, 1 : out_w + 1]
+                up = strip[0:ch, 1 : out_w + 1]
+                down = strip[2 : ch + 2, 1 : out_w + 1]
+                left = strip[1 : ch + 1, 0:out_w]
+                right = strip[1 : ch + 1, 2 : out_w + 2]
+
+                inner = center & (~(up & down & left & right))
+                outer = (~center) & (up | down | left | right)
+
+                dst = out_view[oy0:oy1]
+                dst[outer] = 1
+                dst[inner] = 2
+        finally:
+            del out_view
+            del ptr
+            del mask_u8
+        return img
+
+    out_buf = bytearray(out_w * out_h)
+    # 標記外圍 1px 深底（0 的像素只要有任一 4-鄰居為 1）
+    # 並標記內側 1px 亮邊（1 的像素只要有任一 4-鄰居為 0）
+    for y in range(h):
+        row_off = y * w
+        for x in range(w):
+            if mask_data[row_off + x]:
+                up = y > 0 and mask_data[(y - 1) * w + x]
+                down = y < h - 1 and mask_data[(y + 1) * w + x]
+                left = x > 0 and mask_data[row_off + x - 1]
+                right = x < w - 1 and mask_data[row_off + x + 1]
+                if not (up and down and left and right):
+                    out_buf[(y + 1) * out_w + (x + 1)] = 2
+                    if not up:
+                        out_buf[y * out_w + (x + 1)] = 1
+                    if not down:
+                        out_buf[(y + 2) * out_w + (x + 1)] = 1
+                    if not left:
+                        out_buf[(y + 1) * out_w + x] = 1
+                    if not right:
+                        out_buf[(y + 1) * out_w + (x + 2)] = 1
+    raw = bytes(out_buf)
 
     img = QImage(raw, out_w, out_h, out_w, QImage.Format.Format_Indexed8)
-    img.setColorTable(
-        [
-            qRgba(0, 0, 0, 0),
-            qRgba(15, 23, 42, 230),
-            qRgba(245, 158, 11, 255),
-        ]
-    )
+    img.setColorTable(color_table)
     return img.copy()
 
 
@@ -625,6 +745,7 @@ class MagicWandCutter(Cutter):
 
         self.phase: int = 0
         self.seed_point: Optional[QPoint] = None
+        self._sampled_size: Optional[tuple[int, int]] = None
         self._sampled_rgba: Optional[QImage] = None
         self._cached_rgba_arr = None
         self._cached_dist_map = None
@@ -666,6 +787,7 @@ class MagicWandCutter(Cutter):
     def reset(self) -> None:
         self.phase = 0
         self.seed_point = None
+        self._sampled_size = None
         self._sampled_rgba = None
         self._cached_rgba_arr = None
         self._clear_draft()
@@ -723,47 +845,74 @@ class MagicWandCutter(Cutter):
             if not self.on_back_or_cancel(self._active_ctx):
                 self._active_ctx.cancel_cutter()
 
-    def _ensure_sampled_image(self, ctx: CanvasContext) -> Optional[QImage]:
+    def _ensure_sampled_image(self, ctx: CanvasContext) -> bool:
+        if self._use_cv2_engine():
+            if not HAS_CV2_ACCEL:
+                raise RuntimeError(t("error.cv2_not_installed"))
+            if self._cached_rgba_arr is not None and self._sampled_size is not None:
+                return True
+            sampled = ctx.sample_composited_image()
+            if sampled is None or sampled.isNull():
+                return False
+            self._sampled_size = (sampled.width(), sampled.height())
+            self._cached_rgba_arr = qimage_to_rgba8888_numpy(sampled)
+            del sampled
+            self._sampled_rgba = None
+            self._cached_dist_map = None
+            self._cached_dist_key = None
+            return True
+
         if self._sampled_rgba is not None and not self._sampled_rgba.isNull():
-            return self._sampled_rgba
+            if self._sampled_size is None:
+                self._sampled_size = (self._sampled_rgba.width(), self._sampled_rgba.height())
+            return True
         sampled = ctx.sample_composited_image()
         if sampled is None or sampled.isNull():
-            return None
+            return False
         self._sampled_rgba = qimage_to_rgba8888(sampled)
+        self._sampled_size = (self._sampled_rgba.width(), self._sampled_rgba.height())
         self._cached_rgba_arr = None
         self._cached_dist_map = None
         self._cached_dist_key = None
-        return self._sampled_rgba
+        return True
 
     def _use_cv2_engine(self) -> bool:
         return (self._engine == "cv2") or (self._engine == "auto" and HAS_CV2_ACCEL)
 
     def _should_debounce(self) -> bool:
-        if self._use_cv2_engine() or self._sampled_rgba is None:
+        if self._sampled_size is None:
             return False
-        return (self._sampled_rgba.width() * self._sampled_rgba.height()) > _DEBOUNCE_PIXEL_THRESHOLD
+        pixels = self._sampled_size[0] * self._sampled_size[1]
+        if self._use_cv2_engine():
+            return pixels > _CV2_DEBOUNCE_PIXEL_THRESHOLD
+        return pixels > _DEBOUNCE_PIXEL_THRESHOLD
+
+    def _debounce_delay_ms(self) -> int:
+        return _CV2_DEBOUNCE_DELAY_MS if self._use_cv2_engine() else _DEBOUNCE_DELAY_MS
 
     def _recompute_selection(self) -> None:
         self._pending_recompute = False
-        if self.seed_point is None or self._sampled_rgba is None or self._sampled_rgba.isNull():
-            self._draft_mask = None
-            self._outline_image = None
+        # 先釋放舊的預覽遮罩與輪廓圖，避免大圖重算時新舊同時存活
+        self._draft_mask = None
+        self._outline_image = None
+        if self.seed_point is None or self._sampled_size is None:
             return
 
         sx, sy = self.seed_point.x(), self.seed_point.y()
-        w, h = self._sampled_rgba.width(), self._sampled_rgba.height()
+        w, h = self._sampled_size
         if not (0 <= sx < w and 0 <= sy < h):
-            self._draft_mask = None
-            self._outline_image = None
             return
 
         if self._use_cv2_engine():
             if not HAS_CV2_ACCEL:
                 raise RuntimeError(t("error.cv2_not_installed"))
             if self._cached_rgba_arr is None:
-                self._cached_rgba_arr = qimage_rgba_to_numpy(self._sampled_rgba)
+                return
             dist_key = (sx, sy, self.consider_alpha)
             if self._cached_dist_map is None or self._cached_dist_key != dist_key:
+                # 先釋放舊距離圖，再配置新距離圖
+                self._cached_dist_map = None
+                self._cached_dist_key = None
                 self._cached_dist_map = compute_distance_map_np(
                     self._cached_rgba_arr,
                     sx,
@@ -775,6 +924,8 @@ class MagicWandCutter(Cutter):
                 self._cached_dist_map, sx, sy, self.tolerance
             )
         else:
+            if self._sampled_rgba is None or self._sampled_rgba.isNull():
+                return
             result = flood_fill_rgba_python(
                 self._sampled_rgba,
                 sx,
@@ -784,8 +935,6 @@ class MagicWandCutter(Cutter):
             )
 
         if result is None:
-            self._draft_mask = None
-            self._outline_image = None
             return
 
         bbox, mask_data = result
@@ -821,7 +970,7 @@ class MagicWandCutter(Cutter):
                     self._debounce_timer = QTimer()
                     self._debounce_timer.setSingleShot(True)
                     self._debounce_timer.timeout.connect(self._on_debounce_timeout)
-                self._debounce_timer.start(_DEBOUNCE_DELAY_MS)
+                self._debounce_timer.start(self._debounce_delay_ms())
             else:
                 if self._debounce_timer is not None:
                     self._debounce_timer.stop()
@@ -909,8 +1058,7 @@ class MagicWandCutter(Cutter):
         draw_cross_marker(painter, int(round(w_seed.x())), int(round(w_seed.y())))
 
     def on_left_click(self, ctx: CanvasContext, local_pos: QPointF, img_pt: QPoint) -> None:
-        sampled = self._ensure_sampled_image(ctx)
-        if sampled is None:
+        if not self._ensure_sampled_image(ctx):
             return
         self._active_ctx = ctx
         self.seed_point = QPoint(img_pt)

@@ -577,6 +577,68 @@ class TestZoomAndMemory(unittest.TestCase):
             self.assertIsNone(getattr(cutter, "_option_widget", None))
             self.assertIsNone(getattr(cutter, "_control_widget", None))
 
+    def test_canvas_context_sample_composited_image_and_region_parity(self):
+        win = self._create_window(vp_w=320, vp_h=240)
+        try:
+            # 基底圖含漸層色塊
+            base = create_solid_image(120, 90, "#1e293b")
+            p = QPainter(base)
+            p.fillRect(10, 10, 60, 50, QColor("#38bdf8"))
+            p.fillRect(70, 30, 40, 45, QColor("#f59e0b"))
+            p.end()
+
+            win.state.set_temp_image(base)
+            ctx = win._canvas_context
+
+            # 1. 無遮罩時：sample_composited_image() 淺層共用不修改原 temp_image，sample_composited_region() 精準一致
+            full_no_mask = ctx.sample_composited_image()
+            self.assertEqual(full_no_mask, base)
+            full_no_mask.setPixelColor(0, 0, QColor("#00ff00"))
+            self.assertEqual(win.state.temp_image.pixelColor(0, 0).name(), "#1e293b")
+
+            roi = QRect(25, 15, 70, 55)
+            self.assertEqual(ctx.sample_composited_region(roi), base.copy(roi))
+            self.assertEqual(
+                ctx.sample_composited_region(QRect(-10, -5, 40, 30)),
+                base.copy(QRect(0, 0, 30, 25)),
+            )
+            self.assertIsNone(ctx.sample_composited_region(QRect(500, 500, 20, 20)))
+
+            # 2. 混合各類遮罩（含 invert=True、BrushMaskItem、RegionMaskItem）後，局部與全圖裁切逐像素完全一致
+            region_raw = bytearray(12 * 10)
+            for y in range(10):
+                for x in range(12):
+                    if (x + y) % 2 == 0:
+                        region_raw[y * 12 + x] = 1
+            win.state.applied_masks.extend(
+                [
+                    RectMaskItem(rect=(15, 15, 50, 40), invert=False, transparent=True),
+                    PolygonMaskItem(
+                        points=((30, 10), (105, 10), (105, 75), (30, 75)),
+                        invert=True,
+                        transparent=False,
+                        color="#0f172a",
+                    ),
+                    BrushMaskItem(
+                        strokes=(BrushStroke(points=((20, 40), (95, 45)), size=8, shape=BRUSH_SHAPE_ROUND),),
+                        image_size=(120, 90),
+                        transparent=True,
+                    ),
+                    RegionMaskItem(bbox=(50, 35, 12, 10), mask_data=bytes(region_raw), transparent=False, color="#10b981"),
+                ]
+            )
+
+            full_masked = ctx.sample_composited_image()
+            for test_rect in (
+                QRect(0, 0, 120, 90),
+                QRect(20, 18, 65, 50),
+                QRect(60, 40, 80, 60),
+            ):
+                clipped = test_rect.intersected(QRect(0, 0, 120, 90))
+                self.assertEqual(ctx.sample_composited_region(test_rect), full_masked.copy(clipped))
+        finally:
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()
