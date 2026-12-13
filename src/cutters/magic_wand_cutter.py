@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import zlib
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 from typing import Optional
@@ -48,7 +49,196 @@ _CV2_DEBOUNCE_DELAY_MS = 50
 _RGBA_CHUNK_MAX_PIXELS = 524_288
 _DIST_CHUNK_MAX_PIXELS = 262_144
 _OUTLINE_CHUNK_MAX_PIXELS = 524_288
+_REGION_MASK_STRIP_ROWS = 256
 _SQ_SUM_TO_DIST_LUT = None
+_BYTE_TO_8PX: Optional[tuple[bytes, ...]] = None
+
+
+def _mono_bytes_per_line(w: int) -> int:
+    """回傳 QImage Format_Mono 所需的 4-byte 對齊掃描列寬度。"""
+    return ((w + 31) // 32) * 4
+
+
+def _get_byte_to_8px_lut() -> tuple[bytes, ...]:
+    """延遲建立 1-bit MSB-first 位元組轉 8 個 0/1 位元組的純 Python 解碼查表。"""
+    global _BYTE_TO_8PX
+    if _BYTE_TO_8PX is None:
+        _BYTE_TO_8PX = tuple(
+            bytes((b >> shift) & 1 for shift in range(7, -1, -1))
+            for b in range(256)
+        )
+    return _BYTE_TO_8PX
+
+
+def _encode_mask_to_compressed_strips(
+    w: int,
+    h: int,
+    mask_source: Optional[bytes | "np.ndarray"],
+    *,
+    strip_rows: int = _REGION_MASK_STRIP_ROWS,
+) -> tuple[tuple[bytes, ...], int, bytes]:
+    """將 (H, W) 二值遮罩打包為 4-byte 對齊 1-bit 格式並以 256 列分帶 zlib(level=1) 壓縮。"""
+    empty_digest = hashlib.blake2b(b"", digest_size=16).digest()
+    if w <= 0 or h <= 0 or mask_source is None:
+        return (), 0, empty_digest
+
+    step = max(1, int(strip_rows))
+    bpl = _mono_bytes_per_line(w)
+    hasher = hashlib.blake2b(digest_size=16)
+    strips: list[bytes] = []
+
+    if HAS_CV2_ACCEL and np is not None:
+        if isinstance(mask_source, np.ndarray):
+            arr = mask_source
+            if arr.ndim == 1:
+                if arr.size < w * h:
+                    return (), 0, empty_digest
+                arr = arr[: w * h].reshape((h, w))
+            elif arr.ndim >= 2:
+                if arr.shape[0] < h or arr.shape[1] < w:
+                    return (), 0, empty_digest
+                arr = arr[:h, :w]
+            else:
+                return (), 0, empty_digest
+        else:
+            if len(mask_source) < w * h:
+                return (), 0, empty_digest
+            arr = np.frombuffer(mask_source, dtype=np.uint8, count=w * h).reshape((h, w))
+
+        packed_cols = (w + 7) // 8
+        for y0 in range(0, h, step):
+            y1 = min(h, y0 + step)
+            ch = y1 - y0
+            packed = np.packbits(arr[y0:y1], axis=1, bitorder="big")
+            if packed.shape[1] == bpl:
+                strip_mono = packed.tobytes()
+            else:
+                padded = np.zeros((ch, bpl), dtype=np.uint8)
+                padded[:, :packed_cols] = packed
+                strip_mono = padded.tobytes()
+            hasher.update(strip_mono)
+            strips.append(zlib.compress(strip_mono, level=1))
+        return tuple(strips), bpl, hasher.digest()
+
+    if np is not None and isinstance(mask_source, np.ndarray):
+        if mask_source.ndim == 1:
+            if mask_source.size < w * h:
+                return (), 0, empty_digest
+            raw_bytes = np.ascontiguousarray(mask_source[: w * h], dtype=np.uint8).tobytes()
+        elif mask_source.ndim >= 2:
+            if mask_source.shape[0] < h or mask_source.shape[1] < w:
+                return (), 0, empty_digest
+            raw_bytes = np.ascontiguousarray(mask_source[:h, :w], dtype=np.uint8).tobytes()
+        else:
+            return (), 0, empty_digest
+        mv = memoryview(raw_bytes)
+    else:
+        if len(mask_source) < w * h:
+            return (), 0, empty_digest
+        mv = memoryview(mask_source)
+
+    full_bytes = w >> 3
+    rem = w & 7
+    tail_offset = full_bytes * 8
+    for y0 in range(0, h, step):
+        y1 = min(h, y0 + step)
+        ch = y1 - y0
+        buf = bytearray(ch * bpl)
+        for dy in range(ch):
+            src_row = (y0 + dy) * w
+            dst_row = dy * bpl
+            for bx in range(full_bytes):
+                sx = src_row + bx * 8
+                val = 0
+                if mv[sx]:
+                    val |= 0x80
+                if mv[sx + 1]:
+                    val |= 0x40
+                if mv[sx + 2]:
+                    val |= 0x20
+                if mv[sx + 3]:
+                    val |= 0x10
+                if mv[sx + 4]:
+                    val |= 0x08
+                if mv[sx + 5]:
+                    val |= 0x04
+                if mv[sx + 6]:
+                    val |= 0x02
+                if mv[sx + 7]:
+                    val |= 0x01
+                buf[dst_row + bx] = val
+            if rem:
+                sx = src_row + tail_offset
+                val = 0
+                for bit in range(rem):
+                    if mv[sx + bit]:
+                        val |= 0x80 >> bit
+                buf[dst_row + full_bytes] = val
+        strip_mono = bytes(buf)
+        hasher.update(strip_mono)
+        strips.append(zlib.compress(strip_mono, level=1))
+    return tuple(strips), bpl, hasher.digest()
+
+
+def _decode_compressed_strips_to_mask_bytes(
+    w: int,
+    h: int,
+    compressed_strips: tuple[bytes, ...],
+    strip_rows: int,
+    bytes_per_line: int,
+) -> bytes:
+    """將分帶壓縮的 1-bit 遮罩完整還原為 1 byte/px（值為 0 或 1）的 bytes。"""
+    if w <= 0 or h <= 0 or not compressed_strips or bytes_per_line <= 0:
+        return b""
+
+    step = max(1, int(strip_rows))
+    if HAS_CV2_ACCEL and np is not None:
+        out = bytearray(w * h)
+        out_arr = np.frombuffer(out, dtype=np.uint8).reshape((h, w))
+        try:
+            row = 0
+            for comp in compressed_strips:
+                if row >= h:
+                    break
+                raw = zlib.decompress(comp)
+                ch = min(step, h - row)
+                expected_len = ch * bytes_per_line
+                if len(raw) < expected_len:
+                    return b""
+                packed = np.frombuffer(raw, dtype=np.uint8, count=expected_len).reshape(
+                    (ch, bytes_per_line)
+                )
+                out_arr[row : row + ch] = np.unpackbits(
+                    packed, axis=1, count=w, bitorder="big"
+                )
+                row += ch
+        finally:
+            del out_arr
+        return bytes(out)
+
+    lut = _get_byte_to_8px_lut()
+    out = bytearray(w * h)
+    full_bytes = w >> 3
+    rem = w & 7
+    tail_offset = full_bytes * 8
+    row = 0
+    for comp in compressed_strips:
+        if row >= h:
+            break
+        raw = zlib.decompress(comp)
+        ch = min(step, h - row)
+        if len(raw) < ch * bytes_per_line:
+            return b""
+        for dy in range(ch):
+            src_row = dy * bytes_per_line
+            dst_row = (row + dy) * w
+            for bx in range(full_bytes):
+                out[dst_row + bx * 8 : dst_row + bx * 8 + 8] = lut[raw[src_row + bx]]
+            if rem:
+                tail = lut[raw[src_row + full_bytes]]
+                out[dst_row + tail_offset : dst_row + w] = tail[:rem]
+        row += ch
+    return bytes(out)
 
 
 def _clamp_tolerance(value: int) -> int:
@@ -196,13 +386,13 @@ def compute_distance_map_np(
     return out
 
 
-def flood_fill_from_dist_map_cv2(
+def _flood_fill_from_dist_map_cv2_array(
     dist_map: "np.ndarray",
     sx: int,
     sy: int,
     tolerance: int,
-) -> Optional[tuple[tuple[int, int, int, int], bytes]]:
-    """依預計算距離圖使用 OpenCV 4-連通 Flood Fill 並回傳緊密 (bbox, mask_bytes)。"""
+) -> Optional[tuple[tuple[int, int, int, int], "np.ndarray"]]:
+    """依預計算距離圖使用 OpenCV 4-連通 Flood Fill 並回傳緊密 (bbox, uint8 2D mask view)。"""
     h, w = dist_map.shape
     if not (0 <= sx < w and 0 <= sy < h):
         return None
@@ -230,9 +420,24 @@ def flood_fill_from_dist_map_cv2(
     if area <= 0 or bw <= 0 or bh <= 0:
         return None
 
-    mask_bytes = ff_mask[top + 1 : top + 1 + bh, left + 1 : left + 1 + bw].tobytes()
-    del ff_mask
-    return (left, top, bw, bh), mask_bytes
+    mask_view = ff_mask[top + 1 : top + 1 + bh, left + 1 : left + 1 + bw]
+    return (left, top, bw, bh), mask_view
+
+
+def flood_fill_from_dist_map_cv2(
+    dist_map: "np.ndarray",
+    sx: int,
+    sy: int,
+    tolerance: int,
+) -> Optional[tuple[tuple[int, int, int, int], bytes]]:
+    """依預計算距離圖使用 OpenCV 4-連通 Flood Fill 並回傳緊密 (bbox, mask_bytes)。"""
+    result = _flood_fill_from_dist_map_cv2_array(dist_map, sx, sy, tolerance)
+    if result is None:
+        return None
+    bbox, mask_view = result
+    mask_bytes = mask_view.tobytes()
+    del mask_view
+    return bbox, mask_bytes
 
 
 def flood_fill_rgba_python(
@@ -379,10 +584,19 @@ def flood_fill_region(
     )
 
 
-def build_outline_image(bbox: tuple[int, int, int, int], mask_data: bytes) -> Optional[QImage]:
+def build_outline_image(
+    bbox: tuple[int, int, int, int],
+    mask_data: bytes | "np.ndarray",
+) -> Optional[QImage]:
     """依選取區域遮罩建立外擴 1px 高對比輪廓圖（0=透明, 1=深底, 2=琥珀色邊線）。"""
     _, _, w, h = bbox
-    if w <= 0 or h <= 0 or len(mask_data) < w * h:
+    if w <= 0 or h <= 0:
+        return None
+    is_ndarray = np is not None and isinstance(mask_data, np.ndarray)
+    if is_ndarray:
+        if mask_data.ndim < 2 or mask_data.shape[0] < h or mask_data.shape[1] < w:
+            return None
+    elif len(mask_data) < w * h:
         return None
 
     out_w = w + 2
@@ -398,7 +612,10 @@ def build_outline_image(bbox: tuple[int, int, int, int], mask_data: bytes) -> Op
         img.setColorTable(color_table)
         img.fill(0)
 
-        mask_u8 = np.frombuffer(mask_data, dtype=np.uint8, count=w * h).reshape((h, w))
+        if is_ndarray:
+            mask_u8 = mask_data[:h, :w]
+        else:
+            mask_u8 = np.frombuffer(mask_data, dtype=np.uint8, count=w * h).reshape((h, w))
         bpl = img.bytesPerLine()
         ptr = img.bits()
         ptr.setsize(out_h * bpl)
@@ -435,17 +652,22 @@ def build_outline_image(bbox: tuple[int, int, int, int], mask_data: bytes) -> Op
             del mask_u8
         return img
 
+    mask_bytes = (
+        np.ascontiguousarray(mask_data[:h, :w], dtype=np.uint8).tobytes()
+        if is_ndarray
+        else mask_data
+    )
     out_buf = bytearray(out_w * out_h)
     # 標記外圍 1px 深底（0 的像素只要有任一 4-鄰居為 1）
     # 並標記內側 1px 亮邊（1 的像素只要有任一 4-鄰居為 0）
     for y in range(h):
         row_off = y * w
         for x in range(w):
-            if mask_data[row_off + x]:
-                up = y > 0 and mask_data[(y - 1) * w + x]
-                down = y < h - 1 and mask_data[(y + 1) * w + x]
-                left = x > 0 and mask_data[row_off + x - 1]
-                right = x < w - 1 and mask_data[row_off + x + 1]
+            if mask_bytes[row_off + x]:
+                up = y > 0 and mask_bytes[(y - 1) * w + x]
+                down = y < h - 1 and mask_bytes[(y + 1) * w + x]
+                left = x > 0 and mask_bytes[row_off + x - 1]
+                right = x < w - 1 and mask_bytes[row_off + x + 1]
                 if not (up and down and left and right):
                     out_buf[(y + 1) * out_w + (x + 1)] = 2
                     if not up:
@@ -463,18 +685,94 @@ def build_outline_image(bbox: tuple[int, int, int, int], mask_data: bytes) -> Op
     return img.copy()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class RegionMaskItem(MaskItem):
-    """像素級區域影像遮罩資料與繪製實作（精準貼合單像素並支援孔洞）。"""
+    """像素級區域影像遮罩資料與繪製實作（1-bit 分帶壓縮儲存並精準貼合單像素與孔洞）。"""
 
     bbox: tuple[int, int, int, int]  # (left, top, width, height)
-    mask_data: bytes
+    compressed_strips: tuple[bytes, ...] = field(default=(), repr=False)
+    strip_rows: int = field(default=_REGION_MASK_STRIP_ROWS, repr=False)
+    bytes_per_line: int = field(default=0, repr=False)
     mask_digest: bytes = field(default=b"", repr=False)
 
-    def __post_init__(self) -> None:
-        if not self.mask_digest:
-            digest = hashlib.blake2b(self.mask_data, digest_size=16).digest()
-            object.__setattr__(self, "mask_digest", digest)
+    def __init__(
+        self,
+        bbox: tuple[int, int, int, int],
+        mask_data: Optional[bytes | "np.ndarray"] = None,
+        *,
+        transparent: bool = False,
+        color: str = DEFAULT_MASK_COLOR,
+        mask_digest: bytes = b"",
+        compressed_strips: Optional[tuple[bytes, ...]] = None,
+        strip_rows: int = _REGION_MASK_STRIP_ROWS,
+        bytes_per_line: int = 0,
+    ) -> None:
+        norm_bbox = (int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3]))
+        object.__setattr__(self, "transparent", bool(transparent))
+        object.__setattr__(self, "color", str(color))
+        object.__setattr__(self, "bbox", norm_bbox)
+
+        if compressed_strips is not None:
+            strips_tuple = tuple(compressed_strips)
+            norm_strip_rows = max(1, int(strip_rows))
+            norm_bpl = int(bytes_per_line)
+            digest = mask_digest
+        else:
+            w, h = norm_bbox[2], norm_bbox[3]
+            norm_strip_rows = max(1, int(strip_rows))
+            strips_tuple, norm_bpl, computed_digest = _encode_mask_to_compressed_strips(
+                w, h, mask_data, strip_rows=norm_strip_rows
+            )
+            digest = mask_digest if mask_digest else computed_digest
+
+        object.__setattr__(self, "compressed_strips", strips_tuple)
+        object.__setattr__(self, "strip_rows", norm_strip_rows)
+        object.__setattr__(self, "bytes_per_line", norm_bpl)
+        object.__setattr__(self, "mask_digest", digest)
+
+    @classmethod
+    def from_mask_array(
+        cls,
+        bbox: tuple[int, int, int, int],
+        mask_arr: "np.ndarray",
+        *,
+        transparent: bool = False,
+        color: str = DEFAULT_MASK_COLOR,
+        strip_rows: int = _REGION_MASK_STRIP_ROWS,
+    ) -> "RegionMaskItem":
+        """直接從 2D uint8 NumPy 遮罩陣列建立分帶壓縮的 RegionMaskItem。"""
+        return cls(
+            bbox=bbox,
+            mask_data=mask_arr,
+            transparent=transparent,
+            color=color,
+            strip_rows=strip_rows,
+        )
+
+    def with_style(self, *, transparent: bool, color: str) -> "RegionMaskItem":
+        """以 O(1) 複用既有壓縮分帶回傳套用指定樣式的新 RegionMaskItem。"""
+        return RegionMaskItem(
+            bbox=self.bbox,
+            transparent=bool(transparent),
+            color=str(color),
+            mask_digest=self.mask_digest,
+            compressed_strips=self.compressed_strips,
+            strip_rows=self.strip_rows,
+            bytes_per_line=self.bytes_per_line,
+        )
+
+    @property
+    def mask_data(self) -> bytes:
+        """延遲還原完整 1 byte/px 二值遮罩（僅供測試與外部檢視相容使用）。"""
+        _, _, w, h = self.bbox
+        return _decode_compressed_strips_to_mask_bytes(
+            w, h, self.compressed_strips, self.strip_rows, self.bytes_per_line
+        )
+
+    @property
+    def compressed_nbytes(self) -> int:
+        """回傳所有壓縮分帶合計位元組數。"""
+        return sum(len(s) for s in self.compressed_strips)
 
     def cache_key(self) -> Hashable:
         return ("region_mask", self.bbox, self.mask_digest, self.transparent, self.color)
@@ -490,7 +788,13 @@ class RegionMaskItem(MaskItem):
         transparent: bool | None = None,
     ) -> None:
         left, top, w, h = self.bbox
-        if w <= 0 or h <= 0 or len(self.mask_data) < w * h or scale <= 0.0:
+        if (
+            w <= 0
+            or h <= 0
+            or not self.compressed_strips
+            or self.bytes_per_line <= 0
+            or scale <= 0.0
+        ):
             return
 
         target_rect = QRectF(
@@ -515,11 +819,44 @@ class RegionMaskItem(MaskItem):
         else:
             draw_target = target_rect
 
+        row_start = max(0, math.floor(src_rect.top()))
+        row_end = min(h, math.ceil(src_rect.bottom()))
+        if row_end <= row_start:
+            return
+
+        strip_start = row_start // self.strip_rows
+        strip_end = min(len(self.compressed_strips) - 1, (row_end - 1) // self.strip_rows)
+        if strip_start > strip_end:
+            return
+
+        base_row = strip_start * self.strip_rows
+        total_rows = min(h, (strip_end + 1) * self.strip_rows) - base_row
+        if total_rows <= 0:
+            return
+
+        if strip_start == strip_end:
+            mono_buf = zlib.decompress(self.compressed_strips[strip_start])
+        else:
+            mono_buf = b"".join(
+                zlib.decompress(self.compressed_strips[idx])
+                for idx in range(strip_start, strip_end + 1)
+            )
+        if len(mono_buf) < total_rows * self.bytes_per_line:
+            return
+
         clamped_alpha = max(0, min(255, int(alpha)))
         is_transparent = self.transparent if transparent is None else bool(transparent)
         mask_color = self.color if color is None else color
 
-        mask_img = QImage(self.mask_data, w, h, w, QImage.Format.Format_Indexed8)
+        mask_img = QImage(
+            mono_buf, w, total_rows, self.bytes_per_line, QImage.Format.Format_Mono
+        )
+        local_src_rect = QRectF(
+            src_rect.x(),
+            src_rect.y() - float(base_row),
+            src_rect.width(),
+            src_rect.height(),
+        )
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         if is_transparent:
@@ -534,8 +871,10 @@ class RegionMaskItem(MaskItem):
             )
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
-        painter.drawImage(draw_target, mask_img, src_rect)
+        painter.drawImage(draw_target, mask_img, local_src_rect)
         painter.restore()
+        del mask_img
+        del mono_buf
 
 
 class _ToleranceSpinBox(QSpinBox):
@@ -920,20 +1259,26 @@ class MagicWandCutter(Cutter):
                     consider_alpha=self.consider_alpha,
                 )
                 self._cached_dist_key = dist_key
-            result = flood_fill_from_dist_map_cv2(
+            result = _flood_fill_from_dist_map_cv2_array(
                 self._cached_dist_map, sx, sy, self.tolerance
             )
-        else:
-            if self._sampled_rgba is None or self._sampled_rgba.isNull():
+            if result is None:
                 return
-            result = flood_fill_rgba_python(
-                self._sampled_rgba,
-                sx,
-                sy,
-                self.tolerance,
-                consider_alpha=self.consider_alpha,
-            )
+            bbox, mask_view = result
+            self._draft_mask = RegionMaskItem.from_mask_array(bbox=bbox, mask_arr=mask_view)
+            self._outline_image = build_outline_image(bbox, mask_view)
+            del mask_view
+            return
 
+        if self._sampled_rgba is None or self._sampled_rgba.isNull():
+            return
+        result = flood_fill_rgba_python(
+            self._sampled_rgba,
+            sx,
+            sy,
+            self.tolerance,
+            consider_alpha=self.consider_alpha,
+        )
         if result is None:
             return
 

@@ -114,22 +114,20 @@ def export_cropped_image(
         raise ValueError(t("error.invalid_crop_size"))
 
     if base_image is not None and not base_image.isNull():
-        if applied_masks:
-            working_image = _apply_masks_to_image(base_image.copy(), applied_masks)
-            cropped_image = working_image.copy(left, top, w, h)
-            working_image = None
-        else:
-            cropped_image = base_image.copy(left, top, w, h)
+        cropped_image = base_image.copy(left, top, w, h)
     else:
         original_image = QImage(source_path)
         if original_image.isNull():
             raise ExportError(t("error.read_source_failed"))
-
-        if applied_masks:
-            original_image = _apply_masks_to_image(original_image, applied_masks)
-
         cropped_image = original_image.copy(left, top, w, h)
         original_image = None
+
+    if applied_masks:
+        cropped_image = _apply_masks_to_image(
+            cropped_image,
+            applied_masks,
+            offset=QPoint(left, top),
+        )
 
     target_ext, qt_format, quality = resolve_export_target(source_path, export_format)
 

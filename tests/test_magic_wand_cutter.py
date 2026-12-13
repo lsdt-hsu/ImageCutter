@@ -1,8 +1,10 @@
+import dataclasses
 import unittest
+import zlib
 from unittest.mock import patch
 
-from PyQt6.QtCore import QPoint, QPointF, Qt
-from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt
+from PyQt6.QtGui import QColor, QImage, QPainter, QPixmap, qRgba
 
 from src.constants import DEFAULT_MASK_COLOR
 from src.cutters.magic_wand_cutter import (
@@ -333,6 +335,149 @@ class TestMagicWandCutter(unittest.TestCase):
         cutter._sampled_size = (2500, 2000)  # 5 MP > 4 MP
         self.assertTrue(cutter._should_debounce())
         cutter.exit(ctx)
+
+    def test_region_mask_compression_parity_style_reuse_and_safety(self):
+        # 1. NumPy 與純 Python 編解碼在各式寬度與 strip_rows=3 下位元完全一致
+        for w in (1, 5, 7, 8, 9, 31, 32, 33, 65):
+            h = 11
+            raw = bytes(
+                (1 if ((x * 3 + y * 5) % 4 == 0) else 0)
+                for y in range(h)
+                for x in range(w)
+            )
+            item_np = RegionMaskItem(bbox=(4, 7, w, h), mask_data=raw, strip_rows=3)
+            with patch("src.cutters.magic_wand_cutter.HAS_CV2_ACCEL", False):
+                item_py = RegionMaskItem(bbox=(4, 7, w, h), mask_data=raw, strip_rows=3)
+                decoded_py = item_py.mask_data
+
+            self.assertEqual(item_np.compressed_strips, item_py.compressed_strips)
+            self.assertEqual(item_np.mask_digest, item_py.mask_digest)
+            self.assertEqual(item_np.cache_key(), item_py.cache_key())
+            self.assertEqual(item_np.mask_data, raw)
+            self.assertEqual(decoded_py, raw)
+
+        # 2. 不同 strip_rows 應產生完全一致的標準化 mask_digest 與 cache_key()
+        sample_raw = bytes(1 if (x + y) % 3 == 0 else 0 for y in range(17) for x in range(29))
+        item_s3 = RegionMaskItem(bbox=(0, 0, 29, 17), mask_data=sample_raw, strip_rows=3)
+        item_s256 = RegionMaskItem(bbox=(0, 0, 29, 17), mask_data=sample_raw, strip_rows=256)
+        self.assertEqual(item_s3.mask_digest, item_s256.mask_digest)
+        self.assertEqual(item_s3.cache_key(), item_s256.cache_key())
+
+        # 3. with_style() 與 dataclasses.replace() 應 O(1) 複用 compressed_strips
+        styled = item_s3.with_style(transparent=True, color="#10b981")
+        self.assertIs(styled.compressed_strips, item_s3.compressed_strips)
+        self.assertEqual(styled.mask_digest, item_s3.mask_digest)
+        replaced = dataclasses.replace(item_s3, transparent=True, color="#38bdf8")
+        self.assertIs(replaced.compressed_strips, item_s3.compressed_strips)
+
+        # 4. 無效或長度不足的 mask_data 不應拋出例外，且 draw() 安全略過
+        for bad_item in (
+            RegionMaskItem(bbox=(0, 0, 0, 5), mask_data=b""),
+            RegionMaskItem(bbox=(0, 0, 5, 5), mask_data=b"\x01\x00"),
+            RegionMaskItem(bbox=(0, 0, 5, 5), mask_data=None),
+        ):
+            self.assertEqual(bad_item.compressed_strips, ())
+            self.assertEqual(bad_item.compressed_nbytes, 0)
+            self.assertEqual(bad_item.mask_data, b"")
+            canvas = create_solid_image(12, 12, "#000000")
+            p = QPainter(canvas)
+            bad_item.draw(p)
+            p.end()
+
+        # 5. 大型遮罩壓縮比驗證（4000x3000 單色區塊壓縮後應遠小於 12 MB 原尺寸）
+        if HAS_CV2_ACCEL:
+            import numpy as np
+
+            big_arr = np.zeros((3000, 4000), dtype=np.uint8)
+            big_arr[500:2500, 800:3200] = 1
+            big_item = RegionMaskItem.from_mask_array(bbox=(0, 0, 4000, 3000), mask_arr=big_arr)
+            self.assertLess(big_item.compressed_nbytes, 512 * 1024)
+            big_bytes = big_arr.tobytes()
+            big_from_bytes = RegionMaskItem(bbox=(0, 0, 4000, 3000), mask_data=big_bytes)
+            self.assertEqual(big_item.mask_digest, big_from_bytes.mask_digest)
+
+            # build_outline_image 直接接收 ndarray 與 bytes 結果完全一致
+            small_arr = (np.arange(15 * 11, dtype=np.uint8).reshape((11, 15)) % 3 == 0).astype(np.uint8)
+            self.assertEqual(
+                build_outline_image((2, 3, 15, 11), small_arr),
+                build_outline_image((2, 3, 15, 11), small_arr.tobytes()),
+            )
+
+    def test_region_mask_draw_strip_parity_and_partial_decompression(self):
+        # 建立含不規則邊緣與孔洞的 23x19 遮罩，故意切成 strip_rows=3（共 7 帶）
+        w, h = 23, 19
+        raw = bytearray(w * h)
+        for y in range(h):
+            for x in range(w):
+                if (2 <= x <= 20 and 1 <= y <= 17) and not (8 <= x <= 14 and 6 <= y <= 12):
+                    if (x + y) % 2 == 0 or (x % 5 == 0):
+                        raw[y * w + x] = 1
+        raw_bytes = bytes(raw)
+        item = RegionMaskItem(bbox=(10, 12, w, h), mask_data=raw_bytes, strip_rows=3)
+        self.assertEqual(len(item.compressed_strips), 7)
+
+        def _draw_indexed8_ref(target_img, *, scale, alpha, transparent, clip_rect=None):
+            color_hex = "#10b981"
+            ref_img = QImage(raw_bytes, w, h, w, QImage.Format.Format_Indexed8)
+            p = QPainter(target_img)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            if clip_rect is not None:
+                p.translate(-float(clip_rect.x()), -float(clip_rect.y()))
+                p.setClipRect(QRectF(clip_rect))
+            if transparent:
+                ref_img.setColorTable([qRgba(0, 0, 0, 0), qRgba(0, 0, 0, alpha)])
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+            else:
+                c = QColor(color_hex)
+                ref_img.setColorTable([qRgba(0, 0, 0, 0), qRgba(c.red(), c.green(), c.blue(), alpha)])
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            p.drawImage(
+                QRectF(4.0 + 10 * scale, 4.0 + 12 * scale, w * scale, h * scale),
+                ref_img,
+                QRectF(0.0, 0.0, float(w), float(h)),
+            )
+            p.end()
+
+        # 1. 多種非整數／整數縮放倍率、alpha 與透明／實色與 Format_Indexed8 參考圖逐像素一致
+        for scale in (0.5, 1.0, 1.75, 3.0):
+            for alpha in (178, 255):
+                for transparent in (False, True):
+                    styled = item.with_style(transparent=transparent, color="#10b981")
+                    actual = create_solid_image(120, 110, "#ff3366")
+                    p_act = QPainter(actual)
+                    styled.draw(p_act, alpha=alpha, scale=scale, margin_offset=4.0)
+                    p_act.end()
+
+                    expected = create_solid_image(120, 110, "#ff3366")
+                    _draw_indexed8_ref(expected, scale=scale, alpha=alpha, transparent=transparent)
+                    self.assertEqual(
+                        actual,
+                        expected,
+                        f"Format_Mono draw mismatch for scale={scale}, alpha={alpha}, transparent={transparent}",
+                    )
+
+        # 2. 局部裁切視口僅解壓重疊列帶，且繪製結果與參考一致
+        clip_rect = QRectF(14.0, 12.0 + 10.0, 30.0, 6.0)  # margin=4 + top=12 -> y=16 起點，對應影像列 6..11 (帶 2..3)
+        actual_clip = create_solid_image(30, 6, "#1e293b")
+        with patch("src.cutters.magic_wand_cutter.zlib.decompress", wraps=zlib.decompress) as spy_dec:
+            p_clip = QPainter(actual_clip)
+            p_clip.translate(-clip_rect.x(), -clip_rect.y())
+            p_clip.setClipRect(clip_rect)
+            item.with_style(transparent=False, color="#10b981").draw(
+                p_clip, alpha=200, scale=1.0, margin_offset=4.0
+            )
+            p_clip.end()
+            self.assertEqual(spy_dec.call_count, 2)  # 僅解壓重疊的 2 個 strip，而非全部 7 個
+
+        expected_clip = create_solid_image(30, 6, "#1e293b")
+        _draw_indexed8_ref(
+            expected_clip,
+            scale=1.0,
+            alpha=200,
+            transparent=False,
+            clip_rect=clip_rect,
+        )
+        self.assertEqual(actual_clip, expected_clip)
 
 
 if __name__ == "__main__":

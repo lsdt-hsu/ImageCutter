@@ -20,6 +20,7 @@ from src.constants import (
     DEFAULT_WIN_WIDTH,
     DEFAULT_WIN_X,
     DEFAULT_WIN_Y,
+    EXPORT_FORMAT_ORIGINAL,
     EXPORT_FORMAT_PNG,
     LANG_EN,
     LANG_JA,
@@ -38,6 +39,7 @@ from src.cutters import (
     RegionMaskItem,
 )
 from src.cutters.one_cut import CropConfirmDialog, _default_one_cut_confirm
+from src.exporter import _apply_masks_to_image, export_cropped_image
 from src.i18n import install_qt_translations
 from src.main_window import MainWindow
 from src.widgets.canvas_cache import CanvasTileCache
@@ -636,6 +638,170 @@ class TestZoomAndMemory(unittest.TestCase):
             ):
                 clipped = test_rect.intersected(QRect(0, 0, 120, 90))
                 self.assertEqual(ctx.sample_composited_region(test_rect), full_masked.copy(clipped))
+        finally:
+            win.close()
+
+    def test_export_cropped_image_applies_masks_on_local_crop_only(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_img = create_solid_image(160, 120, "#1e293b")
+            p = QPainter(src_img)
+            p.fillRect(20, 20, 100, 70, QColor("#38bdf8"))
+            p.end()
+            png_src = os.path.join(tmpdir, "src.png")
+            jpg_src = os.path.join(tmpdir, "src.jpg")
+            self.assertTrue(src_img.save(png_src, "PNG"))
+            self.assertTrue(src_img.save(jpg_src, "JPEG", 100))
+
+            region_raw = bytearray(24 * 18)
+            for y in range(18):
+                for x in range(24):
+                    if (x + y) % 2 == 0:
+                        region_raw[y * 24 + x] = 1
+
+            # 1. 含 6 類遮罩 + 軸對齊 OneCut（應與全圖合成後裁切逐像素 100% 一致）
+            exact_masks = [
+                RectMaskItem(rect=(10, 10, 40, 30), invert=False, transparent=True),
+                RectMaskItem(rect=(15, 15, 120, 90), invert=True, transparent=False, color="#0f172a"),
+                EllipseMaskItem(rect=(30, 25, 60, 45), invert=False, transparent=False, color="#ef4444"),
+                EllipseMaskItem(rect=(12, 12, 130, 95), invert=True, transparent=True),
+                PolygonMaskItem(
+                    points=((35, 30), (115, 35), (100, 95), (30, 85)),
+                    invert=False,
+                    transparent=False,
+                    color="#22c55e",
+                ),
+                OneCutMaskItem(line=(0.0, -1.0, 90.0), side=-1.0, transparent=False, color="#3b82f6"),  # y > 90
+                ArcMaskItem(p1=(30.0, 40.0), p2=(120.0, 55.0), arc1_ratio=(0.5, 0.4), transparent=True),
+                ArcMaskItem(
+                    p1=(25.0, 25.0),
+                    p2=(130.0, 90.0),
+                    arc1_ratio=(0.5, 0.3),
+                    curve_mode="circular",
+                    invert=True,
+                    transparent=False,
+                    color="#a855f7",
+                ),
+                BrushMaskItem(
+                    strokes=(BrushStroke(points=((20, 20), (135, 95)), size=10, shape=BRUSH_SHAPE_ROUND),),
+                    image_size=(160, 120),
+                    transparent=True,
+                ),
+                RegionMaskItem(
+                    bbox=(55, 45, 24, 18),
+                    mask_data=bytes(region_raw),
+                    transparent=False,
+                    color="#f59e0b",
+                ),
+            ]
+
+            export_dir = os.path.join(tmpdir, "out")
+            os.makedirs(export_dir, exist_ok=True)
+            crop_p1 = QPoint(25, 20)
+            crop_p2 = QPoint(99, 74)  # 75 x 55
+            crop_rect = QRect(25, 20, 75, 55)
+
+            seen_sizes: list[tuple[int, int]] = []
+
+            def _spy_apply(image, applied_masks, *, offset=None):
+                seen_sizes.append((image.width(), image.height()))
+                return _apply_masks_to_image(image, applied_masks, offset=offset)
+
+            with patch("src.exporter._apply_masks_to_image", side_effect=_spy_apply):
+                # base_image + PNG 局部裁切
+                out_base_png, _ = export_cropped_image(
+                    source_path=png_src,
+                    p1=crop_p1,
+                    p2=crop_p2,
+                    applied_masks=exact_masks,
+                    export_folder=export_dir,
+                    export_format=EXPORT_FORMAT_PNG,
+                    base_image=src_img,
+                )
+                # source_path + PNG 局部裁切
+                out_disk_png, _ = export_cropped_image(
+                    source_path=png_src,
+                    p1=crop_p1,
+                    p2=crop_p2,
+                    applied_masks=exact_masks,
+                    export_folder=export_dir,
+                    export_format=EXPORT_FORMAT_PNG,
+                    base_image=None,
+                )
+                # JPEG 原格式（含透明遮罩合成 fallback_bg_color）
+                out_jpg, _ = export_cropped_image(
+                    source_path=jpg_src,
+                    p1=crop_p1,
+                    p2=crop_p2,
+                    applied_masks=exact_masks,
+                    export_folder=export_dir,
+                    export_format=EXPORT_FORMAT_ORIGINAL,
+                    fallback_bg_color="#123456",
+                    base_image=None,
+                )
+
+            # 驗證每次 _apply_masks_to_image 僅收到局部裁切尺寸 (75, 55) 而非全圖 (160, 120)
+            self.assertEqual(seen_sizes, [(75, 55), (75, 55), (75, 55)])
+
+            expected_full = _apply_masks_to_image(src_img.copy(), exact_masks)
+            expected_crop = expected_full.copy(crop_rect)
+            self.assertEqual(QImage(out_base_png).convertToFormat(QImage.Format.Format_ARGB32_Premultiplied), expected_crop)
+            self.assertEqual(QImage(out_disk_png).convertToFormat(QImage.Format.Format_ARGB32_Premultiplied), expected_crop)
+            self.assertFalse(QImage(out_jpg).hasAlphaChannel())
+
+            # 2. 斜線 OneCutMaskItem 局部與全圖裁切（僅允許斜線反鋸齒覆蓋度差異 <= 2）
+            diag_masks = [OneCutMaskItem(line=(1.0, -1.3, 15.0), side=1.0, transparent=False, color="#3b82f6")]
+            out_diag, _ = export_cropped_image(
+                source_path=png_src,
+                p1=crop_p1,
+                p2=crop_p2,
+                applied_masks=diag_masks,
+                export_folder=export_dir,
+                export_format=EXPORT_FORMAT_PNG,
+                base_image=src_img,
+            )
+            diag_expected = _apply_masks_to_image(src_img.copy(), diag_masks).copy(crop_rect)
+            diag_actual = QImage(out_diag).convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+            max_diff = 0
+            for y in range(crop_rect.height()):
+                for x in range(crop_rect.width()):
+                    c1 = diag_expected.pixelColor(x, y)
+                    c2 = diag_actual.pixelColor(x, y)
+                    d = max(
+                        abs(c1.red() - c2.red()),
+                        abs(c1.green() - c2.green()),
+                        abs(c1.blue() - c2.blue()),
+                        abs(c1.alpha() - c2.alpha()),
+                    )
+                    if d > max_diff:
+                        max_diff = d
+            self.assertLessEqual(max_diff, 2)
+
+    def test_ten_layer_large_region_masks_undo_redo_stay_compressed(self):
+        win = self._create_window(vp_w=320, vp_h=240)
+        try:
+            # 建立 10 筆 4000x3000 區域遮罩並執行 Undo/Redo，驗證總壓縮儲存極小
+            raw_size = 4000 * 3000
+            if hasattr(RegionMaskItem, "from_mask_array"):
+                try:
+                    import numpy as np
+
+                    arr = np.zeros((3000, 4000), dtype=np.uint8)
+                    for i in range(10):
+                        arr.fill(0)
+                        arr[200 + i * 50 : 1800 + i * 50, 300 + i * 40 : 2800 + i * 40] = 1
+                        win.state.add_mask(RegionMaskItem.from_mask_array(bbox=(0, 0, 4000, 3000), mask_arr=arr))
+                except ImportError:
+                    win.state.add_mask(RegionMaskItem(bbox=(0, 0, 4000, 3000), mask_data=b"\x01" * raw_size))
+
+            for _ in range(5):
+                self.assertTrue(win.state.undo_last_mask())
+            for _ in range(3):
+                self.assertTrue(win.state.redo_last_mask())
+
+            all_items = list(win.state.applied_masks) + list(win.state.redo_stack)
+            total_compressed = sum(m.compressed_nbytes for m in all_items if isinstance(m, RegionMaskItem))
+            self.assertGreater(len(all_items), 0)
+            self.assertLess(total_compressed, 5 * 1024 * 1024)
         finally:
             win.close()
 
