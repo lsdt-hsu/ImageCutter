@@ -95,6 +95,8 @@ class TestLocalization(unittest.TestCase):
     def _cleanup_translations(self):
         for translator in getattr(self.app, "_qt_translators", []):
             self.app.removeTranslator(translator)
+            if hasattr(translator, "deleteLater"):
+                translator.deleteLater()
         self.app._qt_translators = []
         QLocale.setDefault(self._orig_locale)
         set_language(self._orig_language)

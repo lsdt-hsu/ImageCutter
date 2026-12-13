@@ -211,6 +211,22 @@ class Cutter(ABC):
         ctx.hide_floating_action()
         ctx.hide_floating_panel()
 
+    def cleanup(self) -> None:
+        """視窗關閉或釋放裁切器時停止內部計時器並釋放浮動控制元件與草稿資源。"""
+        self.reset()
+        for attr in ("_debounce_timer", "_viewport_debounce_timer"):
+            timer = getattr(self, attr, None)
+            if timer is not None:
+                timer.stop()
+                timer.deleteLater()
+                setattr(self, attr, None)
+        for attr in ("_option_widget", "_control_widget"):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+                setattr(self, attr, None)
+
     def uses_hand_cursor(self) -> bool:
         """目前階段預設游標是否為手掌游標（False 表示十字準星）。"""
         return False

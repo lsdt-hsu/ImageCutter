@@ -113,8 +113,12 @@ class CropConfirmDialog(QDialog):
 
 def _default_one_cut_confirm(parent: Optional[QWidget]) -> Optional[str]:
     dialog = CropConfirmDialog(parent)
-    dialog.exec()
-    return dialog.result_code
+    try:
+        dialog.exec()
+        return dialog.result_code
+    finally:
+        if hasattr(dialog, "deleteLater"):
+            dialog.deleteLater()
 
 
 @dataclass(frozen=True)

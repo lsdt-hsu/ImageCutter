@@ -3,8 +3,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QRectF, QTranslator, Qt
 from PyQt6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap, QRegion, QWheelEvent
+from PyQt6.QtWidgets import QDialog
 
 from src.constants import (
     BRUSH_SHAPE_ROUND,
@@ -20,6 +21,8 @@ from src.constants import (
     DEFAULT_WIN_X,
     DEFAULT_WIN_Y,
     EXPORT_FORMAT_PNG,
+    LANG_EN,
+    LANG_JA,
     LANG_ZH_TW,
     UI_MODE_STANDARD,
     ZOOM_MAX_SCALE,
@@ -34,6 +37,8 @@ from src.cutters import (
     RectMaskItem,
     RegionMaskItem,
 )
+from src.cutters.one_cut import CropConfirmDialog, _default_one_cut_confirm
+from src.i18n import install_qt_translations
 from src.main_window import MainWindow
 from src.widgets.canvas_cache import CanvasTileCache
 from tests.helpers import create_solid_image, ensure_qapp
@@ -497,6 +502,80 @@ class TestZoomAndMemory(unittest.TestCase):
         self.assertEqual(vp.pixelColor(264, 264).name(), "#ef4444")
         # 遠離斜線角落 (0, 500) 應保持未繪製
         self.assertEqual(vp.pixelColor(0, 500).name(), "#000000")
+
+    def test_dialogs_translators_and_close_cleanup_do_not_leak(self):
+        win = self._create_window(vp_w=516, vp_h=416)
+        try:
+            self.app.processEvents()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            base_children = len(win.children())
+
+            # 1. 重複開啟並關閉各類 Modal QDialog，不應在 MainWindow.children() 累積殘留
+            with patch("src.main_window.HelpWizardDialog.exec", return_value=QDialog.DialogCode.Rejected):
+                for _ in range(5):
+                    win.open_help_dialog()
+            with patch("src.main_window.SettingsDialog.exec", return_value=QDialog.DialogCode.Rejected):
+                for _ in range(5):
+                    win.open_settings_dialog()
+            win.state.select_full_image(100, 100)
+            with patch("src.main_window.RemoveSelectionConfirmDialog.exec", return_value=QDialog.DialogCode.Rejected):
+                for _ in range(5):
+                    win.confirm_remove_selection()
+            with patch("src.main_window.ClearAllCropsConfirmDialog.exec", return_value=QDialog.DialogCode.Rejected):
+                for _ in range(5):
+                    win.confirm_clear_all_masks()
+            with patch.object(win, "_get_current_screen_logical_size", return_value=(800, 600)), \
+                 patch("src.main_window.LowResolutionPromptDialog.exec", return_value=QDialog.DialogCode.Rejected):
+                for _ in range(5):
+                    win._check_startup_low_resolution_prompt()
+            with patch("src.cutters.one_cut.CropConfirmDialog.exec", return_value=QDialog.DialogCode.Rejected):
+                for _ in range(5):
+                    _default_one_cut_confirm(win)
+
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
+            self.assertEqual(len(win.children()), base_children)
+
+            # 2. 重複切換語系不應累積 QTranslator
+            for lang in (LANG_ZH_TW, LANG_EN, LANG_JA) * 4:
+                install_qt_translations(self.app, lang)
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
+            self.assertLessEqual(len(self.app.findChildren(QTranslator)), 1)
+
+            # 3. 關閉視窗時應完整清理活躍裁切器、計時器、浮動面板與畫布快取
+            pm = QPixmap(120, 120)
+            pm.fill(QColor("#334455"))
+            win.image_display.set_pixmap(pm)
+            win.state.add_mask(RectMaskItem(rect=(10, 10, 20, 20)))
+
+            wand = win.cutter_registry.get("magic_wand")
+            win.enter_cutter(wand)
+            wand.on_left_click(win._canvas_context, QPointF(20.0, 20.0), QPoint(20, 20))
+            self.assertIsNotNone(wand._option_widget)
+
+            lasso = win.cutter_registry.get("magnetic_lasso")
+            if lasso is not None and lasso.is_available():
+                win.exit_to_normal_mode()
+                win.enter_cutter(lasso)
+                self.assertIsNotNone(lasso._viewport_debounce_timer)
+                self.assertIsNotNone(lasso._option_widget)
+        finally:
+            win.close()
+
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
+        self.assertIsNone(win.state.active_cutter)
+        self.assertEqual(len(win.state.applied_masks), 0)
+        self.assertEqual(len(win.state.redo_stack), 0)
+        self.assertIsNone(win.state.temp_image)
+        self.assertIsNone(win.image_display.original_pixmap)
+        for cutter in win.cutter_registry.all_cutters():
+            self.assertIsNone(getattr(cutter, "_debounce_timer", None))
+            self.assertIsNone(getattr(cutter, "_viewport_debounce_timer", None))
+            self.assertIsNone(getattr(cutter, "_option_widget", None))
+            self.assertIsNone(getattr(cutter, "_control_widget", None))
 
 
 if __name__ == "__main__":

@@ -817,10 +817,18 @@ class MainWindow(QMainWindow):
             suppress_low_res_prompt=self.suppress_low_res_prompt,
             language=self.language,
         )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.export_format, self.mask_transparent, self.mask_color = dialog.get_settings()
-            new_ui_mode, new_suppress = dialog.get_ui_settings()
-            new_language = dialog.get_language()
+        accepted = False
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                accepted = True
+                self.export_format, self.mask_transparent, self.mask_color = dialog.get_settings()
+                new_ui_mode, new_suppress = dialog.get_ui_settings()
+                new_language = dialog.get_language()
+        finally:
+            if hasattr(dialog, "deleteLater"):
+                dialog.deleteLater()
+
+        if accepted:
             self.suppress_low_res_prompt = new_suppress
             self.state.set_mask_style(self.mask_color, self.mask_transparent)
             if new_language != self.language:
@@ -837,7 +845,11 @@ class MainWindow(QMainWindow):
         if self.image_display.is_pan_mode_active:
             self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
         dialog = HelpWizardDialog(parent=self)
-        dialog.exec()
+        try:
+            dialog.exec()
+        finally:
+            if hasattr(dialog, "deleteLater"):
+                dialog.deleteLater()
 
     # --- 環形選單 ---
 
@@ -1028,8 +1040,13 @@ class MainWindow(QMainWindow):
         if not self.state.has_crop_selection:
             return
         dialog = RemoveSelectionConfirmDialog(self)
-        dialog.exec()
-        if dialog.result_code == 'yes':
+        try:
+            dialog.exec()
+            result_code = dialog.result_code
+        finally:
+            if hasattr(dialog, "deleteLater"):
+                dialog.deleteLater()
+        if result_code == 'yes':
             self._clear_crop_selection_and_sync()
 
     # --- 來源與輸出資料夾 ---
@@ -1219,14 +1236,20 @@ class MainWindow(QMainWindow):
             return
 
         dialog = LowResolutionPromptDialog(sw, sh, parent=self)
-        dialog.exec()
-        if dialog.result_code == "switch":
-            if dialog.dont_ask_again:
+        try:
+            dialog.exec()
+            result_code = dialog.result_code
+            dont_ask_again = dialog.dont_ask_again
+        finally:
+            if hasattr(dialog, "deleteLater"):
+                dialog.deleteLater()
+        if result_code == "switch":
+            if dont_ask_again:
                 self.suppress_low_res_prompt = True
             self.apply_ui_mode(UI_MODE_COMPACT, adjust_splitter=True)
             self._persist_settings()
-        elif dialog.result_code == "keep":
-            if dialog.dont_ask_again:
+        elif result_code == "keep":
+            if dont_ask_again:
                 self.suppress_low_res_prompt = True
                 self._persist_settings()
 
@@ -1300,11 +1323,21 @@ class MainWindow(QMainWindow):
         if app_inst is not None:
             app_inst.removeEventFilter(self)
         self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
+        self._persist_settings()
+        if self.state.active_cutter is not None:
+            self.state.active_cutter.exit(self._canvas_context)
+        self.state.exit_to_normal()
+        self.image_scroll_area.hide_floating_action()
+        self.image_scroll_area.hide_floating_panel()
+        self.image_scroll_area.hide_transient_message()
+        for cutter in self.cutter_registry.all_cutters():
+            cutter.cleanup()
         self.image_display.clear_caches()
+        self.image_display.original_pixmap = None
         self.source_sidebar.stop_loader()
         self.export_sidebar.stop_loader()
+        self.state.clear_all_masks()
         self.state.set_temp_image(None)
-        self._persist_settings()
         event.accept()
 
     # --- 導出裁切影像 ---
@@ -1511,8 +1544,13 @@ class MainWindow(QMainWindow):
 
     def confirm_clear_all_masks(self):
         dialog = ClearAllCropsConfirmDialog(self)
-        dialog.exec()
-        if dialog.result_code == 'yes':
+        try:
+            dialog.exec()
+            result_code = dialog.result_code
+        finally:
+            if hasattr(dialog, "deleteLater"):
+                dialog.deleteLater()
+        if result_code == 'yes':
             had_baked = self.state.has_baked_masks
             self.state.clear_all_masks()
             if had_baked:

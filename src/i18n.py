@@ -254,6 +254,8 @@ def install_qt_translations(app, language: str | None = None) -> list:
 
     for prev in getattr(app, "_qt_translators", []):
         app.removeTranslator(prev)
+        if hasattr(prev, "deleteLater"):
+            prev.deleteLater()
 
     lang = normalize_language(language) or get_language()
     QLocale.setDefault(QLocale(lang))
@@ -266,6 +268,7 @@ def install_qt_translations(app, language: str | None = None) -> list:
             app.installTranslator(translator)
             installed.append(translator)
             break
+        translator.deleteLater()
 
     app._qt_translators = installed
     return installed
