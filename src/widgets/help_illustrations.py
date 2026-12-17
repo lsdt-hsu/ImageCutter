@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Sequence, Tuple
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import (
@@ -3123,3 +3123,1486 @@ class CuttersSmartIllustrationWidget(CutterOverviewIllustrationWidget):
             ),
             parent=parent,
         )
+
+
+# --- 磁性套索專屬說明頁（一般模式操作、精確模式功能、精確模式規則與限制） ---
+
+
+def _draw_lasso_polyline(
+    painter: QPainter,
+    pts: Sequence[QPointF],
+    color_hex: str,
+    *,
+    dashed: bool = False,
+    width: float = 2.2,
+    opacity: float = 1.0,
+) -> None:
+    """以深底描邊＋高亮線條繪製磁性套索路徑（對齊 MagneticLassoCutter._draw_polyline_pair）。"""
+    if len(pts) < 2 or opacity <= 0.01:
+        return
+    poly = QPolygonF(list(pts))
+    style = Qt.PenStyle.DashLine if dashed else Qt.PenStyle.SolidLine
+    painter.save()
+    painter.setOpacity(max(0.0, min(1.0, opacity)))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(
+        QPen(
+            QColor("#0f172a"),
+            width + 2.0,
+            style,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+    )
+    painter.drawPolyline(poly)
+    painter.setPen(
+        QPen(
+            QColor(color_hex),
+            width,
+            style,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+    )
+    painter.drawPolyline(poly)
+    painter.restore()
+
+
+def _sample_polyline_prefix(pts: Sequence[QPointF], frac: float) -> list[QPointF]:
+    """依弧長比例 [0, 1] 截取折線前綴並內插末端點。"""
+    if not pts:
+        return []
+    f = _clamp(frac, 0.0, 1.0)
+    if f <= 0.0 or len(pts) == 1:
+        return [pts[0]]
+    if f >= 1.0:
+        return list(pts)
+
+    seg_lens: list[float] = []
+    total = 0.0
+    for i in range(len(pts) - 1):
+        d = math.hypot(pts[i + 1].x() - pts[i].x(), pts[i + 1].y() - pts[i].y())
+        seg_lens.append(d)
+        total += d
+
+    if total <= 1e-6:
+        return [pts[0]]
+
+    target = total * f
+    acc = 0.0
+    out: list[QPointF] = [pts[0]]
+    for i, sl in enumerate(seg_lens):
+        if acc + sl >= target - 1e-6:
+            rem = max(0.0, target - acc)
+            t_seg = rem / sl if sl > 1e-6 else 1.0
+            p1, p2 = pts[i], pts[i + 1]
+            out.append(
+                QPointF(
+                    p1.x() + (p2.x() - p1.x()) * t_seg,
+                    p1.y() + (p2.y() - p1.y()) * t_seg,
+                )
+            )
+            return out
+        out.append(pts[i + 1])
+        acc += sl
+    return out
+
+
+def _draw_lasso_anchor(
+    painter: QPainter,
+    center: QPointF,
+    *,
+    is_start: bool = False,
+    hovering_start: bool = False,
+    radius: float | None = None,
+) -> None:
+    """繪製磁性套索錨點圓點（起點為琥珀黃，可閉合懸停時放大轉翠綠）。"""
+    painter.save()
+    if is_start and hovering_start:
+        fill = "#10b981"
+        r = radius if radius is not None else 6.8
+    elif is_start:
+        fill = "#fbbf24"
+        r = radius if radius is not None else 5.0
+    else:
+        fill = "#f8fafc"
+        r = radius if radius is not None else 3.8
+    painter.setPen(QPen(QColor("#0f172a"), 1.8))
+    painter.setBrush(QColor(fill))
+    painter.drawEllipse(center, r, r)
+    painter.restore()
+
+
+def _draw_checkerboard_rect(painter: QPainter, rect: QRectF, *, tile: float = 6.0) -> None:
+    """填滿透明示意棋盤格。"""
+    painter.save()
+    painter.fillRect(rect, QColor(CHECKERBOARD_COLOR_LIGHT))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(CHECKERBOARD_COLOR_DARK))
+    cols = int(math.ceil(rect.width() / tile)) + 1
+    rows = int(math.ceil(rect.height() / tile)) + 1
+    for r in range(rows):
+        for c in range(cols):
+            if (r + c) % 2 == 0:
+                painter.drawRect(
+                    QRectF(rect.x() + c * tile, rect.y() + r * tile, tile, tile)
+                )
+    painter.restore()
+
+
+@dataclass(frozen=True)
+class _LassoBasicAnimState:
+    stage: int
+    amber_seg1_t: float
+    amber_seg2_t: float
+    straight_t: float
+    closing_t: float
+    shift_pressed: bool
+    hovering_start: bool
+    closed: bool
+    cut_applied_alpha: float
+    fade_alpha: float
+    cursor_norm: Tuple[float, float]
+
+
+class MagneticLassoBasicIllustrationWidget(HelpIllustrationWidget):
+    """磁性套索說明第 1 頁：一般模式沿邊吸附、Shift 直線跨區、閉合與切內外。"""
+
+    _PHASE_OFFSET = 0.44
+
+    # 相對右側畫布區域的輪廓關鍵點 (norm x, norm y)
+    _P0 = (0.20, 0.56)
+    _P1 = (0.37, 0.22)
+    _P2 = (0.68, 0.27)
+    _P3 = (0.76, 0.66)
+
+    _SEG1_NORM = (
+        (0.20, 0.56),
+        (0.19, 0.42),
+        (0.24, 0.29),
+        (0.31, 0.23),
+        (0.37, 0.22),
+    )
+    _SEG2_NORM = (
+        (0.37, 0.22),
+        (0.46, 0.19),
+        (0.56, 0.18),
+        (0.63, 0.21),
+        (0.68, 0.27),
+    )
+    _SEG_CLOSE_NORM = (
+        (0.76, 0.66),
+        (0.67, 0.78),
+        (0.51, 0.82),
+        (0.34, 0.76),
+        (0.24, 0.67),
+        (0.20, 0.56),
+    )
+
+    def __init__(self, parent=None):
+        super().__init__(parent, cycle_sec=8.4)
+        self._lasso_cutter = create_default_cutter_registry().get("magnetic_lasso")
+
+    @staticmethod
+    def _eval_norm_polyline(pts: Sequence[Tuple[float, float]], frac: float) -> Tuple[float, float]:
+        qpts = [QPointF(x, y) for x, y in pts]
+        sampled = _sample_polyline_prefix(qpts, frac)
+        last = sampled[-1]
+        return (last.x(), last.y())
+
+    @classmethod
+    def sample_state_at_cycle(cls, t_cycle: float) -> _LassoBasicAnimState:
+        """依正規化週期進度 [0, 1) 回傳一般模式操作動畫狀態（純函式，便於單元測試）。"""
+        t_val = float(t_cycle) % 1.0
+
+        # Stage 0 (0.00..0.34): 沿高對比曲面自動吸附兩段
+        if t_val < 0.34:
+            if t_val < 0.04:
+                return _LassoBasicAnimState(
+                    stage=0,
+                    amber_seg1_t=0.0,
+                    amber_seg2_t=0.0,
+                    straight_t=0.0,
+                    closing_t=0.0,
+                    shift_pressed=False,
+                    hovering_start=False,
+                    closed=False,
+                    cut_applied_alpha=0.0,
+                    fade_alpha=1.0,
+                    cursor_norm=cls._P0,
+                )
+            if t_val < 0.18:
+                s = _smoothstep((t_val - 0.04) / 0.14)
+                return _LassoBasicAnimState(
+                    stage=0,
+                    amber_seg1_t=s,
+                    amber_seg2_t=0.0,
+                    straight_t=0.0,
+                    closing_t=0.0,
+                    shift_pressed=False,
+                    hovering_start=False,
+                    closed=False,
+                    cut_applied_alpha=0.0,
+                    fade_alpha=1.0,
+                    cursor_norm=cls._eval_norm_polyline(cls._SEG1_NORM, s),
+                )
+            if t_val < 0.20:
+                return _LassoBasicAnimState(
+                    stage=0,
+                    amber_seg1_t=1.0,
+                    amber_seg2_t=0.0,
+                    straight_t=0.0,
+                    closing_t=0.0,
+                    shift_pressed=False,
+                    hovering_start=False,
+                    closed=False,
+                    cut_applied_alpha=0.0,
+                    fade_alpha=1.0,
+                    cursor_norm=cls._P1,
+                )
+            s = _smoothstep((t_val - 0.20) / 0.14)
+            return _LassoBasicAnimState(
+                stage=0,
+                amber_seg1_t=1.0,
+                amber_seg2_t=s,
+                straight_t=0.0,
+                closing_t=0.0,
+                shift_pressed=False,
+                hovering_start=False,
+                closed=False,
+                cut_applied_alpha=0.0,
+                fade_alpha=1.0,
+                cursor_norm=cls._eval_norm_polyline(cls._SEG2_NORM, s),
+            )
+
+        # Stage 1 (0.34..0.56): 按住 Shift 拉直線跨過低對比／模糊邊界
+        if t_val < 0.56:
+            if t_val < 0.38:
+                s = 0.0
+            elif t_val < 0.52:
+                s = _smoothstep((t_val - 0.38) / 0.14)
+            else:
+                s = 1.0
+            cur = (
+                cls._P2[0] + (cls._P3[0] - cls._P2[0]) * s,
+                cls._P2[1] + (cls._P3[1] - cls._P2[1]) * s,
+            )
+            return _LassoBasicAnimState(
+                stage=1,
+                amber_seg1_t=1.0,
+                amber_seg2_t=1.0,
+                straight_t=s,
+                closing_t=0.0,
+                shift_pressed=True,
+                hovering_start=False,
+                closed=False,
+                cut_applied_alpha=0.0,
+                fade_alpha=1.0,
+                cursor_norm=cur,
+            )
+
+        # Stage 2 (0.56..0.74): 放開 Shift 沿下緣吸附並靠近起點閉合
+        if t_val < 0.74:
+            s = 1.0 if t_val >= 0.70 else _smoothstep((t_val - 0.56) / 0.14)
+            return _LassoBasicAnimState(
+                stage=2,
+                amber_seg1_t=1.0,
+                amber_seg2_t=1.0,
+                straight_t=1.0,
+                closing_t=s,
+                shift_pressed=False,
+                hovering_start=(s >= 0.72),
+                closed=False,
+                cut_applied_alpha=0.0,
+                fade_alpha=1.0,
+                cursor_norm=cls._eval_norm_polyline(cls._SEG_CLOSE_NORM, s),
+            )
+
+        # Stage 3 (0.74..0.94): 閉合並顯示裁切預覽（切框內／外）
+        if t_val < 0.94:
+            alpha = 1.0 if t_val >= 0.82 else _smoothstep((t_val - 0.74) / 0.08)
+            in_t = _smoothstep(min(1.0, (t_val - 0.74) / 0.10))
+            cur = (
+                cls._P0[0] + (0.48 - cls._P0[0]) * in_t,
+                cls._P0[1] + (0.50 - cls._P0[1]) * in_t,
+            )
+            return _LassoBasicAnimState(
+                stage=3,
+                amber_seg1_t=1.0,
+                amber_seg2_t=1.0,
+                straight_t=1.0,
+                closing_t=1.0,
+                shift_pressed=False,
+                hovering_start=False,
+                closed=True,
+                cut_applied_alpha=alpha,
+                fade_alpha=1.0,
+                cursor_norm=cur,
+            )
+
+        # 0.94..1.00: 平滑淡出與游標歸位，確保週期首尾無跳動閉合
+        if t_val < 0.992:
+            s = _smoothstep((t_val - 0.94) / 0.052)
+            cur = (
+                0.48 + (cls._P0[0] - 0.48) * s,
+                0.50 + (cls._P0[1] - 0.50) * s,
+            )
+            return _LassoBasicAnimState(
+                stage=3,
+                amber_seg1_t=1.0,
+                amber_seg2_t=1.0,
+                straight_t=1.0,
+                closing_t=1.0,
+                shift_pressed=False,
+                hovering_start=False,
+                closed=True,
+                cut_applied_alpha=1.0 - s,
+                fade_alpha=1.0 - s,
+                cursor_norm=cur,
+            )
+
+        return _LassoBasicAnimState(
+            stage=0,
+            amber_seg1_t=0.0,
+            amber_seg2_t=0.0,
+            straight_t=0.0,
+            closing_t=0.0,
+            shift_pressed=False,
+            hovering_start=False,
+            closed=False,
+            cut_applied_alpha=0.0,
+            fade_alpha=1.0,
+            cursor_norm=cls._P0,
+        )
+
+    @classmethod
+    def sample_state(cls, phase: float) -> _LassoBasicAnimState:
+        """以預設靜態關鍵幀偏移回傳狀態（phase=0.0 同時呈現吸附弧線與 Shift 直線跨區）。"""
+        return cls.sample_state_at_cycle((float(phase) + cls._PHASE_OFFSET) % 1.0)
+
+    def _draw_mini_option_bar(self, painter: QPainter, bar_rect: QRectF, state: _LassoBasicAnimState) -> None:
+        """繪製對應 _MagneticLassoOptionWidget 的迷你浮動面板條。"""
+        draw_rounded_card(painter, bar_rect, "#111827", "#334155", radius=9.0, border_width=1.2)
+        bx, by, bw, bh = bar_rect.x(), bar_rect.y(), bar_rect.width(), bar_rect.height()
+
+        btn_h = 26.0
+        btn_y = by + (bh - btn_h) * 0.5
+        specs = [
+            (bx + 8.0, 68.0, t("cutter.magnetic_lasso.mode_magnetic_mini"), not state.shift_pressed, "#d97706"),
+            (bx + 82.0, 56.0, t("cutter.magnetic_lasso.mode_straight_mini"), state.shift_pressed, "#8b5cf6"),
+            (bx + 144.0, 56.0, t("cutter.magnetic_lasso.precision_mini"), False, "#0284c7"),
+        ]
+        for rx, rw, label, active, accent in specs:
+            r = QRectF(rx, btn_y, rw, btn_h)
+            draw_rounded_card(
+                painter,
+                r,
+                accent if active else "#1e293b",
+                "#f8fafc" if active else "#475569",
+                radius=6.0,
+                border_width=1.2,
+            )
+            painter.save()
+            painter.setPen(QColor("#ffffff") if active else QColor("#cbd5e1"))
+            painter.setFont(_make_font(10.5, bold=True))
+            painter.drawText(r, Qt.AlignmentFlag.AlignCenter, label)
+            painter.restore()
+
+        # 敏感度滑桿視覺示意
+        sens_x = bx + 210.0
+        painter.save()
+        painter.setPen(QColor("#94a3b8"))
+        painter.setFont(_make_font(10.0, bold=True))
+        painter.drawText(
+            QRectF(sens_x, by, 56.0, bh),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t("cutter.magnetic_lasso.sensitivity_mini"),
+        )
+        track_x = sens_x + 42.0
+        track_w = max(48.0, bx + bw - 14.0 - track_x)
+        track_y = by + bh * 0.5
+        painter.setPen(QPen(QColor("#334155"), 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(track_x, track_y), QPointF(track_x + track_w, track_y))
+        knob_x = track_x + track_w * 0.5
+        painter.setPen(QPen(QColor("#f59e0b"), 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(track_x, track_y), QPointF(knob_x, track_y))
+        painter.setPen(QPen(QColor("#0f172a"), 1.5))
+        painter.setBrush(QColor("#fbbf24"))
+        painter.drawEllipse(QPointF(knob_x, track_y), 5.5, 5.5)
+        painter.restore()
+
+    def draw_scene(self, painter: QPainter, phase: float) -> None:
+        state = self.sample_state(phase)
+
+        # 左側縱向 3 步流程卡
+        left_card = QRectF(18.0, 18.0, 196.0, 304.0)
+        draw_rounded_card(painter, left_card, "#111827", "#334155", radius=14.0, border_width=1.5)
+
+        # Step 1: 沿邊滑動吸附
+        s1_active = state.stage == 0
+        s1_box = QRectF(30.0, 30.0, 172.0, 74.0)
+        draw_rounded_card(
+            painter,
+            s1_box,
+            "#1e293b",
+            "#f59e0b" if s1_active else "#475569",
+            radius=10.0,
+            border_width=1.7 if s1_active else 1.2,
+        )
+        draw_step_circle(painter, QPointF(34.0, 34.0), "1", "#f59e0b", radius=10.5)
+        if self._lasso_cutter is not None:
+            painter.save()
+            painter.translate(60.0, 67.0)
+            painter.scale(1.35, 1.35)
+            self._lasso_cutter.draw_menu_icon(
+                painter, 0.0, 0.0, QColor("#fbbf24" if s1_active else "#e2e8f0")
+            )
+            painter.restore()
+        painter.save()
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(11.5, bold=True))
+        painter.drawText(
+            QRectF(84.0, 34.0, 112.0, 66.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.magnetic_lasso_basic.step_snap"),
+        )
+        painter.restore()
+
+        draw_arrow(painter, QPointF(116.0, 108.0), QPointF(116.0, 128.0), "#a78bfa", width=2.2, head_size=7.0)
+
+        # Step 2: Shift 直線跨區
+        s2_active = state.stage == 1
+        s2_box = QRectF(30.0, 132.0, 172.0, 74.0)
+        draw_rounded_card(
+            painter,
+            s2_box,
+            "#1e293b",
+            "#a78bfa" if s2_active else "#475569",
+            radius=10.0,
+            border_width=1.7 if s2_active else 1.2,
+        )
+        draw_step_circle(painter, QPointF(34.0, 136.0), "2", "#8b5cf6", radius=10.5)
+        draw_keycap(
+            painter,
+            QRectF(42.0, 155.0, 44.0, 28.0),
+            "Shift",
+            pressed=state.shift_pressed,
+            accent="#8b5cf6",
+        )
+        painter.save()
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(11.5, bold=True))
+        painter.drawText(
+            QRectF(90.0, 136.0, 106.0, 66.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.magnetic_lasso_basic.step_straight"),
+        )
+        painter.restore()
+
+        draw_arrow(painter, QPointF(116.0, 210.0), QPointF(116.0, 230.0), "#34d399", width=2.2, head_size=7.0)
+
+        # Step 3: 閉合並套用
+        s3_active = state.stage in (2, 3)
+        s3_box = QRectF(30.0, 234.0, 172.0, 74.0)
+        draw_rounded_card(
+            painter,
+            s3_box,
+            "#1e293b",
+            "#34d399" if s3_active else "#475569",
+            radius=10.0,
+            border_width=1.7 if s3_active else 1.2,
+        )
+        draw_step_circle(painter, QPointF(34.0, 238.0), "3", "#10b981", radius=10.5)
+        draw_keycap(
+            painter,
+            QRectF(40.0, 257.0, 48.0, 28.0),
+            "Enter",
+            pressed=(state.stage == 2 and state.hovering_start),
+            accent="#10b981",
+        )
+        painter.save()
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(11.5, bold=True))
+        painter.drawText(
+            QRectF(92.0, 238.0, 104.0, 66.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.magnetic_lasso_basic.step_close"),
+        )
+        painter.restore()
+
+        # 右側畫布卡片與模擬浮動控制列
+        right_card = QRectF(226.0, 18.0, 396.0, 304.0)
+        draw_rounded_card(painter, right_card, "#0b0f19", "#334155", radius=14.0, border_width=1.5)
+
+        vp = QRectF(240.0, 30.0, 368.0, 226.0)
+        painter.save()
+        vp_clip = QPainterPath()
+        vp_clip.addRoundedRect(vp, 9.0, 9.0)
+        painter.setClipPath(vp_clip)
+
+        # 深色場景底圖 + 有機曲面目標物
+        bg_grad = QLinearGradient(vp.x(), vp.y(), vp.right(), vp.bottom())
+        bg_grad.setColorAt(0.0, QColor("#0f172a"))
+        bg_grad.setColorAt(0.7, QColor("#1e293b"))
+        bg_grad.setColorAt(1.0, QColor("#111827"))
+        painter.fillRect(vp, bg_grad)
+
+        def _pt(nx: float, ny: float) -> QPointF:
+            return QPointF(vp.x() + vp.width() * nx, vp.y() + vp.height() * ny)
+
+        # 目標前景物件多邊平滑曲面輪廓
+        obj_path = QPainterPath()
+        obj_path.moveTo(_pt(*self._P0))
+        obj_path.cubicTo(_pt(0.18, 0.34), _pt(0.27, 0.23), _pt(*self._P1))
+        obj_path.cubicTo(_pt(0.49, 0.17), _pt(0.61, 0.18), _pt(*self._P2))
+        obj_path.lineTo(_pt(*self._P3))
+        obj_path.cubicTo(_pt(0.65, 0.80), _pt(0.36, 0.84), _pt(*self._P0))
+        obj_path.closeSubpath()
+
+        obj_grad = QLinearGradient(_pt(0.2, 0.2), _pt(0.75, 0.78))
+        obj_grad.setColorAt(0.0, QColor("#14b8a6"))
+        obj_grad.setColorAt(0.6, QColor("#0f766e"))
+        obj_grad.setColorAt(1.0, QColor("#1e293b"))
+        painter.setPen(QPen(QColor("#5eead4"), 1.6))
+        painter.setBrush(obj_grad)
+        painter.drawPath(obj_path)
+
+        # 右下低對比／模糊陰影帶（對應 Shift 拉直線動機）
+        fog_rect = QRectF(vp.x() + vp.width() * 0.62, vp.y() + vp.height() * 0.28, vp.width() * 0.34, vp.height() * 0.44)
+        fog_grad = QLinearGradient(fog_rect.topLeft(), fog_rect.bottomRight())
+        fog_grad.setColorAt(0.0, QColor(30, 41, 59, 60))
+        fog_grad.setColorAt(0.5, QColor(30, 41, 59, 175))
+        fog_grad.setColorAt(1.0, QColor(15, 23, 42, 40))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fog_grad)
+        painter.drawEllipse(fog_rect)
+
+        painter.setPen(QColor("#cbd5e1"))
+        painter.setFont(_make_font(10.0, bold=True))
+        painter.drawText(
+            QRectF(vp.x() + vp.width() * 0.63, vp.y() + vp.height() * 0.42, vp.width() * 0.34, 24.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.magnetic_lasso_basic.low_contrast"),
+        )
+
+        # 閉合後顯示透明棋盤格裁切預覽（模擬切框內）
+        if state.closed and state.cut_applied_alpha > 0.01:
+            painter.save()
+            painter.setOpacity(state.cut_applied_alpha * 0.9)
+            painter.setClipPath(obj_path, Qt.ClipOperation.IntersectClip)
+            _draw_checkerboard_rect(painter, vp, tile=7.0)
+            painter.restore()
+
+        # 右上角選單第 2 頁提示膠囊
+        p2_pill = QRectF(vp.right() - 154.0, vp.y() + 8.0, 146.0, 22.0)
+        draw_rounded_card(painter, p2_pill, QColor(15, 23, 42, 220), "#475569", radius=11.0, border_width=1.0)
+        painter.setPen(QColor("#fde68a"))
+        painter.setFont(_make_font(9.8, bold=True))
+        painter.drawText(p2_pill, Qt.AlignmentFlag.AlignCenter, t("help.page.magnetic_lasso_basic.menu_page2"))
+
+        # 繪製套索線段與錨點
+        seg1_q = [_pt(*p) for p in self._SEG1_NORM]
+        seg2_q = [_pt(*p) for p in self._SEG2_NORM]
+        close_q = [_pt(*p) for p in self._SEG_CLOSE_NORM]
+        p0_q = _pt(*self._P0)
+        p1_q = _pt(*self._P1)
+        p2_q = _pt(*self._P2)
+        p3_q = _pt(*self._P3)
+
+        op = state.fade_alpha
+        if state.closed:
+            full_poly = QPolygonF(seg1_q + seg2_q[1:] + [p3_q] + close_q[1:])
+            painter.save()
+            painter.setOpacity(op)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor("#0f172a"), 4.0, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+            painter.drawPolygon(full_poly)
+            painter.setPen(QPen(QColor("#f59e0b"), 2.2, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+            painter.drawPolygon(full_poly)
+            painter.restore()
+        else:
+            if state.amber_seg1_t > 0.01:
+                is_done1 = state.amber_seg1_t >= 0.999
+                _draw_lasso_polyline(
+                    painter,
+                    _sample_polyline_prefix(seg1_q, state.amber_seg1_t),
+                    "#f59e0b" if is_done1 else "#fbbf24",
+                    dashed=not is_done1,
+                    opacity=op,
+                )
+            if state.amber_seg2_t > 0.01:
+                is_done2 = state.amber_seg2_t >= 0.999
+                _draw_lasso_polyline(
+                    painter,
+                    _sample_polyline_prefix(seg2_q, state.amber_seg2_t),
+                    "#f59e0b" if is_done2 else "#fbbf24",
+                    dashed=not is_done2,
+                    opacity=op,
+                )
+            if state.straight_t > 0.01:
+                is_done3 = state.straight_t >= 0.999 and state.stage >= 2
+                cur_p3 = QPointF(
+                    p2_q.x() + (p3_q.x() - p2_q.x()) * state.straight_t,
+                    p2_q.y() + (p3_q.y() - p2_q.y()) * state.straight_t,
+                )
+                _draw_lasso_polyline(
+                    painter,
+                    [p2_q, cur_p3],
+                    "#a78bfa" if is_done3 else "#c4b5fd",
+                    dashed=not is_done3,
+                    opacity=op,
+                )
+            if state.closing_t > 0.01:
+                _draw_lasso_polyline(
+                    painter,
+                    _sample_polyline_prefix(close_q, state.closing_t),
+                    "#fbbf24",
+                    dashed=True,
+                    opacity=op,
+                )
+
+        if op > 0.05:
+            painter.save()
+            painter.setOpacity(op)
+            _draw_lasso_anchor(painter, p0_q, is_start=True, hovering_start=state.hovering_start)
+            if state.amber_seg1_t >= 0.999:
+                _draw_lasso_anchor(painter, p1_q)
+            if state.amber_seg2_t >= 0.999:
+                _draw_lasso_anchor(painter, p2_q)
+            if state.stage >= 2:
+                _draw_lasso_anchor(painter, p3_q)
+            painter.restore()
+
+        cur_q = _pt(*state.cursor_norm)
+        draw_cursor_pointer(painter, cur_q, scale=0.98)
+        painter.restore()
+
+        # 畫布外框
+        painter.save()
+        painter.setPen(QPen(QColor("#334155"), 1.4))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(vp, 9.0, 9.0)
+        painter.restore()
+
+        # 下方迷你浮動面板條
+        self._draw_mini_option_bar(painter, QRectF(240.0, 264.0, 368.0, 46.0), state)
+
+
+@dataclass(frozen=True)
+class _LassoPrecisionAnimState:
+    stage: int
+    zoom_level: float
+    precision_on: bool
+    zoom_locked: bool
+    prec_trace_t: float
+    straight_seg_t: float
+    focus_pulse: float
+    reset_blend: float
+
+
+class MagneticLassoPrecisionIllustrationWidget(HelpIllustrationWidget):
+    """磁性套索說明第 2 頁：精確模式 1:1 鎖定 ≥100%、原圖取線、三色混用與關閉行為。"""
+
+    _PHASE_OFFSET = 0.48
+
+    @classmethod
+    def sample_state_at_cycle(cls, t_cycle: float) -> _LassoPrecisionAnimState:
+        """依正規化週期進度 [0, 1) 回傳精確模式動畫狀態（純函式，便於單元測試）。"""
+        t_val = float(t_cycle) % 1.0
+
+        # Stage 0 (0.00..0.28): 尚未開啟 -> 點擊「精確 1:1」鎖定 >=100% 並聚焦前錨點
+        if t_val < 0.08:
+            return _LassoPrecisionAnimState(
+                stage=0,
+                zoom_level=1.0,
+                precision_on=False,
+                zoom_locked=False,
+                prec_trace_t=0.0,
+                straight_seg_t=0.0,
+                focus_pulse=0.0,
+                reset_blend=0.0,
+            )
+        if t_val < 0.28:
+            s = _smoothstep((t_val - 0.08) / 0.20)
+            return _LassoPrecisionAnimState(
+                stage=0,
+                zoom_level=1.0 + 1.15 * s,
+                precision_on=True,
+                zoom_locked=True,
+                prec_trace_t=0.0,
+                straight_seg_t=0.0,
+                focus_pulse=math.sin(s * math.pi),
+                reset_blend=0.0,
+            )
+
+        # Stage 1 (0.28..0.60): 當前視窗原圖 1:1 天藍精細吸附描邊
+        if t_val < 0.60:
+            s = 1.0 if t_val >= 0.56 else _smoothstep((t_val - 0.28) / 0.28)
+            return _LassoPrecisionAnimState(
+                stage=1,
+                zoom_level=2.15,
+                precision_on=True,
+                zoom_locked=True,
+                prec_trace_t=s,
+                straight_seg_t=0.0,
+                focus_pulse=0.0,
+                reset_blend=0.0,
+            )
+
+        # Stage 2 (0.60..0.78): 同一次套索混用 Shift 直線（三色合併為同一遮罩）
+        if t_val < 0.78:
+            s = 1.0 if t_val >= 0.74 else _smoothstep((t_val - 0.60) / 0.14)
+            return _LassoPrecisionAnimState(
+                stage=2,
+                zoom_level=2.15,
+                precision_on=True,
+                zoom_locked=True,
+                prec_trace_t=1.0,
+                straight_seg_t=s,
+                focus_pulse=0.0,
+                reset_blend=0.0,
+            )
+
+        # Stage 3 (0.78..0.90): 關閉精確僅解除縮放下限，畫面倍率與捲動維持不跳動
+        if t_val < 0.90:
+            return _LassoPrecisionAnimState(
+                stage=3,
+                zoom_level=2.15,
+                precision_on=False,
+                zoom_locked=False,
+                prec_trace_t=1.0,
+                straight_seg_t=1.0,
+                focus_pulse=0.0,
+                reset_blend=0.0,
+            )
+
+        # 0.90..1.00: 循環過渡回 1.0x，確保首尾閉合
+        if t_val < 0.992:
+            s = _smoothstep((t_val - 0.90) / 0.092)
+            return _LassoPrecisionAnimState(
+                stage=3,
+                zoom_level=2.15 - 1.15 * s,
+                precision_on=False,
+                zoom_locked=False,
+                prec_trace_t=1.0,
+                straight_seg_t=1.0,
+                focus_pulse=0.0,
+                reset_blend=s,
+            )
+
+        return _LassoPrecisionAnimState(
+            stage=0,
+            zoom_level=1.0,
+            precision_on=False,
+            zoom_locked=False,
+            prec_trace_t=0.0,
+            straight_seg_t=0.0,
+            focus_pulse=0.0,
+            reset_blend=0.0,
+        )
+
+    @classmethod
+    def sample_state(cls, phase: float) -> _LassoPrecisionAnimState:
+        """以預設靜態關鍵幀偏移回傳狀態（phase=0.0 位於 1:1 放大天青藍取線中）。"""
+        return cls.sample_state_at_cycle((float(phase) + cls._PHASE_OFFSET) % 1.0)
+
+    def _draw_feature_card(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        *,
+        badge: str,
+        title_key: str,
+        desc_key: str,
+        accent: str,
+        active: bool,
+    ) -> None:
+        draw_rounded_card(
+            painter,
+            rect,
+            "#1e293b" if active else "#111827",
+            accent if active else "#334155",
+            radius=11.0,
+            border_width=1.7 if active else 1.2,
+        )
+        badge_rect = QRectF(rect.x() + 10.0, rect.y() + 10.0, 56.0, 22.0)
+        draw_rounded_card(painter, badge_rect, accent if active else "#1e293b", accent, radius=6.0, border_width=1.0)
+        painter.save()
+        painter.setPen(QColor("#0f172a") if active else QColor(accent))
+        painter.setFont(_make_font(10.5, bold=True))
+        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge)
+
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(12.0, bold=True))
+        painter.drawText(
+            QRectF(rect.x() + 74.0, rect.y() + 9.0, rect.width() - 82.0, 24.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t(title_key),
+        )
+
+        painter.setPen(QColor("#cbd5e1"))
+        painter.setFont(_make_font(10.8, bold=False))
+        painter.drawText(
+            QRectF(rect.x() + 12.0, rect.y() + 36.0, rect.width() - 22.0, rect.height() - 42.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
+            t(desc_key),
+        )
+        painter.restore()
+
+    def draw_scene(self, painter: QPainter, phase: float) -> None:
+        state = self.sample_state(phase)
+
+        # 左欄三張精確模式重點卡
+        self._draw_feature_card(
+            painter,
+            QRectF(18.0, 22.0, 204.0, 90.0),
+            badge="≥100%",
+            title_key="help.page.magnetic_lasso_precision.card_zoom_title",
+            desc_key="help.page.magnetic_lasso_precision.card_zoom_desc",
+            accent="#38bdf8",
+            active=(state.stage in (0, 3)),
+        )
+        self._draw_feature_card(
+            painter,
+            QRectF(18.0, 124.0, 204.0, 90.0),
+            badge="1:1 px",
+            title_key="help.page.magnetic_lasso_precision.card_native_title",
+            desc_key="help.page.magnetic_lasso_precision.card_native_desc",
+            accent="#fbbf24",
+            active=(state.stage == 1),
+        )
+        self._draw_feature_card(
+            painter,
+            QRectF(18.0, 226.0, 204.0, 92.0),
+            badge="Mix",
+            title_key="help.page.magnetic_lasso_precision.card_mix_title",
+            desc_key="help.page.magnetic_lasso_precision.card_mix_desc",
+            accent="#a78bfa",
+            active=(state.stage == 2),
+        )
+
+        # 右欄視窗與三色線段示範
+        right_card = QRectF(234.0, 18.0, 388.0, 304.0)
+        draw_rounded_card(painter, right_card, "#0b0f19", "#334155", radius=14.0, border_width=1.5)
+
+        vp = QRectF(248.0, 30.0, 360.0, 224.0)
+        painter.save()
+        vp_clip = QPainterPath()
+        vp_clip.addRoundedRect(vp, 9.0, 9.0)
+        painter.setClipPath(vp_clip)
+        painter.fillRect(vp, QColor("#090d16"))
+
+        # 以既有琥珀前錨點為縮放焦點放大呈現 1:1 像素細節
+        focal_x = vp.x() + vp.width() * 0.34
+        focal_y = vp.y() + vp.height() * 0.56
+        painter.save()
+        painter.translate(focal_x, focal_y)
+        painter.scale(state.zoom_level, state.zoom_level)
+        painter.translate(-focal_x, -focal_y)
+
+        # 放大時淡入 1:1 細緻像素網格
+        grid_alpha = int(round(_clamp((state.zoom_level - 1.1) / 1.05, 0.0, 1.0) * 38.0))
+        if grid_alpha > 2:
+            painter.setPen(QPen(QColor(148, 163, 184, grid_alpha), 0.7))
+            step = 12.0
+            gx = vp.x()
+            while gx <= vp.right():
+                painter.drawLine(QPointF(gx, vp.y()), QPointF(gx, vp.bottom()))
+                gx += step
+            gy = vp.y()
+            while gy <= vp.bottom():
+                painter.drawLine(QPointF(vp.x(), gy), QPointF(vp.right(), gy))
+                gy += step
+
+        # 精細鋸齒／波浪物體輪廓（表現一般降採樣易略過、1:1 精確模式能緊貼的細齒）
+        def _p(nx: float, ny: float) -> QPointF:
+            return QPointF(vp.x() + vp.width() * nx, vp.y() + vp.height() * ny)
+
+        obj = QPainterPath()
+        obj.moveTo(_p(0.06, 0.68))
+        obj.lineTo(_p(0.20, 0.62))
+        obj.lineTo(_p(0.34, 0.56))
+        obj.lineTo(_p(0.41, 0.42))
+        obj.lineTo(_p(0.46, 0.52))
+        obj.lineTo(_p(0.52, 0.38))
+        obj.lineTo(_p(0.58, 0.50))
+        obj.lineTo(_p(0.65, 0.40))
+        obj.lineTo(_p(0.79, 0.52))
+        obj.lineTo(_p(0.88, 0.78))
+        obj.lineTo(_p(0.06, 0.88))
+        obj.closeSubpath()
+
+        painter.setPen(QPen(QColor("#5eead4"), 1.4))
+        painter.setBrush(QColor("#0f766e"))
+        painter.drawPath(obj)
+
+        # 既有一般模式段落（琥珀金）
+        norm_pts = [_p(0.08, 0.67), _p(0.21, 0.61), _p(0.34, 0.56)]
+        _draw_lasso_polyline(painter, norm_pts, "#f59e0b", dashed=False, width=2.1)
+
+        # 精確模式段落（天青藍沿齒狀細邊貼合）
+        prec_pts = [
+            _p(0.34, 0.56),
+            _p(0.41, 0.42),
+            _p(0.46, 0.52),
+            _p(0.52, 0.38),
+            _p(0.58, 0.50),
+            _p(0.65, 0.40),
+        ]
+        line_fade = 1.0 - state.reset_blend
+        if state.prec_trace_t > 0.01 and line_fade > 0.01:
+            is_prec_done = state.prec_trace_t >= 0.999
+            _draw_lasso_polyline(
+                painter,
+                _sample_polyline_prefix(prec_pts, state.prec_trace_t),
+                "#38bdf8" if is_prec_done else "#7dd3fc",
+                dashed=not is_prec_done,
+                width=2.1,
+                opacity=line_fade,
+            )
+
+        # 混用直線段（淡紫）
+        if state.straight_seg_t > 0.01 and line_fade > 0.01:
+            p_s = _p(0.65, 0.40)
+            p_e = _p(0.79, 0.52)
+            cur_e = QPointF(
+                p_s.x() + (p_e.x() - p_s.x()) * state.straight_seg_t,
+                p_s.y() + (p_e.y() - p_s.y()) * state.straight_seg_t,
+            )
+            is_str_done = state.straight_seg_t >= 0.999
+            _draw_lasso_polyline(
+                painter,
+                [p_s, cur_e],
+                "#a78bfa" if is_str_done else "#c4b5fd",
+                dashed=not is_str_done,
+                width=2.1,
+                opacity=line_fade,
+            )
+
+        # 錨點與聚焦光圈
+        _draw_lasso_anchor(painter, _p(0.08, 0.67), is_start=True, radius=4.2)
+        _draw_lasso_anchor(painter, _p(0.34, 0.56), radius=3.4)
+        if state.prec_trace_t >= 0.999 and line_fade > 0.05:
+            _draw_lasso_anchor(painter, _p(0.65, 0.40), radius=3.4)
+        if state.straight_seg_t >= 0.999 and line_fade > 0.05:
+            _draw_lasso_anchor(painter, _p(0.79, 0.52), radius=3.4)
+
+        if state.focus_pulse > 0.02:
+            r_pulse = 10.0 + 14.0 * state.focus_pulse
+            painter.setPen(QPen(QColor(56, 189, 248, int(round(200 * state.focus_pulse))), 1.8))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(_p(0.34, 0.56), r_pulse, r_pulse)
+
+        painter.restore()
+
+        # 右上角「精確 1:1」狀態膠囊 ＋ 左上角「縮放下限鎖定」膠囊
+        zoom_pct = int(round(60.0 + (state.zoom_level - 1.0) / 1.15 * 60.0))
+        lock_txt = f"{zoom_pct}% {'🔒' if state.zoom_locked else '🔓'}"
+        lock_pill = QRectF(vp.x() + 10.0, vp.y() + 10.0, 86.0, 24.0)
+        draw_rounded_card(
+            painter,
+            lock_pill,
+            QColor(15, 23, 42, 230),
+            "#38bdf8" if state.zoom_locked else "#64748b",
+            radius=12.0,
+            border_width=1.3,
+        )
+        painter.setPen(QColor("#bae6fd") if state.zoom_locked else QColor("#cbd5e1"))
+        painter.setFont(_make_font(11.0, bold=True))
+        painter.drawText(lock_pill, Qt.AlignmentFlag.AlignCenter, lock_txt)
+
+        prec_pill = QRectF(vp.right() - 108.0, vp.y() + 10.0, 98.0, 24.0)
+        draw_rounded_card(
+            painter,
+            prec_pill,
+            "#0284c7" if state.precision_on else "#1e293b",
+            "#7dd3fc" if state.precision_on else "#475569",
+            radius=12.0,
+            border_width=1.3,
+        )
+        painter.setPen(QColor("#ffffff") if state.precision_on else QColor("#cbd5e1"))
+        painter.setFont(_make_font(10.8, bold=True))
+        painter.drawText(prec_pill, Qt.AlignmentFlag.AlignCenter, t("cutter.magnetic_lasso.precision"))
+
+        painter.restore()
+
+        painter.save()
+        painter.setPen(QPen(QColor("#334155"), 1.4))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(vp, 9.0, 9.0)
+        painter.restore()
+
+        # 下方三色線條圖例條
+        legend_bar = QRectF(248.0, 264.0, 360.0, 46.0)
+        draw_rounded_card(painter, legend_bar, "#111827", "#334155", radius=9.0, border_width=1.2)
+        items = [
+            ("#f59e0b", t("help.page.magnetic_lasso_precision.legend_normal")),
+            ("#38bdf8", t("help.page.magnetic_lasso_precision.legend_precision")),
+            ("#a78bfa", t("help.page.magnetic_lasso_precision.legend_straight")),
+        ]
+        slot_w = legend_bar.width() / 3.0
+        for idx, (col_hex, label) in enumerate(items):
+            sx = legend_bar.x() + idx * slot_w
+            cy = legend_bar.center().y()
+            _draw_lasso_polyline(
+                painter,
+                [QPointF(sx + 10.0, cy), QPointF(sx + 32.0, cy)],
+                col_hex,
+                width=2.6,
+            )
+            painter.save()
+            painter.setPen(QColor("#e2e8f0"))
+            painter.setFont(_make_font(10.5, bold=True))
+            painter.drawText(
+                QRectF(sx + 36.0, legend_bar.y(), slot_w - 40.0, legend_bar.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                label,
+            )
+            painter.restore()
+
+
+@dataclass(frozen=True)
+class _LassoLimitsAnimState:
+    stage: int
+    viewport_x: float
+    snapping_ok: bool
+    paused_warning: bool
+    close_blocked_warning: bool
+    auto_recentering: bool
+    key_pressed: str
+    anchor_count: int
+    trace_t: float
+
+
+class MagneticLassoLimitsIllustrationWidget(HelpIllustrationWidget):
+    """磁性套索說明第 3 頁：精確模式「同視窗規則」、出界暫停、禁吸附閉合與退回自動定位。"""
+
+    _PHASE_OFFSET = 0.34
+
+    IMG_X = 248.0
+    IMG_W = 362.0
+    VP_W = 176.0
+    ANCHOR_XS = (272.0, 342.0, 414.0)
+    ANCHOR_YS = (198.0, 146.0, 168.0)
+
+    @classmethod
+    def vp_bounds(cls, viewport_x: float) -> Tuple[float, float]:
+        """依正規化視窗位置回傳視窗在虛擬座標中的左右邊界 (vp_left, vp_right)。"""
+        vx = _clamp(viewport_x, 0.0, 1.0)
+        left = cls.IMG_X + vx * (cls.IMG_W - cls.VP_W)
+        return left, left + cls.VP_W
+
+    @classmethod
+    def sample_state_at_cycle(cls, t_cycle: float) -> _LassoLimitsAnimState:
+        """依正規化週期進度 [0, 1) 回傳精確模式規則與限制動畫狀態（純函式）。"""
+        t_val = float(t_cycle) % 1.0
+        vx_ok = 0.42
+        vx_out = 1.00
+        vx_mid = 0.68
+        vx_recenter = 0.04
+
+        # Stage 0 (0.00..0.20): 兩錨點同在視窗內 -> 1:1 正常吸附
+        if t_val < 0.20:
+            trace_t = 1.0 if t_val >= 0.16 else _smoothstep(t_val / 0.16)
+            return _LassoLimitsAnimState(
+                stage=0,
+                viewport_x=vx_ok,
+                snapping_ok=True,
+                paused_warning=False,
+                close_blocked_warning=False,
+                auto_recentering=False,
+                key_pressed="",
+                anchor_count=3,
+                trace_t=trace_t,
+            )
+
+        # Stage 1 (0.20..0.50): 平移過遠使前錨點 A3 離開視窗左緣 -> 暫停吸附並警告
+        if t_val < 0.50:
+            if t_val < 0.32:
+                s = _smoothstep((t_val - 0.20) / 0.12)
+                vx = vx_ok + (vx_out - vx_ok) * s
+            else:
+                vx = vx_out
+            vp_l, vp_r = cls.vp_bounds(vx)
+            a3_in = vp_l <= cls.ANCHOR_XS[2] <= vp_r
+            return _LassoLimitsAnimState(
+                stage=1,
+                viewport_x=vx,
+                snapping_ok=a3_in,
+                paused_warning=not a3_in,
+                close_blocked_warning=False,
+                auto_recentering=False,
+                key_pressed="",
+                anchor_count=3,
+                trace_t=1.0 if a3_in else 0.0,
+            )
+
+        # Stage 2 (0.50..0.76): A3 仍在視窗內，但起點 S 在視窗外時按 Enter -> 拒絕吸附閉合並提示
+        if t_val < 0.76:
+            if t_val < 0.56:
+                s = _smoothstep((t_val - 0.50) / 0.06)
+                vx = vx_out + (vx_mid - vx_out) * s
+            else:
+                vx = vx_mid
+            vp_l, vp_r = cls.vp_bounds(vx)
+            a3_in = vp_l <= cls.ANCHOR_XS[2] <= vp_r
+            enter_down = 0.58 <= t_val < 0.72
+            return _LassoLimitsAnimState(
+                stage=2,
+                viewport_x=vx,
+                snapping_ok=a3_in,
+                paused_warning=False,
+                close_blocked_warning=(t_val >= 0.58),
+                auto_recentering=False,
+                key_pressed="Enter" if enter_down else "",
+                anchor_count=3,
+                trace_t=0.45 if a3_in else 0.0,
+            )
+
+        # Stage 3 (0.76..0.94): 按 Backspace 退回至視窗外之 A2 -> 自動置中回視窗並恢復吸附
+        if t_val < 0.94:
+            if t_val < 0.81:
+                return _LassoLimitsAnimState(
+                    stage=3,
+                    viewport_x=vx_mid,
+                    snapping_ok=False,
+                    paused_warning=False,
+                    close_blocked_warning=False,
+                    auto_recentering=False,
+                    key_pressed="Backspace",
+                    anchor_count=2,
+                    trace_t=0.0,
+                )
+            if t_val < 0.91:
+                s = _smoothstep((t_val - 0.81) / 0.10)
+                vx = vx_mid + (vx_recenter - vx_mid) * s
+                vp_l, vp_r = cls.vp_bounds(vx)
+                a2_in = vp_l <= cls.ANCHOR_XS[1] <= vp_r
+                return _LassoLimitsAnimState(
+                    stage=3,
+                    viewport_x=vx,
+                    snapping_ok=a2_in,
+                    paused_warning=False,
+                    close_blocked_warning=False,
+                    auto_recentering=True,
+                    key_pressed="",
+                    anchor_count=2,
+                    trace_t=0.35 if a2_in else 0.0,
+                )
+            return _LassoLimitsAnimState(
+                stage=3,
+                viewport_x=vx_recenter,
+                snapping_ok=True,
+                paused_warning=False,
+                close_blocked_warning=False,
+                auto_recentering=False,
+                key_pressed="",
+                anchor_count=2,
+                trace_t=0.85,
+            )
+
+        # 0.94..1.00: 平順歸位至 Stage 0 起始條件
+        s = _smoothstep((t_val - 0.94) / 0.06)
+        vx = vx_recenter + (vx_ok - vx_recenter) * s
+        return _LassoLimitsAnimState(
+            stage=0,
+            viewport_x=vx,
+            snapping_ok=True,
+            paused_warning=False,
+            close_blocked_warning=False,
+            auto_recentering=False,
+            key_pressed="",
+            anchor_count=3,
+            trace_t=0.0,
+        )
+
+    @classmethod
+    def sample_state(cls, phase: float) -> _LassoLimitsAnimState:
+        """以預設靜態關鍵幀偏移回傳狀態（phase=0.0 清晰呈現前錨點出界與暫停警示）。"""
+        return cls.sample_state_at_cycle((float(phase) + cls._PHASE_OFFSET) % 1.0)
+
+    def _draw_limit_card(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        *,
+        num: str,
+        title_key: str,
+        desc_key: str,
+        accent: str,
+        active: bool,
+    ) -> None:
+        draw_rounded_card(
+            painter,
+            rect,
+            "#1e293b" if active else "#111827",
+            accent if active else "#334155",
+            radius=10.0,
+            border_width=1.7 if active else 1.2,
+        )
+        draw_step_circle(painter, QPointF(rect.x() + 18.0, rect.y() + 20.0), num, accent, radius=10.0)
+        painter.save()
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(11.5, bold=True))
+        painter.drawText(
+            QRectF(rect.x() + 34.0, rect.y() + 8.0, rect.width() - 42.0, 24.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t(title_key),
+        )
+        painter.setPen(QColor("#cbd5e1"))
+        painter.setFont(_make_font(10.4, bold=False))
+        painter.drawText(
+            QRectF(rect.x() + 12.0, rect.y() + 32.0, rect.width() - 22.0, rect.height() - 36.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
+            t(desc_key),
+        )
+        painter.restore()
+
+    def draw_scene(self, painter: QPainter, phase: float) -> None:
+        state = self.sample_state(phase)
+
+        # 頂部核心規則橫幅
+        banner = QRectF(18.0, 14.0, 604.0, 40.0)
+        draw_rounded_card(painter, banner, "#0f172a", "#38bdf8", radius=10.0, border_width=1.5)
+        draw_step_circle(painter, QPointF(40.0, 34.0), "!", "#0284c7", radius=11.0)
+        painter.save()
+        painter.setPen(QColor("#e0f2fe"))
+        painter.setFont(_make_font(11.5, bold=True))
+        painter.drawText(
+            QRectF(58.0, 16.0, 554.0, 36.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.magnetic_lasso_limits.core_rule"),
+        )
+        painter.restore()
+
+        # 左側 3 張規則與例外處理情境卡
+        self._draw_limit_card(
+            painter,
+            QRectF(18.0, 64.0, 206.0, 80.0),
+            num="1",
+            title_key="help.page.magnetic_lasso_limits.card_pause_title",
+            desc_key="help.page.magnetic_lasso_limits.card_pause_desc",
+            accent="#f59e0b",
+            active=(state.stage == 1),
+        )
+        self._draw_limit_card(
+            painter,
+            QRectF(18.0, 154.0, 206.0, 80.0),
+            num="2",
+            title_key="help.page.magnetic_lasso_limits.card_close_title",
+            desc_key="help.page.magnetic_lasso_limits.card_close_desc",
+            accent="#fb7185",
+            active=(state.stage == 2),
+        )
+        self._draw_limit_card(
+            painter,
+            QRectF(18.0, 244.0, 206.0, 80.0),
+            num="3",
+            title_key="help.page.magnetic_lasso_limits.card_undo_title",
+            desc_key="help.page.magnetic_lasso_limits.card_undo_desc",
+            accent="#10b981",
+            active=(state.stage == 3),
+        )
+
+        # 右側全圖＋移動視窗模擬器
+        right_card = QRectF(236.0, 64.0, 386.0, 260.0)
+        draw_rounded_card(painter, right_card, "#0b0f19", "#334155", radius=14.0, border_width=1.5)
+
+        img_area = QRectF(self.IMG_X, 76.0, self.IMG_W, 192.0)
+        painter.save()
+        img_clip = QPainterPath()
+        img_clip.addRoundedRect(img_area, 8.0, 8.0)
+        painter.setClipPath(img_clip)
+        painter.fillRect(img_area, QColor("#090d16"))
+
+        # 大圖前景主體輪廓
+        obj_poly = QPolygonF(
+            [
+                QPointF(264.0, 248.0),
+                QPointF(272.0, 198.0),
+                QPointF(306.0, 160.0),
+                QPointF(342.0, 146.0),
+                QPointF(378.0, 152.0),
+                QPointF(414.0, 168.0),
+                QPointF(476.0, 150.0),
+                QPointF(548.0, 174.0),
+                QPointF(584.0, 248.0),
+            ]
+        )
+        painter.setPen(QPen(QColor("#2dd4bf"), 1.5))
+        painter.setBrush(QColor("#0f766e"))
+        painter.drawPolygon(obj_poly)
+
+        # 已鎖定路徑（S -> A2，視 anchor_count 再繪 A2 -> A3）
+        seg_s_a2 = [
+            QPointF(self.ANCHOR_XS[0], self.ANCHOR_YS[0]),
+            QPointF(306.0, 160.0),
+            QPointF(self.ANCHOR_XS[1], self.ANCHOR_YS[1]),
+        ]
+        seg_a2_a3 = [
+            QPointF(self.ANCHOR_XS[1], self.ANCHOR_YS[1]),
+            QPointF(378.0, 152.0),
+            QPointF(self.ANCHOR_XS[2], self.ANCHOR_YS[2]),
+        ]
+        _draw_lasso_polyline(painter, seg_s_a2, "#f59e0b", width=2.0)
+        if state.anchor_count >= 3:
+            _draw_lasso_polyline(painter, seg_a2_a3, "#38bdf8", width=2.0)
+
+        # 活動預覽線（同視窗內天青藍吸附；起點外閉合被擋為紅虛線）
+        vp_l, vp_r = self.vp_bounds(state.viewport_x)
+        vp_rect = QRectF(vp_l, img_area.y() + 6.0, self.VP_W, img_area.height() - 12.0)
+
+        if state.snapping_ok and state.trace_t > 0.02 and not state.close_blocked_warning:
+            if state.anchor_count >= 3:
+                active_pts = [
+                    QPointF(self.ANCHOR_XS[2], self.ANCHOR_YS[2]),
+                    QPointF(445.0, 158.0),
+                    QPointF(476.0, 150.0),
+                ]
+            else:
+                active_pts = [
+                    QPointF(self.ANCHOR_XS[1], self.ANCHOR_YS[1]),
+                    QPointF(378.0, 152.0),
+                    QPointF(self.ANCHOR_XS[2], self.ANCHOR_YS[2]),
+                ]
+            _draw_lasso_polyline(
+                painter,
+                _sample_polyline_prefix(active_pts, state.trace_t),
+                "#7dd3fc",
+                dashed=True,
+                width=2.0,
+            )
+
+        if state.close_blocked_warning:
+            _draw_lasso_polyline(
+                painter,
+                [
+                    QPointF(self.ANCHOR_XS[2], self.ANCHOR_YS[2]),
+                    QPointF(self.ANCHOR_XS[0], self.ANCHOR_YS[0]),
+                ],
+                "#fb7185",
+                dashed=True,
+                width=2.0,
+            )
+
+        # 錨點 S, A2, A3
+        s_pt = QPointF(self.ANCHOR_XS[0], self.ANCHOR_YS[0])
+        a2_pt = QPointF(self.ANCHOR_XS[1], self.ANCHOR_YS[1])
+        a3_pt = QPointF(self.ANCHOR_XS[2], self.ANCHOR_YS[2])
+        _draw_lasso_anchor(painter, s_pt, is_start=True, radius=5.0)
+        _draw_lasso_anchor(painter, a2_pt, radius=4.0)
+        if state.anchor_count >= 3:
+            _draw_lasso_anchor(painter, a3_pt, radius=4.2)
+
+        # 視窗外暗化遮罩，凸顯精確模式只計算視窗內範圍
+        full_path = QPainterPath()
+        full_path.addRect(img_area)
+        vp_hole = QPainterPath()
+        vp_hole.addRoundedRect(vp_rect, 6.0, 6.0)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(2, 6, 23, 150))
+        painter.drawPath(full_path.subtracted(vp_hole))
+
+        # 視窗邊框高亮色
+        if state.paused_warning:
+            vp_border = "#f59e0b"
+        elif state.close_blocked_warning:
+            vp_border = "#fb7185"
+        elif state.auto_recentering:
+            vp_border = "#10b981"
+        else:
+            vp_border = "#38bdf8"
+
+        painter.setPen(QPen(QColor(vp_border), 2.2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(vp_rect, 6.0, 6.0)
+
+        # 視窗標籤
+        vp_tag = QRectF(vp_rect.right() - 78.0, vp_rect.bottom() - 22.0, 72.0, 18.0)
+        draw_rounded_card(painter, vp_tag, QColor(15, 23, 42, 220), vp_border, radius=6.0, border_width=1.0)
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(9.5, bold=True))
+        painter.drawText(vp_tag, Qt.AlignmentFlag.AlignCenter, t("help.page.magnetic_lasso_limits.view_label"))
+
+        # 暫停／阻擋浮動訊息條（還原 _TransientNoticeOverlay）
+        if state.paused_warning or state.close_blocked_warning:
+            toast_rect = QRectF(img_area.x() + 14.0, img_area.y() + 10.0, img_area.width() - 28.0, 26.0)
+            toast_border = "#f59e0b" if state.paused_warning else "#fb7185"
+            toast_key = (
+                "help.page.magnetic_lasso_limits.toast_paused"
+                if state.paused_warning
+                else "help.page.magnetic_lasso_limits.toast_close_blocked"
+            )
+            draw_rounded_card(painter, toast_rect, QColor(15, 23, 42, 240), toast_border, radius=13.0, border_width=1.4)
+            painter.setPen(QColor("#fef3c7") if state.paused_warning else QColor("#fecdd3"))
+            painter.setFont(_make_font(10.5, bold=True))
+            painter.drawText(toast_rect, Qt.AlignmentFlag.AlignCenter, t(toast_key))
+
+        # 若自動置中退回中，加上左移指示箭頭
+        if state.auto_recentering:
+            draw_arrow(
+                painter,
+                QPointF(vp_rect.left() - 8.0, vp_rect.center().y()),
+                QPointF(a2_pt.x() + 10.0, vp_rect.center().y()),
+                "#34d399",
+                width=2.4,
+                head_size=7.0,
+            )
+
+        # 出界錨點外圈警示光環
+        if state.paused_warning:
+            painter.setPen(QPen(QColor("#f59e0b"), 2.0, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(a3_pt, 9.0, 9.0)
+        elif state.close_blocked_warning:
+            painter.setPen(QPen(QColor("#fb7185"), 2.0, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(s_pt, 9.5, 9.5)
+
+        painter.restore()
+
+        # 圖片邊框
+        painter.save()
+        painter.setPen(QPen(QColor("#334155"), 1.3))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(img_area, 8.0, 8.0)
+        painter.restore()
+
+        # 底部即時狀態與按鍵顯示列
+        status_bar = QRectF(248.0, 276.0, 362.0, 38.0)
+        draw_rounded_card(painter, status_bar, "#111827", "#334155", radius=8.0, border_width=1.2)
+        if state.paused_warning:
+            st_text = t("help.page.magnetic_lasso_limits.toast_paused")
+            st_color = "#fbbf24"
+        elif state.close_blocked_warning:
+            st_text = t("help.page.magnetic_lasso_limits.toast_close_blocked")
+            st_color = "#fda4af"
+        elif state.stage == 3:
+            st_text = t("help.page.magnetic_lasso_limits.status_recenter")
+            st_color = "#6ee7b7"
+        else:
+            st_text = t("help.page.magnetic_lasso_limits.status_ok")
+            st_color = "#7dd3fc"
+
+        key_w = 78.0 if state.key_pressed == "Backspace" else 58.0
+        if state.key_pressed:
+            draw_keycap(
+                painter,
+                QRectF(status_bar.right() - key_w - 8.0, status_bar.y() + 6.0, key_w, 26.0),
+                state.key_pressed,
+                pressed=True,
+                accent="#fb7185" if state.key_pressed == "Enter" else "#10b981",
+            )
+            txt_w = status_bar.width() - key_w - 24.0
+        else:
+            txt_w = status_bar.width() - 20.0
+
+        painter.save()
+        painter.setPen(QColor(st_color))
+        painter.setFont(_make_font(11.0, bold=True))
+        painter.drawText(
+            QRectF(status_bar.x() + 10.0, status_bar.y(), txt_w, status_bar.height()),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            st_text,
+        )
+        painter.restore()

@@ -24,6 +24,9 @@ from src.widgets.help_illustrations import (
     CuttersSmartIllustrationWidget,
     FoldersIllustrationWidget,
     HelpIllustrationWidget,
+    MagneticLassoBasicIllustrationWidget,
+    MagneticLassoLimitsIllustrationWidget,
+    MagneticLassoPrecisionIllustrationWidget,
     PanDragIllustrationWidget,
     PanOriginIllustrationWidget,
     RadialMenuIllustrationWidget,
@@ -142,6 +145,36 @@ def create_default_help_pages() -> list[HelpPageSpec]:
                 "help.page.cutters_smart.badge_panel",
                 "help.page.cutters_smart.badge_size",
                 "help.page.cutters_smart.badge_apply",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="magnetic_lasso_basic",
+            title_key="help.page.magnetic_lasso_basic.title",
+            illustration_factory=MagneticLassoBasicIllustrationWidget,
+            badge_keys=(
+                "help.page.magnetic_lasso_basic.badge_snap",
+                "help.page.magnetic_lasso_basic.badge_shift",
+                "help.page.magnetic_lasso_basic.badge_close",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="magnetic_lasso_precision",
+            title_key="help.page.magnetic_lasso_precision.title",
+            illustration_factory=MagneticLassoPrecisionIllustrationWidget,
+            badge_keys=(
+                "help.page.magnetic_lasso_precision.badge_zoom",
+                "help.page.magnetic_lasso_precision.badge_mix",
+                "help.page.magnetic_lasso_precision.badge_small",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="magnetic_lasso_limits",
+            title_key="help.page.magnetic_lasso_limits.title",
+            illustration_factory=MagneticLassoLimitsIllustrationWidget,
+            badge_keys=(
+                "help.page.magnetic_lasso_limits.badge_in_view",
+                "help.page.magnetic_lasso_limits.badge_remedy",
+                "help.page.magnetic_lasso_limits.badge_undo",
             ),
         ),
     ]

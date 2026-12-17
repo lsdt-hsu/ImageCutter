@@ -25,6 +25,9 @@ from src.main_window import MainWindow
 from src.widgets import HelpButton
 from src.widgets.help_illustrations import (
     CutterOverviewIllustrationWidget,
+    MagneticLassoBasicIllustrationWidget,
+    MagneticLassoLimitsIllustrationWidget,
+    MagneticLassoPrecisionIllustrationWidget,
     PanOriginIllustrationWidget,
     RadialMenuIllustrationWidget,
     SelectBoxIllustrationWidget,
@@ -120,10 +123,10 @@ class TestHelpWizard(unittest.TestCase):
         self.assertTrue(dlg.btn_next.isVisible())
         self.assertLessEqual(dlg.btn_next.geometry().right(), dlg._footer.width())
 
-        # 跳至「環狀選單」「框選範圍」「Undo / Redo」與「裁切器總覽」分頁並驗證所有語系於 640×480 下皆完整不溢位
+        # 跳至「環狀選單」「框選範圍」「Undo / Redo」「裁切器總覽」與「磁性套索」分頁並驗證所有語系於 640×480 下皆完整不溢位
         for lang in SUPPORTED_LANGUAGES:
             set_language(lang)
-            for page_idx in (4, 5, 6, 7, 8, 9):
+            for page_idx in (4, 5, 6, 7, 8, 9, 10, 11, 12):
                 with self.subTest(lang=lang, page_idx=page_idx):
                     dlg_pg = HelpWizardDialog(initial_page=page_idx)
                     dlg_pg.fit_to_available_rect(avail_640)
@@ -151,16 +154,16 @@ class TestHelpWizard(unittest.TestCase):
         dlg.show()
         self.app.processEvents()
 
-        self.assertEqual(dlg.page_count, 10)
+        self.assertEqual(dlg.page_count, 13)
         self.assertEqual(dlg.current_index, 0)
         self.assertFalse(dlg.btn_prev.isEnabled())
         self.assertEqual(dlg.btn_next.text(), t("help.btn_next"))
-        self.assertEqual(dlg.lbl_step.text(), "1 / 10")
+        self.assertEqual(dlg.lbl_step.text(), "1 / 13")
         self.assertTrue(dlg._illustrations[0].is_animation_active)
         self.assertFalse(dlg._illustrations[1].is_animation_active)
 
         # 按「下一步」逐頁前進至最後一頁
-        for expected_idx in range(1, 10):
+        for expected_idx in range(1, 13):
             dlg.btn_next.click()
             self.app.processEvents()
             self.assertEqual(dlg.current_index, expected_idx)
@@ -168,7 +171,7 @@ class TestHelpWizard(unittest.TestCase):
             for idx, ill in enumerate(dlg._illustrations):
                 self.assertEqual(ill.is_animation_active, idx == expected_idx)
 
-        self.assertEqual(dlg.lbl_step.text(), "10 / 10")
+        self.assertEqual(dlg.lbl_step.text(), "13 / 13")
         self.assertEqual(dlg.btn_next.text(), t("help.btn_done"))
         self.assertTrue(dlg.btn_next.property("done"))
 
@@ -190,14 +193,14 @@ class TestHelpWizard(unittest.TestCase):
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_End, Qt.KeyboardModifier.NoModifier)
         )
-        self.assertEqual(dlg.current_index, 9)
+        self.assertEqual(dlg.current_index, 12)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Home, Qt.KeyboardModifier.NoModifier)
         )
         self.assertEqual(dlg.current_index, 0)
 
         # 末頁按 Enter 完成關閉並停止全部動畫
-        dlg.go_to_page(9)
+        dlg.go_to_page(12)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
         )
@@ -234,6 +237,9 @@ class TestHelpWizard(unittest.TestCase):
                 "cutters_basic",
                 "cutters_freeform",
                 "cutters_smart",
+                "magnetic_lasso_basic",
+                "magnetic_lasso_precision",
+                "magnetic_lasso_limits",
             ],
         )
 
@@ -503,11 +509,162 @@ class TestHelpWizard(unittest.TestCase):
         self.assertEqual(len(covered_ids), len(set(covered_ids)))
         self.assertTrue(set(covered_ids).issubset(set(expected_ids)))
 
+        # 加上磁性套索專屬說明頁後，應完整涵蓋預設註冊之所有裁切器
+        all_pages = create_default_help_pages()
+        if any(p.page_id.startswith("magnetic_lasso_") for p in all_pages):
+            covered_with_lasso = set(covered_ids) | {"magnetic_lasso"}
+            self.assertEqual(covered_with_lasso, set(expected_ids))
+
         self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(3, 0.0), 0)
         self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(3, 0.4), 1)
         self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(3, 0.8), 2)
         self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(2, 0.0), 0)
         self.assertEqual(CutterOverviewIllustrationWidget.sample_active_index(2, 0.6), 1)
+
+    def test_magnetic_lasso_basic_animation_stages_and_cycle_closure(self):
+        # 1. Stage 0: 沿邊自動吸附兩段單調推進
+        s0 = MagneticLassoBasicIllustrationWidget.sample_state_at_cycle(0.0)
+        self.assertEqual(s0.stage, 0)
+        self.assertEqual(s0.amber_seg1_t, 0.0)
+        self.assertFalse(s0.shift_pressed)
+        self.assertFalse(s0.closed)
+
+        prev_t1 = 0.0
+        for step in range(5, 18):
+            st = MagneticLassoBasicIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 0)
+            self.assertGreater(st.amber_seg1_t, prev_t1)
+            prev_t1 = st.amber_seg1_t
+
+        # 2. Stage 1: Shift 按住並拉直線跨區
+        prev_str = 0.0
+        for step in range(39, 52):
+            st = MagneticLassoBasicIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 1)
+            self.assertTrue(st.shift_pressed)
+            self.assertGreater(st.straight_t, prev_str)
+            prev_str = st.straight_t
+
+        # 3. Stage 2: 放開 Shift 靠近起點出現可閉合高亮
+        s2_near = MagneticLassoBasicIllustrationWidget.sample_state_at_cycle(0.71)
+        self.assertEqual(s2_near.stage, 2)
+        self.assertFalse(s2_near.shift_pressed)
+        self.assertTrue(s2_near.hovering_start)
+
+        # 4. Stage 3: 閉合並套用裁切預覽，且週期首尾平滑閉合
+        s3 = MagneticLassoBasicIllustrationWidget.sample_state_at_cycle(0.85)
+        self.assertEqual(s3.stage, 3)
+        self.assertTrue(s3.closed)
+        self.assertGreater(s3.cut_applied_alpha, 0.9)
+
+        s_end = MagneticLassoBasicIllustrationWidget.sample_state_at_cycle(0.9999)
+        self.assertEqual(s_end.stage, s0.stage)
+        self.assertEqual(s_end.closed, s0.closed)
+        self.assertEqual(s_end.cut_applied_alpha, s0.cut_applied_alpha)
+        self.assertEqual(s_end.cursor_norm, s0.cursor_norm)
+
+        # 5. 靜態關鍵幀 (phase=0.0) 落在 Stage 1 同時展示吸附線與 Shift 直線
+        s_default = MagneticLassoBasicIllustrationWidget.sample_state(0.0)
+        self.assertEqual(s_default.stage, 1)
+        self.assertTrue(s_default.shift_pressed)
+        self.assertEqual(s_default.amber_seg2_t, 1.0)
+
+    def test_magnetic_lasso_precision_animation_stages_and_cycle_closure(self):
+        # 1. Stage 0: 開啟精確模式鎖定 >=100% 且倍率單調上升
+        s0 = MagneticLassoPrecisionIllustrationWidget.sample_state_at_cycle(0.0)
+        self.assertEqual(s0.stage, 0)
+        self.assertFalse(s0.precision_on)
+        self.assertFalse(s0.zoom_locked)
+        self.assertEqual(s0.zoom_level, 1.0)
+
+        prev_zoom = 1.0
+        for step in range(9, 28):
+            st = MagneticLassoPrecisionIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 0)
+            self.assertTrue(st.precision_on)
+            self.assertTrue(st.zoom_locked)
+            self.assertGreater(st.zoom_level, prev_zoom)
+            prev_zoom = st.zoom_level
+
+        # 2. Stage 1: 1:1 精細天藍吸附推進
+        prev_prec = 0.0
+        for step in range(29, 56):
+            st = MagneticLassoPrecisionIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 1)
+            self.assertTrue(st.precision_on)
+            self.assertGreater(st.prec_trace_t, prev_prec)
+            prev_prec = st.prec_trace_t
+
+        # 3. Stage 2: 同一次套索混用 Shift 直線
+        s2 = MagneticLassoPrecisionIllustrationWidget.sample_state_at_cycle(0.70)
+        self.assertEqual(s2.stage, 2)
+        self.assertEqual(s2.prec_trace_t, 1.0)
+        self.assertGreater(s2.straight_seg_t, 0.0)
+
+        # 4. Stage 3: 關閉精確僅解除縮放下限，畫面倍率保持不跳動
+        s3 = MagneticLassoPrecisionIllustrationWidget.sample_state_at_cycle(0.84)
+        self.assertEqual(s3.stage, 3)
+        self.assertFalse(s3.precision_on)
+        self.assertFalse(s3.zoom_locked)
+        self.assertAlmostEqual(s3.zoom_level, 2.15, places=5)
+
+        # 5. 週期首尾閉合與靜態關鍵幀
+        s_end = MagneticLassoPrecisionIllustrationWidget.sample_state_at_cycle(0.9999)
+        self.assertEqual(s_end.zoom_level, s0.zoom_level)
+        self.assertEqual(s_end.precision_on, s0.precision_on)
+        self.assertEqual(s_end.prec_trace_t, s0.prec_trace_t)
+
+        s_default = MagneticLassoPrecisionIllustrationWidget.sample_state(0.0)
+        self.assertEqual(s_default.stage, 1)
+        self.assertTrue(s_default.precision_on)
+        self.assertTrue(s_default.zoom_locked)
+
+    def test_magnetic_lasso_limits_animation_stages_and_cycle_closure(self):
+        # 1. Stage 0: 錨點在視窗內正常吸附
+        s0 = MagneticLassoLimitsIllustrationWidget.sample_state_at_cycle(0.0)
+        self.assertEqual(s0.stage, 0)
+        self.assertTrue(s0.snapping_ok)
+        self.assertFalse(s0.paused_warning)
+
+        # 2. Stage 1: 平移導致前錨點 A3 離開視窗左緣 -> 立即暫停並警告
+        s1_paused = MagneticLassoLimitsIllustrationWidget.sample_state_at_cycle(0.38)
+        self.assertEqual(s1_paused.stage, 1)
+        vp_l, _ = MagneticLassoLimitsIllustrationWidget.vp_bounds(s1_paused.viewport_x)
+        self.assertGreater(vp_l, MagneticLassoLimitsIllustrationWidget.ANCHOR_XS[2])
+        self.assertFalse(s1_paused.snapping_ok)
+        self.assertTrue(s1_paused.paused_warning)
+
+        # 3. Stage 2: A3 在視窗內而起點在視窗外時按 Enter -> 拒絕閉合並提示
+        s2_block = MagneticLassoLimitsIllustrationWidget.sample_state_at_cycle(0.64)
+        self.assertEqual(s2_block.stage, 2)
+        vp_l2, vp_r2 = MagneticLassoLimitsIllustrationWidget.vp_bounds(s2_block.viewport_x)
+        self.assertGreater(vp_l2, MagneticLassoLimitsIllustrationWidget.ANCHOR_XS[0])
+        self.assertTrue(vp_l2 <= MagneticLassoLimitsIllustrationWidget.ANCHOR_XS[2] <= vp_r2)
+        self.assertEqual(s2_block.key_pressed, "Enter")
+        self.assertTrue(s2_block.close_blocked_warning)
+
+        # 4. Stage 3: 按 Backspace 退回至視窗外之 A2 -> 自動左移將 A2 置中回視窗並恢復吸附
+        s3_back = MagneticLassoLimitsIllustrationWidget.sample_state_at_cycle(0.78)
+        self.assertEqual(s3_back.stage, 3)
+        self.assertEqual(s3_back.key_pressed, "Backspace")
+        self.assertEqual(s3_back.anchor_count, 2)
+        self.assertFalse(s3_back.snapping_ok)
+
+        s3_centered = MagneticLassoLimitsIllustrationWidget.sample_state_at_cycle(0.92)
+        self.assertEqual(s3_centered.stage, 3)
+        vp_l3, vp_r3 = MagneticLassoLimitsIllustrationWidget.vp_bounds(s3_centered.viewport_x)
+        self.assertTrue(vp_l3 <= MagneticLassoLimitsIllustrationWidget.ANCHOR_XS[1] <= vp_r3)
+        self.assertTrue(s3_centered.snapping_ok)
+
+        # 5. 週期首尾閉合與靜態關鍵幀 (phase=0.0 呈現前錨點出界暫停)
+        s_end = MagneticLassoLimitsIllustrationWidget.sample_state_at_cycle(0.9999)
+        self.assertAlmostEqual(s_end.viewport_x, s0.viewport_x, places=3)
+        self.assertEqual(s_end.anchor_count, s0.anchor_count)
+        self.assertEqual(s_end.snapping_ok, s0.snapping_ok)
+
+        s_default = MagneticLassoLimitsIllustrationWidget.sample_state(0.0)
+        self.assertEqual(s_default.stage, 1)
+        self.assertTrue(s_default.paused_warning)
 
     def test_main_window_help_button_and_f1_preserve_tool_draft(self):
         settings = _make_settings(ui_mode=UI_MODE_STANDARD)
