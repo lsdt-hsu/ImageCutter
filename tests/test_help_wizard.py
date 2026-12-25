@@ -28,6 +28,8 @@ from src.widgets.help_illustrations import (
     MagneticLassoBasicIllustrationWidget,
     MagneticLassoLimitsIllustrationWidget,
     MagneticLassoPrecisionIllustrationWidget,
+    MaskColorAdvancedIllustrationWidget,
+    MaskColorPaletteIllustrationWidget,
     PanOriginIllustrationWidget,
     RadialMenuIllustrationWidget,
     SelectBoxIllustrationWidget,
@@ -123,10 +125,10 @@ class TestHelpWizard(unittest.TestCase):
         self.assertTrue(dlg.btn_next.isVisible())
         self.assertLessEqual(dlg.btn_next.geometry().right(), dlg._footer.width())
 
-        # 跳至「環狀選單」「框選範圍」「Undo / Redo」「裁切器總覽」與「磁性套索」分頁並驗證所有語系於 640×480 下皆完整不溢位
+        # 跳至「遮罩色」「環狀選單」「框選範圍」「Undo / Redo」「裁切器總覽」與「磁性套索」分頁並驗證所有語系於 640×480 下皆完整不溢位
         for lang in SUPPORTED_LANGUAGES:
             set_language(lang)
-            for page_idx in (4, 5, 6, 7, 8, 9, 10, 11, 12):
+            for page_idx in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
                 with self.subTest(lang=lang, page_idx=page_idx):
                     dlg_pg = HelpWizardDialog(initial_page=page_idx)
                     dlg_pg.fit_to_available_rect(avail_640)
@@ -154,16 +156,16 @@ class TestHelpWizard(unittest.TestCase):
         dlg.show()
         self.app.processEvents()
 
-        self.assertEqual(dlg.page_count, 13)
+        self.assertEqual(dlg.page_count, 15)
         self.assertEqual(dlg.current_index, 0)
         self.assertFalse(dlg.btn_prev.isEnabled())
         self.assertEqual(dlg.btn_next.text(), t("help.btn_next"))
-        self.assertEqual(dlg.lbl_step.text(), "1 / 13")
+        self.assertEqual(dlg.lbl_step.text(), "1 / 15")
         self.assertTrue(dlg._illustrations[0].is_animation_active)
         self.assertFalse(dlg._illustrations[1].is_animation_active)
 
         # 按「下一步」逐頁前進至最後一頁
-        for expected_idx in range(1, 13):
+        for expected_idx in range(1, 15):
             dlg.btn_next.click()
             self.app.processEvents()
             self.assertEqual(dlg.current_index, expected_idx)
@@ -171,7 +173,7 @@ class TestHelpWizard(unittest.TestCase):
             for idx, ill in enumerate(dlg._illustrations):
                 self.assertEqual(ill.is_animation_active, idx == expected_idx)
 
-        self.assertEqual(dlg.lbl_step.text(), "13 / 13")
+        self.assertEqual(dlg.lbl_step.text(), "15 / 15")
         self.assertEqual(dlg.btn_next.text(), t("help.btn_done"))
         self.assertTrue(dlg.btn_next.property("done"))
 
@@ -193,14 +195,14 @@ class TestHelpWizard(unittest.TestCase):
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_End, Qt.KeyboardModifier.NoModifier)
         )
-        self.assertEqual(dlg.current_index, 12)
+        self.assertEqual(dlg.current_index, 14)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Home, Qt.KeyboardModifier.NoModifier)
         )
         self.assertEqual(dlg.current_index, 0)
 
         # 末頁按 Enter 完成關閉並停止全部動畫
-        dlg.go_to_page(12)
+        dlg.go_to_page(14)
         QApplication.sendEvent(
             dlg, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
         )
@@ -231,6 +233,8 @@ class TestHelpWizard(unittest.TestCase):
                 "zoom",
                 "pan_drag",
                 "pan_origin",
+                "mask_color_palette",
+                "mask_color_advanced",
                 "radial_menu",
                 "select_box",
                 "undo_redo",
@@ -665,6 +669,88 @@ class TestHelpWizard(unittest.TestCase):
         s_default = MagneticLassoLimitsIllustrationWidget.sample_state(0.0)
         self.assertEqual(s_default.stage, 1)
         self.assertTrue(s_default.paused_warning)
+
+    def test_mask_color_palette_animation_stages_and_cycle_closure(self):
+        # 1. Stage 0: 不透明度單調上升至 153，尚未存入自訂色
+        prev_alpha = -1
+        for step in range(0, 29):
+            st = MaskColorPaletteIllustrationWidget.sample_state_at_cycle(step / 100.0)
+            self.assertEqual(st.stage, 0)
+            self.assertGreaterEqual(st.alpha, prev_alpha)
+            self.assertFalse(st.custom_slot0_saved)
+            self.assertFalse(st.similar_visible)
+            prev_alpha = st.alpha
+        self.assertEqual(prev_alpha, 153)
+
+        # 2. Stage 1: 右鍵點擊寫入自訂色槽位 0
+        s1_before = MaskColorPaletteIllustrationWidget.sample_state_at_cycle(0.45)
+        self.assertEqual(s1_before.stage, 1)
+        self.assertEqual(s1_before.mouse_highlight, "right")
+        self.assertFalse(s1_before.custom_slot0_saved)
+        s1_after = MaskColorPaletteIllustrationWidget.sample_state_at_cycle(0.50)
+        self.assertEqual(s1_after.stage, 1)
+        self.assertTrue(s1_after.custom_slot0_saved)
+
+        # 3. Stage 2: 近似色提醒出現並於點擊改用後歸位
+        s2_warn = MaskColorPaletteIllustrationWidget.sample_state_at_cycle(0.72)
+        self.assertEqual(s2_warn.stage, 2)
+        self.assertTrue(s2_warn.similar_visible)
+        self.assertFalse(s2_warn.snapped_to_similar)
+        s2_done = MaskColorPaletteIllustrationWidget.sample_state_at_cycle(0.88)
+        self.assertEqual(s2_done.stage, 2)
+        self.assertFalse(s2_done.similar_visible)
+        self.assertTrue(s2_done.snapped_to_similar)
+        self.assertEqual(s2_done.alpha, 153)
+
+        # 4. 週期首尾閉合與 phase=0.0 靜態關鍵幀
+        s0 = MaskColorPaletteIllustrationWidget.sample_state_at_cycle(0.0)
+        s_end = MaskColorPaletteIllustrationWidget.sample_state_at_cycle(0.9999)
+        self.assertEqual(s_end.alpha, s0.alpha)
+        self.assertEqual(s_end.custom_slot0_saved, s0.custom_slot0_saved)
+        self.assertEqual(s_end.similar_visible, s0.similar_visible)
+
+        s_default = MaskColorPaletteIllustrationWidget.sample_state(0.0)
+        self.assertTrue(s_default.custom_slot0_saved)
+        self.assertTrue(s_default.similar_visible)
+
+    def test_mask_color_advanced_animation_stages_and_cycle_closure(self):
+        # 1. Stage 0: 畫布內 1×1 含透明取色
+        s0 = MaskColorAdvancedIllustrationWidget.sample_state_at_cycle(0.0)
+        self.assertEqual(s0.stage, 0)
+        self.assertEqual(s0.pick_scope, "canvas")
+        self.assertFalse(s0.outside_window)
+        self.assertEqual(s0.sampled_hex, "#a038bdf8")
+
+        # 2. Stage 1: 拖出視窗外取全螢幕 RGB 色
+        s1_in = MaskColorAdvancedIllustrationWidget.sample_state_at_cycle(0.42)
+        self.assertEqual(s1_in.stage, 1)
+        self.assertEqual(s1_in.pick_scope, "screen")
+        self.assertIsNotNone(s1_in.drag_origin)
+        s1_out = MaskColorAdvancedIllustrationWidget.sample_state_at_cycle(0.62)
+        self.assertEqual(s1_out.stage, 1)
+        self.assertTrue(s1_out.outside_window)
+        self.assertEqual(s1_out.sampled_hex, "#fff97316")
+
+        # 3. Stage 2: 半透明合成切換並強調不支援透明格式降級
+        s2_rep = MaskColorAdvancedIllustrationWidget.sample_state_at_cycle(0.76)
+        self.assertEqual(s2_rep.stage, 2)
+        self.assertEqual(s2_rep.active_blend, "replace")
+        self.assertEqual(s2_rep.format_highlight, "opaque")
+        s2_ovr = MaskColorAdvancedIllustrationWidget.sample_state_at_cycle(0.88)
+        self.assertEqual(s2_ovr.stage, 2)
+        self.assertEqual(s2_ovr.active_blend, "overlay")
+        self.assertEqual(s2_ovr.format_highlight, "opaque")
+
+        # 4. 週期首尾閉合與 phase=0.0 靜態關鍵幀
+        s_end = MaskColorAdvancedIllustrationWidget.sample_state_at_cycle(0.9999)
+        self.assertEqual(s_end.pick_scope, s0.pick_scope)
+        self.assertEqual(s_end.outside_window, s0.outside_window)
+        self.assertAlmostEqual(s_end.cursor_pos[0], s0.cursor_pos[0], places=1)
+        self.assertAlmostEqual(s_end.cursor_pos[1], s0.cursor_pos[1], places=1)
+
+        s_default = MaskColorAdvancedIllustrationWidget.sample_state(0.0)
+        self.assertEqual(s_default.stage, 0)
+        self.assertFalse(s_default.outside_window)
 
     def test_main_window_help_button_and_f1_preserve_tool_draft(self):
         settings = _make_settings(ui_mode=UI_MODE_STANDARD)

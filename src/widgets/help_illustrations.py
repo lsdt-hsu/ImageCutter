@@ -21,6 +21,7 @@ from src.constants import (
     CHECKERBOARD_COLOR_DARK,
     CHECKERBOARD_COLOR_LIGHT,
     CROP_BORDER_DASH_PATTERN,
+    MASK_BASIC_PALETTE_20,
     PAN_ORIGIN_DEADZONE_RADIUS,
 )
 from src.cutters import create_default_cutter_registry
@@ -4604,5 +4605,966 @@ class MagneticLassoLimitsIllustrationWidget(HelpIllustrationWidget):
             QRectF(status_bar.x() + 10.0, status_bar.y(), txt_w, status_bar.height()),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             st_text,
+        )
+        painter.restore()
+
+
+# --- 遮罩色對話框（第 1 頁：色盤、斜切預覽與近似色提醒；第 2 頁：取色、半透明合成與格式降級） ---
+
+
+def _draw_mini_split_swatch(
+    painter: QPainter,
+    rect: QRectF,
+    color: str | QColor,
+    *,
+    corner_radius: float = 3.0,
+    tile: float = 4.0,
+    selected: bool = False,
+) -> None:
+    """以左下至右上斜線繪製斜切雙半格（左上純色、右下棋盤格＋含 Alpha 色）。"""
+    c = QColor(color)
+    opaque = QColor(c.red(), c.green(), c.blue(), 255)
+
+    painter.save()
+    clip = QPainterPath()
+    clip.addRoundedRect(rect, corner_radius, corner_radius)
+    painter.setClipPath(clip)
+
+    # 左上：不透明純色
+    top_left = QPolygonF([rect.topLeft(), rect.topRight(), rect.bottomLeft()])
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(opaque)
+    painter.drawPolygon(top_left)
+
+    # 右下：棋盤格 + 含 Alpha 顏色
+    bottom_right = QPolygonF([rect.topRight(), rect.bottomRight(), rect.bottomLeft()])
+    br_clip = QPainterPath()
+    br_clip.addPolygon(bottom_right)
+    painter.setClipPath(br_clip, Qt.ClipOperation.IntersectClip)
+
+    painter.fillRect(rect, QColor(CHECKERBOARD_COLOR_LIGHT))
+    dark = QColor(CHECKERBOARD_COLOR_DARK)
+    y = rect.y()
+    row = 0
+    while y < rect.bottom():
+        x = rect.x()
+        col = 0
+        while x < rect.right():
+            if (row + col) % 2 == 1:
+                painter.fillRect(QRectF(x, y, tile, tile), dark)
+            x += tile
+            col += 1
+        y += tile
+        row += 1
+    painter.fillRect(rect, c)
+    painter.restore()
+
+    painter.save()
+    painter.setPen(QPen(QColor("#f8fafc" if selected else "#475569"), 1.6 if selected else 1.0))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(rect, corner_radius, corner_radius)
+    painter.restore()
+
+
+@dataclass(frozen=True)
+class _MaskColorPaletteAnimState:
+    stage: int
+    alpha: int
+    custom_slot0_saved: bool
+    similar_visible: bool
+    snapped_to_similar: bool
+    cursor_pos: tuple[float, float]
+    click_pulse: float
+    mouse_highlight: str  # "none" | "left" | "right"
+
+
+class MaskColorPaletteIllustrationWidget(HelpIllustrationWidget):
+    """遮罩色說明第 1 頁：入口、斜切雙半格、自訂／最近使用色與近似色提醒。"""
+
+    _PHASE_OFFSET = 0.72
+    _SLIDER_X0 = 472.0
+    _SLIDER_X1 = 602.0
+    _SLIDER_Y = 178.0
+    _CUSTOM_SLOT0_PT = (263.0, 179.0)
+    _USE_SIMILAR_PT = (485.0, 294.0)
+
+    def __init__(self, parent=None):
+        super().__init__(parent, cycle_sec=8.4)
+
+    @classmethod
+    def sample_state_at_cycle(cls, t_cycle: float) -> _MaskColorPaletteAnimState:
+        """依正規化週期進度 [0, 1) 回傳遮罩色色盤頁動畫狀態（純函式，便於單元測試）。"""
+        t_val = float(t_cycle) % 1.0
+        sx0, sx1, sy = cls._SLIDER_X0, cls._SLIDER_X1, cls._SLIDER_Y
+        c0x, c0y = cls._CUSTOM_SLOT0_PT
+        usx, usy = cls._USE_SIMILAR_PT
+
+        # Stage 0 (0.00..0.34): 不透明度由 0 平順滑至 153 (#994F46E5)
+        if t_val < 0.34:
+            if t_val < 0.28:
+                u = _smoothstep(t_val / 0.28)
+            else:
+                u = 1.0
+            alpha = int(round(153.0 * u))
+            cur_x = sx0 + (sx1 - sx0) * (alpha / 255.0)
+            return _MaskColorPaletteAnimState(
+                stage=0,
+                alpha=alpha,
+                custom_slot0_saved=False,
+                similar_visible=False,
+                snapped_to_similar=False,
+                cursor_pos=(cur_x, sy),
+                click_pulse=0.0,
+                mouse_highlight="left" if t_val < 0.28 else "none",
+            )
+
+        # Stage 1 (0.34..0.64): 游標移至自訂色第 1 格並右鍵寫入 #994F46E5
+        if t_val < 0.64:
+            start_x = sx0 + (sx1 - sx0) * (153.0 / 255.0)
+            if t_val < 0.44:
+                s = _smoothstep((t_val - 0.34) / 0.10)
+                cur = (start_x + (c0x - start_x) * s, sy + (c0y - sy) * s)
+                return _MaskColorPaletteAnimState(
+                    stage=1,
+                    alpha=153,
+                    custom_slot0_saved=False,
+                    similar_visible=False,
+                    snapped_to_similar=False,
+                    cursor_pos=cur,
+                    click_pulse=0.0,
+                    mouse_highlight="none",
+                )
+            if t_val < 0.52:
+                pulse = (t_val - 0.44) / 0.08
+                return _MaskColorPaletteAnimState(
+                    stage=1,
+                    alpha=153,
+                    custom_slot0_saved=(t_val >= 0.48),
+                    similar_visible=False,
+                    snapped_to_similar=False,
+                    cursor_pos=(c0x, c0y),
+                    click_pulse=pulse,
+                    mouse_highlight="right",
+                )
+            return _MaskColorPaletteAnimState(
+                stage=1,
+                alpha=153,
+                custom_slot0_saved=True,
+                similar_visible=False,
+                snapped_to_similar=False,
+                cursor_pos=(c0x, c0y),
+                click_pulse=0.0,
+                mouse_highlight="none",
+            )
+
+        # Stage 2 (0.64..0.96): 微調至近似色 #9E534AE9 -> 底部提醒 -> 點擊改用此色還原 #994F46E5
+        if t_val < 0.96:
+            if t_val < 0.80:
+                s = _smoothstep((t_val - 0.64) / 0.16)
+                cur = (c0x + (usx - c0x) * s, c0y + (usy - c0y) * s)
+                return _MaskColorPaletteAnimState(
+                    stage=2,
+                    alpha=158,
+                    custom_slot0_saved=True,
+                    similar_visible=True,
+                    snapped_to_similar=False,
+                    cursor_pos=cur,
+                    click_pulse=0.0,
+                    mouse_highlight="none",
+                )
+            if t_val < 0.86:
+                pulse = (t_val - 0.80) / 0.06
+                snapped = t_val >= 0.84
+                return _MaskColorPaletteAnimState(
+                    stage=2,
+                    alpha=153 if snapped else 158,
+                    custom_slot0_saved=True,
+                    similar_visible=not snapped,
+                    snapped_to_similar=snapped,
+                    cursor_pos=(usx, usy),
+                    click_pulse=pulse,
+                    mouse_highlight="left",
+                )
+            return _MaskColorPaletteAnimState(
+                stage=2,
+                alpha=153,
+                custom_slot0_saved=True,
+                similar_visible=False,
+                snapped_to_similar=True,
+                cursor_pos=(usx, usy),
+                click_pulse=0.0,
+                mouse_highlight="none",
+            )
+
+        # 0.96..1.00: 平順歸零銜接回 Stage 0
+        s = _smoothstep((t_val - 0.96) / 0.04)
+        alpha = int(round(153.0 * (1.0 - s)))
+        cur = (usx + (sx0 - usx) * s, usy + (sy - usy) * s)
+        return _MaskColorPaletteAnimState(
+            stage=0,
+            alpha=alpha,
+            custom_slot0_saved=False,
+            similar_visible=False,
+            snapped_to_similar=False,
+            cursor_pos=cur,
+            click_pulse=0.0,
+            mouse_highlight="none",
+        )
+
+    @classmethod
+    def sample_state(cls, phase: float) -> _MaskColorPaletteAnimState:
+        """以預設靜態關鍵幀偏移回傳狀態（phase=0.0 清晰呈現已存自訂色與底部近似色提醒）。"""
+        return cls.sample_state_at_cycle((float(phase) + cls._PHASE_OFFSET) % 1.0)
+
+    def _draw_current_hex_color(self, state: _MaskColorPaletteAnimState) -> tuple[QColor, str]:
+        if state.similar_visible:
+            c = QColor(0x53, 0x4A, 0xE9, state.alpha)
+        else:
+            c = QColor(0x4F, 0x46, 0xE5, state.alpha)
+        return c, f"#{c.alpha():02X}{c.red():02X}{c.green():02X}{c.blue():02X}"
+
+    def _draw_info_card(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        *,
+        title_key: str,
+        desc_key: str,
+        accent: str,
+        active: bool,
+    ) -> None:
+        draw_rounded_card(
+            painter,
+            rect,
+            "#1e293b" if active else "#111827",
+            accent if active else "#334155",
+            radius=11.0,
+            border_width=1.7 if active else 1.2,
+        )
+        painter.save()
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(11.6, bold=True))
+        painter.drawText(
+            QRectF(rect.x() + 56.0, rect.y() + 10.0, rect.width() - 64.0, 24.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t(title_key),
+        )
+        painter.setPen(QColor("#cbd5e1"))
+        painter.setFont(_make_font(10.0, bold=False))
+        painter.drawText(
+            QRectF(rect.x() + 56.0, rect.y() + 34.0, rect.width() - 64.0, rect.height() - 42.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
+            t(desc_key),
+        )
+        painter.restore()
+
+    def draw_scene(self, painter: QPainter, phase: float) -> None:
+        state = self.sample_state(phase)
+        cur_color, cur_hex = self._draw_current_hex_color(state)
+
+        # === 左欄 3 張重點卡 ===
+        c1 = QRectF(18.0, 16.0, 206.0, 96.0)
+        self._draw_info_card(
+            painter,
+            c1,
+            title_key="help.page.mask_color_palette.card_entry_title",
+            desc_key="help.page.mask_color_palette.card_entry_desc",
+            accent="#6366f1",
+            active=(state.stage == 0),
+        )
+        # Card 1 圖示：迷你工具列縮影（斜切色塊 + ⚙ + ?）與放大斜切預覽
+        _draw_mini_split_swatch(painter, QRectF(28.0, 28.0, 36.0, 36.0), cur_color, corner_radius=5.0, tile=5.0, selected=True)
+        tb_rect = QRectF(26.0, 74.0, 42.0, 22.0)
+        draw_rounded_card(painter, tb_rect, "#0f172a", "#475569", radius=5.0, border_width=1.0)
+        _draw_mini_split_swatch(painter, QRectF(30.0, 78.0, 12.0, 14.0), cur_color, corner_radius=2.0, tile=2.5)
+        painter.save()
+        painter.setPen(QColor("#cbd5e1"))
+        painter.setFont(_make_font(10.0, bold=True))
+        painter.drawText(QRectF(43.0, 75.0, 11.0, 20.0), Qt.AlignmentFlag.AlignCenter, "⚙")
+        painter.drawText(QRectF(55.0, 75.0, 11.0, 20.0), Qt.AlignmentFlag.AlignCenter, "?")
+        painter.restore()
+
+        c2 = QRectF(18.0, 122.0, 206.0, 96.0)
+        self._draw_info_card(
+            painter,
+            c2,
+            title_key="help.page.mask_color_palette.card_custom_title",
+            desc_key="help.page.mask_color_palette.card_custom_desc",
+            accent="#38bdf8",
+            active=(state.stage == 1),
+        )
+        draw_mouse_diagram(
+            painter,
+            QRectF(29.0, 141.0, 34.0, 54.0),
+            highlight=state.mouse_highlight if state.stage in (1, 2) else "none",
+            accent="#38bdf8" if state.mouse_highlight == "right" else "#f59e0b",
+        )
+
+        c3 = QRectF(18.0, 228.0, 206.0, 96.0)
+        self._draw_info_card(
+            painter,
+            c3,
+            title_key="help.page.mask_color_palette.card_similar_title",
+            desc_key="help.page.mask_color_palette.card_similar_desc",
+            accent="#f59e0b",
+            active=(state.stage == 2),
+        )
+        draw_step_circle(painter, QPointF(46.0, 276.0), "≈", "#d97706", radius=16.0)
+
+        # === 右欄擬真迷你 MaskColorDialog ===
+        dlg_rect = QRectF(236.0, 16.0, 386.0, 308.0)
+        draw_rounded_card(painter, dlg_rect, "#0f172a", "#475569", radius=12.0, border_width=1.5)
+
+        # 標題列
+        title_bar = QRectF(237.0, 17.0, 384.0, 24.0)
+        painter.save()
+        title_clip = QPainterPath()
+        title_clip.addRoundedRect(dlg_rect.adjusted(1.0, 1.0, -1.0, -1.0), 11.0, 11.0)
+        painter.setClipPath(title_clip)
+        painter.fillRect(title_bar, QColor("#1e293b"))
+        painter.restore()
+        _draw_mini_split_swatch(painter, QRectF(246.0, 22.0, 14.0, 14.0), cur_color, corner_radius=2.5, tile=3.0)
+        painter.save()
+        painter.setPen(QColor("#f1f5f9"))
+        painter.setFont(_make_font(10.5, bold=True))
+        painter.drawText(
+            QRectF(266.0, 17.0, 280.0, 24.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t("mask_color.dialog_title"),
+        )
+        painter.setPen(QColor("#94a3b8"))
+        painter.setFont(_make_font(11.0, bold=False))
+        painter.drawText(QRectF(598.0, 17.0, 18.0, 24.0), Qt.AlignmentFlag.AlignCenter, "×")
+        painter.restore()
+
+        # 左半面板：基本色 / 自訂色 / 最近使用色
+        left_p = QRectF(246.0, 48.0, 178.0, 218.0)
+        draw_rounded_card(painter, left_p, "#1e293b", "#334155", radius=8.0, border_width=1.1)
+
+        painter.save()
+        painter.setPen(QColor("#e2e8f0"))
+        painter.setFont(_make_font(9.5, bold=True))
+        painter.drawText(QRectF(254.0, 54.0, 160.0, 16.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t("mask_color.basic_colors"))
+        painter.restore()
+
+        # 全透明白高格 + 2×10 經典純色
+        _draw_mini_split_swatch(painter, QRectF(254.0, 74.0, 18.0, 31.0), "#00ffffff", corner_radius=3.0, tile=3.0)
+        for idx, hx in enumerate(MASK_BASIC_PALETTE_20):
+            r, col = divmod(idx, 10)
+            sw_r = QRectF(276.0 + col * 14.0, 74.0 + r * 16.0, 12.0, 14.0)
+            painter.save()
+            painter.setPen(QPen(QColor("#475569"), 0.8))
+            painter.setBrush(QColor(hx))
+            painter.drawRoundedRect(sw_r, 2.0, 2.0)
+            painter.restore()
+
+        # 自訂色 1×8
+        painter.save()
+        painter.setPen(QColor("#e2e8f0"))
+        painter.setFont(_make_font(9.5, bold=True))
+        painter.drawText(QRectF(254.0, 148.0, 100.0, 16.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t("mask_color.custom_colors"))
+        painter.restore()
+        for idx in range(8):
+            sw_r = QRectF(254.0 + idx * 20.5, 170.0, 18.0, 18.0)
+            col_val = "#994f46e5" if (idx == 0 and state.custom_slot0_saved) else "#ffffffff"
+            is_sel = (idx == 0 and (state.stage == 1 or state.snapped_to_similar))
+            _draw_mini_split_swatch(painter, sw_r, col_val, corner_radius=3.0, tile=3.2, selected=is_sel)
+
+        # 最近使用色 1×8
+        painter.save()
+        painter.setPen(QColor("#e2e8f0"))
+        painter.setFont(_make_font(9.5, bold=True))
+        painter.drawText(QRectF(254.0, 200.0, 120.0, 16.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t("mask_color.recent_colors"))
+        painter.restore()
+        sample_recents = ("#80ef4444", "#cc10b981", "#66f59e0b")
+        for idx in range(8):
+            sw_r = QRectF(254.0 + idx * 20.5, 222.0, 18.0, 18.0)
+            if idx < len(sample_recents):
+                _draw_mini_split_swatch(painter, sw_r, sample_recents[idx], corner_radius=3.0, tile=3.2)
+            else:
+                draw_rounded_card(painter, sw_r, "#0f172a", "#334155", radius=3.0, border_width=0.9)
+
+        # 右半面板：SV 方塊、色相條、放大斜切當前色、吸色按鈕、不透明度滑桿、#AARRGGBB
+        right_p = QRectF(432.0, 48.0, 180.0, 218.0)
+        draw_rounded_card(painter, right_p, "#1e293b", "#334155", radius=8.0, border_width=1.1)
+
+        # 迷你 SV 方塊
+        sv_rect = QRectF(442.0, 58.0, 74.0, 74.0)
+        painter.save()
+        sv_clip = QPainterPath()
+        sv_clip.addRoundedRect(sv_rect, 4.0, 4.0)
+        painter.setClipPath(sv_clip)
+        grad_h = QLinearGradient(sv_rect.left(), 0.0, sv_rect.right(), 0.0)
+        grad_h.setColorAt(0.0, QColor("#ffffff"))
+        grad_h.setColorAt(1.0, QColor("#4f46e5"))
+        painter.fillRect(sv_rect, QBrush(grad_h))
+        grad_v = QLinearGradient(0.0, sv_rect.top(), 0.0, sv_rect.bottom())
+        grad_v.setColorAt(0.0, QColor(0, 0, 0, 0))
+        grad_v.setColorAt(1.0, QColor(0, 0, 0, 255))
+        painter.fillRect(sv_rect, QBrush(grad_v))
+        painter.restore()
+        painter.save()
+        painter.setPen(QPen(QColor("#ffffff"), 1.5))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPointF(sv_rect.x() + 50.0, sv_rect.y() + 18.0), 4.0, 4.0)
+        painter.setPen(QPen(QColor("#475569"), 1.0))
+        painter.drawRoundedRect(sv_rect, 4.0, 4.0)
+        painter.restore()
+
+        # 迷你色相條
+        hue_rect = QRectF(522.0, 58.0, 12.0, 74.0)
+        painter.save()
+        hue_clip = QPainterPath()
+        hue_clip.addRoundedRect(hue_rect, 3.0, 3.0)
+        painter.setClipPath(hue_clip)
+        h_grad = QLinearGradient(0.0, hue_rect.top(), 0.0, hue_rect.bottom())
+        for stop, col_h in (
+            (0.0, "#ff0000"),
+            (0.17, "#ffff00"),
+            (0.33, "#00ff00"),
+            (0.50, "#00ffff"),
+            (0.67, "#0000ff"),
+            (0.83, "#ff00ff"),
+            (1.0, "#ff0000"),
+        ):
+            h_grad.setColorAt(stop, QColor(col_h))
+        painter.fillRect(hue_rect, QBrush(h_grad))
+        painter.restore()
+        painter.save()
+        painter.setPen(QPen(QColor("#ffffff"), 1.4))
+        painter.drawLine(QPointF(hue_rect.left(), hue_rect.y() + 50.0), QPointF(hue_rect.right(), hue_rect.y() + 50.0))
+        painter.restore()
+
+        # 放大當前色斜切方格 + 「擷取顏色」按鈕
+        _draw_mini_split_swatch(painter, QRectF(542.0, 58.0, 60.0, 44.0), cur_color, corner_radius=6.0, tile=5.5, selected=True)
+        pick_btn = QRectF(542.0, 108.0, 60.0, 24.0)
+        draw_rounded_card(painter, pick_btn, "#334155", "#475569", radius=5.0, border_width=1.0)
+        painter.save()
+        painter.setPen(QColor("#e2e8f0"))
+        painter.setFont(_make_font(8.8, bold=True))
+        painter.drawText(pick_btn, Qt.AlignmentFlag.AlignCenter, t("mask_color.pick_screen_btn"))
+        painter.restore()
+
+        # 不透明度滑桿
+        painter.save()
+        painter.setPen(QColor("#cbd5e1"))
+        painter.setFont(_make_font(9.2, bold=True))
+        painter.drawText(QRectF(442.0, 146.0, 120.0, 16.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, t("mask_color.opacity"))
+        painter.setPen(QColor("#f8fafc"))
+        painter.drawText(QRectF(560.0, 146.0, 42.0, 16.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{state.alpha}")
+        painter.restore()
+
+        sl_rect = QRectF(self._SLIDER_X0 - 30.0, self._SLIDER_Y - 7.0, 160.0, 14.0)
+        painter.save()
+        sl_clip = QPainterPath()
+        sl_clip.addRoundedRect(sl_rect, 4.0, 4.0)
+        painter.setClipPath(sl_clip)
+        painter.fillRect(sl_rect, QColor(CHECKERBOARD_COLOR_LIGHT))
+        dark = QColor(CHECKERBOARD_COLOR_DARK)
+        sx = sl_rect.x()
+        ci = 0
+        while sx < sl_rect.right():
+            painter.fillRect(QRectF(sx, sl_rect.y() + (7.0 if ci % 2 else 0.0), 5.0, 7.0), dark)
+            sx += 5.0
+            ci += 1
+        a_grad = QLinearGradient(sl_rect.left(), 0.0, sl_rect.right(), 0.0)
+        a_grad.setColorAt(0.0, QColor(0x4F, 0x46, 0xE5, 0))
+        a_grad.setColorAt(1.0, QColor(0x4F, 0x46, 0xE5, 255))
+        painter.fillRect(sl_rect, QBrush(a_grad))
+        painter.restore()
+        painter.save()
+        painter.setPen(QPen(QColor("#475569"), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(sl_rect, 4.0, 4.0)
+        knob_x = sl_rect.left() + (state.alpha / 255.0) * sl_rect.width()
+        painter.setPen(QPen(QColor("#0f172a"), 3.0))
+        painter.drawLine(QPointF(knob_x, sl_rect.top() - 1.0), QPointF(knob_x, sl_rect.bottom() + 1.0))
+        painter.setPen(QPen(QColor("#ffffff"), 1.6))
+        painter.drawLine(QPointF(knob_x, sl_rect.top() - 1.0), QPointF(knob_x, sl_rect.bottom() + 1.0))
+        painter.restore()
+
+        # ARGB 數值欄
+        hex_box = QRectF(442.0, 206.0, 160.0, 24.0)
+        draw_rounded_card(painter, hex_box, "#0f172a", "#6366f1" if state.stage == 2 else "#475569", radius=4.0, border_width=1.1)
+        painter.save()
+        painter.setPen(QColor("#94a3b8"))
+        painter.setFont(_make_font(9.0, bold=True))
+        painter.drawText(QRectF(448.0, 206.0, 38.0, 24.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "ARGB")
+        painter.setPen(QColor("#fef3c7" if state.similar_visible else "#f8fafc"))
+        painter.setFont(_make_font(10.0, bold=True))
+        painter.drawText(QRectF(488.0, 206.0, 108.0, 24.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, cur_hex)
+        painter.restore()
+
+        # 底部半透明模式小標籤（固定顯示避免錯位）
+        m_rep = QRectF(442.0, 238.0, 77.0, 20.0)
+        m_ovr = QRectF(525.0, 238.0, 77.0, 20.0)
+        draw_rounded_card(painter, m_rep, "#4f46e5", "#818cf8", radius=4.0, border_width=1.0)
+        draw_rounded_card(painter, m_ovr, "#0f172a", "#475569", radius=4.0, border_width=1.0)
+        painter.save()
+        painter.setPen(QColor("#ffffff"))
+        painter.setFont(_make_font(8.8, bold=True))
+        painter.drawText(m_rep, Qt.AlignmentFlag.AlignCenter, t("mask_color.blend_replace"))
+        painter.setPen(QColor("#cbd5e1"))
+        painter.drawText(m_ovr, Qt.AlignmentFlag.AlignCenter, t("mask_color.blend_overlay"))
+        painter.restore()
+
+        # === 底部固定預留區：左側近似色警告條 + 右側取消／確定 ===
+        if state.similar_visible:
+            sim_bar = QRectF(246.0, 276.0, 268.0, 36.0)
+            draw_rounded_card(painter, sim_bar, "#451a03", "#f59e0b", radius=6.0, border_width=1.3)
+            _draw_mini_split_swatch(painter, QRectF(254.0, 285.0, 18.0, 18.0), "#994f46e5", corner_radius=3.0, tile=3.0)
+            painter.save()
+            painter.setPen(QColor("#fef3c7"))
+            painter.setFont(_make_font(9.5, bold=True))
+            painter.drawText(
+                QRectF(278.0, 278.0, 174.0, 32.0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                "≈ #994F46E5",
+            )
+            painter.restore()
+            use_btn = QRectF(456.0, 282.0, 52.0, 24.0)
+            draw_rounded_card(painter, use_btn, "#334155", "#fbbf24", radius=4.0, border_width=1.0)
+            painter.save()
+            painter.setPen(QColor("#f8fafc"))
+            painter.setFont(_make_font(8.8, bold=True))
+            painter.drawText(use_btn, Qt.AlignmentFlag.AlignCenter, t("mask_color.use_similar_btn"))
+            painter.restore()
+
+        cancel_btn = QRectF(522.0, 282.0, 42.0, 24.0)
+        ok_btn = QRectF(570.0, 282.0, 42.0, 24.0)
+        draw_rounded_card(painter, cancel_btn, "#4b5563", "#6b7280", radius=4.0, border_width=1.0)
+        draw_rounded_card(painter, ok_btn, "#4f46e5", "#6366f1", radius=4.0, border_width=1.0)
+        painter.save()
+        painter.setPen(QColor("#ffffff"))
+        painter.setFont(_make_font(8.8, bold=True))
+        painter.drawText(cancel_btn, Qt.AlignmentFlag.AlignCenter, t("common.cancel"))
+        painter.drawText(ok_btn, Qt.AlignmentFlag.AlignCenter, t("common.ok"))
+        painter.restore()
+
+        # 游標與點擊脈衝
+        cpt = QPointF(state.cursor_pos[0], state.cursor_pos[1])
+        if state.click_pulse > 0.0:
+            ring_r = 6.0 + 13.0 * state.click_pulse
+            ring_a = int(round(220 * (1.0 - state.click_pulse)))
+            ring_col = QColor(56, 189, 248, max(0, ring_a)) if state.mouse_highlight == "right" else QColor(251, 191, 36, max(0, ring_a))
+            painter.save()
+            painter.setPen(QPen(ring_col, 2.2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(cpt, ring_r, ring_r)
+            painter.restore()
+        draw_cursor_pointer(painter, cpt, scale=0.98)
+
+
+@dataclass(frozen=True)
+class _MaskColorAdvancedAnimState:
+    stage: int
+    pick_scope: str  # "canvas" | "screen"
+    outside_window: bool
+    cursor_pos: tuple[float, float]
+    drag_origin: tuple[float, float] | None
+    sampled_hex: str
+    active_blend: str  # "replace" | "overlay"
+    format_highlight: str  # "alpha" | "opaque"
+
+
+class MaskColorAdvancedIllustrationWidget(HelpIllustrationWidget):
+    """遮罩色說明第 2 頁：方案 A 畫布／全螢幕吸色、半透明合成比較與格式降級規則。"""
+
+    _PHASE_OFFSET = 0.14
+    _WIN_RIGHT = 244.0
+    _CANVAS_START = (108.0, 168.0)
+    _CANVAS_END = (166.0, 146.0)
+    _DESKTOP_TARGET = (278.0, 158.0)
+
+    def __init__(self, parent=None):
+        super().__init__(parent, cycle_sec=8.4)
+
+    @classmethod
+    def sample_state_at_cycle(cls, t_cycle: float) -> _MaskColorAdvancedAnimState:
+        """依正規化週期進度 [0, 1) 回傳進階遮罩色頁動畫狀態（純函式，便於單元測試）。"""
+        t_val = float(t_cycle) % 1.0
+        p0 = cls._CANVAS_START
+        p1 = cls._CANVAS_END
+        p2 = cls._DESKTOP_TARGET
+
+        # Stage 0 (0.00..0.38): 畫布內 1×1 含透明取色
+        if t_val < 0.38:
+            u = _smoothstep(t_val / 0.30) if t_val < 0.30 else 1.0
+            cur = (p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u)
+            return _MaskColorAdvancedAnimState(
+                stage=0,
+                pick_scope="canvas",
+                outside_window=False,
+                cursor_pos=cur,
+                drag_origin=None,
+                sampled_hex="#a038bdf8",
+                active_blend="replace",
+                format_highlight="alpha",
+            )
+
+        # Stage 1 (0.38..0.70): 按住左鍵拖出視窗外取全螢幕 RGB
+        if t_val < 0.70:
+            if t_val < 0.58:
+                u = _smoothstep((t_val - 0.38) / 0.20)
+            else:
+                u = 1.0
+            cur = (p1[0] + (p2[0] - p1[0]) * u, p1[1] + (p2[1] - p1[1]) * u)
+            outside = cur[0] > cls._WIN_RIGHT
+            return _MaskColorAdvancedAnimState(
+                stage=1,
+                pick_scope="screen",
+                outside_window=outside,
+                cursor_pos=cur,
+                drag_origin=p1,
+                sampled_hex="#fff97316" if outside else "#a038bdf8",
+                active_blend="overlay",
+                format_highlight="alpha",
+            )
+
+        # Stage 2 (0.70..0.94): 右側比較取代／疊加原圖並強調 JPG / BMP 降級純色
+        if t_val < 0.94:
+            blend = "replace" if t_val < 0.82 else "overlay"
+            return _MaskColorAdvancedAnimState(
+                stage=2,
+                pick_scope="canvas",
+                outside_window=False,
+                cursor_pos=p1,
+                drag_origin=None,
+                sampled_hex="#a038bdf8",
+                active_blend=blend,
+                format_highlight="opaque",
+            )
+
+        # 0.94..1.00: 平順歸位至 Stage 0 起點
+        u = _smoothstep((t_val - 0.94) / 0.06)
+        cur = (p1[0] + (p0[0] - p1[0]) * u, p1[1] + (p0[1] - p1[1]) * u)
+        return _MaskColorAdvancedAnimState(
+            stage=0,
+            pick_scope="canvas",
+            outside_window=False,
+            cursor_pos=cur,
+            drag_origin=None,
+            sampled_hex="#a038bdf8",
+            active_blend="replace",
+            format_highlight="alpha",
+        )
+
+    @classmethod
+    def sample_state(cls, phase: float) -> _MaskColorAdvancedAnimState:
+        """以預設靜態關鍵幀偏移回傳狀態（phase=0.0 清晰呈現畫布 1×1 放大鏡取色與雙合成比較）。"""
+        return cls.sample_state_at_cycle((float(phase) + cls._PHASE_OFFSET) % 1.0)
+
+    def _draw_blend_preview_card(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        *,
+        title: str,
+        desc: str,
+        mode: str,
+        active: bool,
+    ) -> None:
+        draw_rounded_card(
+            painter,
+            rect,
+            "#1e293b" if active else "#111827",
+            "#818cf8" if active else "#334155",
+            radius=10.0,
+            border_width=1.7 if active else 1.2,
+        )
+        painter.save()
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(10.5, bold=True))
+        painter.drawText(
+            QRectF(rect.x() + 6.0, rect.y() + 6.0, rect.width() - 12.0, 20.0),
+            Qt.AlignmentFlag.AlignCenter,
+            title,
+        )
+        painter.restore()
+
+        img_rect = QRectF(rect.x() + 10.0, rect.y() + 30.0, rect.width() - 20.0, 74.0)
+        draw_mini_landscape_image(painter, img_rect, zoom=1.0, pan_offset=(0.0, 0.0), theme="day")
+
+        mask_rect = QRectF(img_rect.center().x(), img_rect.y(), img_rect.width() * 0.5, img_rect.height())
+        painter.save()
+        clip = QPainterPath()
+        clip.addRoundedRect(img_rect, 6.0, 6.0)
+        painter.setClipPath(clip)
+        if mode == "replace":
+            # 忠實呈現取代原圖：移除原圖像素 -> 棋盤格 + 50% 紅色
+            painter.fillRect(mask_rect, QColor(CHECKERBOARD_COLOR_LIGHT))
+            dark = QColor(CHECKERBOARD_COLOR_DARK)
+            tile = 6.0
+            y = mask_rect.y()
+            row = 0
+            while y < mask_rect.bottom():
+                x = mask_rect.x()
+                col = 0
+                while x < mask_rect.right():
+                    if (row + col) % 2 == 1:
+                        painter.fillRect(QRectF(x, y, tile, tile), dark)
+                    x += tile
+                    col += 1
+                y += tile
+                row += 1
+            painter.fillRect(mask_rect, QColor(239, 68, 68, 128))
+        else:
+            # 忠實呈現疊加原圖：保留底圖細節並疊加 50% 紅色膜
+            painter.fillRect(mask_rect, QColor(239, 68, 68, 128))
+
+        painter.setPen(QPen(QColor("#f8fafc"), 1.2, Qt.PenStyle.DashLine))
+        painter.drawLine(QPointF(mask_rect.left(), img_rect.top()), QPointF(mask_rect.left(), img_rect.bottom()))
+        painter.restore()
+
+        painter.save()
+        painter.setPen(QPen(QColor("#475569"), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(img_rect, 6.0, 6.0)
+        painter.setPen(QColor("#cbd5e1"))
+        painter.setFont(_make_font(9.2, bold=False))
+        painter.drawText(
+            QRectF(rect.x() + 6.0, rect.y() + 108.0, rect.width() - 12.0, rect.height() - 114.0),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            desc,
+        )
+        painter.restore()
+
+    def draw_scene(self, painter: QPainter, phase: float) -> None:
+        state = self.sample_state(phase)
+
+        # === 左欄：方案 A 擷取顏色（畫布 1×1 含透明 + 跨視窗全螢幕） ===
+        left_card = QRectF(18.0, 16.0, 308.0, 308.0)
+        draw_rounded_card(
+            painter,
+            left_card,
+            "#111827",
+            "#f59e0b" if state.outside_window else ("#38bdf8" if state.stage == 0 else "#334155"),
+            radius=13.0,
+            border_width=1.6,
+        )
+        draw_step_circle(painter, QPointF(40.0, 38.0), "1", "#0284c7", radius=11.0)
+        painter.save()
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(12.2, bold=True))
+        painter.drawText(
+            QRectF(58.0, 24.0, 252.0, 20.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t("help.page.mask_color_advanced.pick_title"),
+        )
+        painter.setPen(QColor("#94a3b8"))
+        painter.setFont(_make_font(9.8, bold=False))
+        painter.drawText(
+            QRectF(58.0, 44.0, 256.0, 18.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t("help.page.mask_color_advanced.pick_subtitle"),
+        )
+        painter.restore()
+
+        # 外層桌面模擬框
+        desk_rect = QRectF(28.0, 68.0, 288.0, 190.0)
+        draw_rounded_card(painter, desk_rect, "#090d16", "#334155", radius=10.0, border_width=1.2)
+
+        # 右側視窗外桌面色塊
+        swatches = (
+            (QRectF(258.0, 86.0, 44.0, 36.0), "#10b981"),
+            (QRectF(258.0, 134.0, 44.0, 48.0), "#f97316"),
+            (QRectF(258.0, 194.0, 44.0, 44.0), "#a855f7"),
+        )
+        for sw_r, sw_hex in swatches:
+            is_hit = (sw_hex == "#f97316" and state.outside_window)
+            draw_rounded_card(
+                painter,
+                sw_r,
+                sw_hex,
+                "#fef3c7" if is_hit else "#334155",
+                radius=6.0,
+                border_width=2.0 if is_hit else 1.0,
+            )
+
+        # 內層 App 視窗框
+        win_rect = QRectF(36.0, 80.0, self._WIN_RIGHT - 36.0, 168.0)
+        win_border = "#f59e0b" if state.outside_window else "#38bdf8"
+        painter.save()
+        painter.setPen(
+            QPen(
+                QColor(win_border),
+                1.8,
+                Qt.PenStyle.DashLine if state.outside_window else Qt.PenStyle.SolidLine,
+            )
+        )
+        painter.setBrush(QColor("#0f172a"))
+        painter.drawRoundedRect(win_rect, 8.0, 8.0)
+        painter.restore()
+
+        canvas_rect = QRectF(win_rect.x() + 8.0, win_rect.y() + 20.0, win_rect.width() - 16.0, win_rect.height() - 28.0)
+        draw_mini_landscape_image(painter, canvas_rect, zoom=1.0, pan_offset=(0.0, 0.0), theme="day")
+
+        # 視窗標題點點
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i, dc in enumerate(("#ef4444", "#f59e0b", "#22c55e")):
+            painter.setBrush(QColor(dc))
+            painter.drawEllipse(QPointF(win_rect.x() + 12.0 + i * 9.0, win_rect.y() + 10.0), 2.5, 2.5)
+        painter.restore()
+
+        # 跨窗拖曳軌跡箭頭
+        cpt = QPointF(state.cursor_pos[0], state.cursor_pos[1])
+        if state.drag_origin is not None:
+            orig = QPointF(state.drag_origin[0], state.drag_origin[1])
+            draw_arrow(painter, orig, cpt, "#fbbf24", width=2.2, head_size=7.0, dashed=True)
+            painter.save()
+            painter.setPen(QPen(QColor("#fbbf24"), 1.6))
+            painter.setBrush(QColor("#0f172a"))
+            painter.drawEllipse(orig, 4.0, 4.0)
+            painter.restore()
+
+        # 十字準星游標
+        draw_crosshair_cursor(painter, cpt, scale=1.05)
+
+        # 迷你 5×5 放大鏡氣泡（中心 1×1 白框 + 斜切色塊 + #AARRGGBB）
+        pop_w, pop_h = 98.0, 50.0
+        pop_x = cpt.x() + 12.0
+        if pop_x + pop_w > desk_rect.right() - 4.0:
+            pop_x = cpt.x() - pop_w - 12.0
+        pop_y = max(desk_rect.top() + 4.0, min(cpt.y() - pop_h - 8.0, desk_rect.bottom() - pop_h - 4.0))
+        pop_rect = QRectF(pop_x, pop_y, pop_w, pop_h)
+        draw_rounded_card(painter, pop_rect, QColor(15, 23, 42, 240), win_border, radius=7.0, border_width=1.4)
+
+        grid_x, grid_y, cell = pop_rect.x() + 6.0, pop_rect.y() + 6.0, 7.6
+        sample_q = QColor(state.sampled_hex)
+        for gy in range(5):
+            for gx in range(5):
+                cr = QRectF(grid_x + gx * cell, grid_y + gy * cell, cell, cell)
+                if state.outside_window:
+                    bg = QColor("#f97316") if gx >= 1 else QColor("#090d16")
+                else:
+                    bg = QColor("#38bdf8") if (gx + gy) >= 3 else QColor("#0ea5e9")
+                painter.fillRect(cr, bg)
+                if gx == 2 and gy == 2:
+                    painter.save()
+                    painter.setPen(QPen(QColor("#ffffff"), 1.3))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawRect(cr)
+                    painter.restore()
+        _draw_mini_split_swatch(painter, QRectF(grid_x + 43.0, grid_y + 1.0, 18.0, 18.0), sample_q, corner_radius=3.0, tile=3.0)
+        painter.save()
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(7.8, bold=True))
+        painter.drawText(
+            QRectF(grid_x + 41.0, grid_y + 21.0, 48.0, 16.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            state.sampled_hex.upper(),
+        )
+        painter.restore()
+
+        # 左欄底部取色狀態條
+        status_rect = QRectF(28.0, 266.0, 288.0, 48.0)
+        draw_rounded_card(painter, status_rect, "#0f172a", win_border, radius=8.0, border_width=1.2)
+        mode_key = (
+            "help.page.mask_color_advanced.screen_mode"
+            if state.outside_window
+            else "help.page.mask_color_advanced.canvas_mode"
+        )
+        painter.save()
+        painter.setPen(QColor("#fde68a" if state.outside_window else "#7dd3fc"))
+        painter.setFont(_make_font(10.0, bold=True))
+        painter.drawText(
+            QRectF(status_rect.x() + 10.0, status_rect.y() + 6.0, status_rect.width() - 20.0, 20.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t(mode_key),
+        )
+        painter.setPen(QColor("#94a3b8"))
+        painter.setFont(_make_font(9.2, bold=False))
+        painter.drawText(
+            QRectF(status_rect.x() + 10.0, status_rect.y() + 24.0, status_rect.width() - 20.0, 18.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t("help.page.mask_color_advanced.cancel_hint"),
+        )
+        painter.restore()
+
+        # === 右欄：半透明合成比較 + 輸出格式規則 ===
+        right_card = QRectF(338.0, 16.0, 284.0, 308.0)
+        draw_rounded_card(painter, right_card, "#111827", "#334155", radius=13.0, border_width=1.5)
+        draw_step_circle(painter, QPointF(360.0, 38.0), "2", "#4f46e5", radius=11.0)
+        painter.save()
+        painter.setPen(QColor("#f8fafc"))
+        painter.setFont(_make_font(12.2, bold=True))
+        painter.drawText(
+            QRectF(378.0, 24.0, 232.0, 28.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t("help.page.mask_color_advanced.blend_title"),
+        )
+        painter.restore()
+
+        self._draw_blend_preview_card(
+            painter,
+            QRectF(348.0, 66.0, 126.0, 148.0),
+            title=t("mask_color.blend_replace"),
+            desc=t("help.page.mask_color_advanced.replace_desc"),
+            mode="replace",
+            active=(state.active_blend == "replace"),
+        )
+        self._draw_blend_preview_card(
+            painter,
+            QRectF(486.0, 66.0, 126.0, 148.0),
+            title=t("mask_color.blend_overlay"),
+            desc=t("help.page.mask_color_advanced.overlay_desc"),
+            mode="overlay",
+            active=(state.active_blend == "overlay"),
+        )
+
+        # 下半部輸出格式規則卡
+        fmt_card = QRectF(348.0, 224.0, 264.0, 90.0)
+        draw_rounded_card(
+            painter,
+            fmt_card,
+            "#0f172a",
+            "#f59e0b" if state.format_highlight == "opaque" else "#10b981",
+            radius=10.0,
+            border_width=1.5,
+        )
+
+        # PNG / WEBP 列
+        png_row = QRectF(356.0, 232.0, 248.0, 32.0)
+        draw_rounded_card(painter, png_row, "#064e3b", "#10b981", radius=6.0, border_width=1.0)
+        _draw_mini_split_swatch(painter, QRectF(363.0, 239.0, 18.0, 18.0), "#80ef4444", corner_radius=3.0, tile=3.0)
+        painter.save()
+        painter.setPen(QColor("#a7f3d0"))
+        painter.setFont(_make_font(9.5, bold=True))
+        painter.drawText(QRectF(387.0, 232.0, 68.0, 32.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "PNG / WEBP")
+        painter.setPen(QColor("#ecfdf5"))
+        painter.setFont(_make_font(9.5, bold=False))
+        painter.drawText(
+            QRectF(456.0, 232.0, 142.0, 32.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            t("help.page.mask_color_advanced.format_alpha"),
+        )
+        painter.restore()
+
+        # JPG / BMP 列
+        jpg_row = QRectF(356.0, 272.0, 248.0, 34.0)
+        draw_rounded_card(
+            painter,
+            jpg_row,
+            "#451a03" if state.format_highlight == "opaque" else "#1e293b",
+            "#f59e0b" if state.format_highlight == "opaque" else "#475569",
+            radius=6.0,
+            border_width=1.2 if state.format_highlight == "opaque" else 1.0,
+        )
+        _draw_mini_split_swatch(painter, QRectF(363.0, 280.0, 14.0, 18.0), "#80ef4444", corner_radius=2.5, tile=2.6)
+        draw_arrow(painter, QPointF(379.0, 289.0), QPointF(391.0, 289.0), "#fbbf24", width=1.6, head_size=5.0)
+        painter.save()
+        painter.setPen(QPen(QColor("#475569"), 0.9))
+        painter.setBrush(QColor("#ef4444"))
+        painter.drawRoundedRect(QRectF(393.0, 280.0, 14.0, 18.0), 2.5, 2.5)
+        painter.setPen(QColor("#fde68a"))
+        painter.setFont(_make_font(9.5, bold=True))
+        painter.drawText(QRectF(411.0, 272.0, 62.0, 34.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "JPG / BMP")
+        painter.setPen(QColor("#fef3c7"))
+        painter.setFont(_make_font(9.0, bold=False))
+        painter.drawText(
+            QRectF(472.0, 272.0, 128.0, 34.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap,
+            t("help.page.mask_color_advanced.format_opaque"),
         )
         painter.restore()

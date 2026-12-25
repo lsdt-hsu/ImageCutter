@@ -27,6 +27,8 @@ from src.widgets.help_illustrations import (
     MagneticLassoBasicIllustrationWidget,
     MagneticLassoLimitsIllustrationWidget,
     MagneticLassoPrecisionIllustrationWidget,
+    MaskColorAdvancedIllustrationWidget,
+    MaskColorPaletteIllustrationWidget,
     PanDragIllustrationWidget,
     PanOriginIllustrationWidget,
     RadialMenuIllustrationWidget,
@@ -47,7 +49,7 @@ class HelpPageSpec:
 
 
 def create_default_help_pages() -> list[HelpPageSpec]:
-    """建立預設使用說明分頁清單（依序介紹資料夾、縮放、平移、環狀選單、框選、Undo/Redo 與各裁切器總覽）。"""
+    """建立預設使用說明分頁清單（依序介紹資料夾、縮放、平移、遮罩色、環狀選單、框選、Undo/Redo 與各裁切器總覽）。"""
     return [
         HelpPageSpec(
             page_id="folders",
@@ -85,6 +87,26 @@ def create_default_help_pages() -> list[HelpPageSpec]:
                 "help.page.pan_origin.badge_toggle",
                 "help.page.pan_origin.badge_speed",
                 "help.page.pan_origin.badge_exit",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="mask_color_palette",
+            title_key="help.page.mask_color_palette.title",
+            illustration_factory=MaskColorPaletteIllustrationWidget,
+            badge_keys=(
+                "help.page.mask_color_palette.badge_split",
+                "help.page.mask_color_palette.badge_custom",
+                "help.page.mask_color_palette.badge_similar",
+            ),
+        ),
+        HelpPageSpec(
+            page_id="mask_color_advanced",
+            title_key="help.page.mask_color_advanced.title",
+            illustration_factory=MaskColorAdvancedIllustrationWidget,
+            badge_keys=(
+                "help.page.mask_color_advanced.badge_pick_canvas",
+                "help.page.mask_color_advanced.badge_pick_screen",
+                "help.page.mask_color_advanced.badge_blend",
             ),
         ),
         HelpPageSpec(
