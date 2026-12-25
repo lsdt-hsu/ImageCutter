@@ -57,10 +57,15 @@ class TestCropSelectionFeatures(unittest.TestCase):
     def setUpClass(cls):
         cls.app = ensure_qapp()
 
+    def setUp(self):
+        super().setUp()
+        save_patcher = patch("src.main_window.SettingsManager.save_settings")
+        save_patcher.start()
+        self.addCleanup(save_patcher.stop)
+
     def _create_window(self, **settings_overrides):
         settings = _make_settings(**settings_overrides)
-        with patch("src.main_window.SettingsManager.load_settings", return_value=settings), \
-             patch("src.main_window.SettingsManager.save_settings"):
+        with patch("src.main_window.SettingsManager.load_settings", return_value=settings):
             win = MainWindow()
         win._has_checked_startup_resolution = True
         return win

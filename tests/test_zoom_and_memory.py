@@ -114,10 +114,15 @@ class TestZoomAndMemory(unittest.TestCase):
     def setUpClass(cls):
         cls.app = ensure_qapp()
 
+    def setUp(self):
+        super().setUp()
+        save_patcher = patch("src.main_window.SettingsManager.save_settings")
+        save_patcher.start()
+        self.addCleanup(save_patcher.stop)
+
     def _create_window(self, vp_w: int = 516, vp_h: int = 416):
         settings = _make_settings()
-        with patch("src.main_window.SettingsManager.load_settings", return_value=settings), \
-             patch("src.main_window.SettingsManager.save_settings"):
+        with patch("src.main_window.SettingsManager.load_settings", return_value=settings):
             win = MainWindow()
         win._has_checked_startup_resolution = True
         win.resize(900, 650)

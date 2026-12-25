@@ -195,3 +195,36 @@ class FakeCanvasContext:
 
     def hide_transient_message(self) -> None:
         self.transient_message_visible = False
+
+
+def install_settings_write_guard() -> None:
+    """防止測試在未 patch 或未導向暫存檔時寫入專案根目錄的真實 settings.json。"""
+    import src.settings_manager as settings_manager_mod
+    from src.constants import PROJECT_ROOT
+
+    cls = settings_manager_mod.SettingsManager
+    if getattr(cls, "_test_write_guard_installed", False):
+        return
+
+    real_save = cls.save_settings
+    protected_path = os.path.normcase(
+        os.path.realpath(os.path.join(PROJECT_ROOT, "settings.json"))
+    )
+
+    def _guarded_save_settings(settings):
+        target_path = os.path.normcase(
+            os.path.realpath(os.path.abspath(settings_manager_mod.SETTINGS_FILE))
+        )
+        if target_path == protected_path:
+            raise AssertionError(
+                "Tests must not write to the real project settings.json. "
+                "Patch SettingsManager.save_settings for the full test lifecycle "
+                "or redirect src.settings_manager.SETTINGS_FILE to a temp path."
+            )
+        return real_save(settings)
+
+    cls.save_settings = staticmethod(_guarded_save_settings)
+    cls._test_write_guard_installed = True
+
+
+install_settings_write_guard()

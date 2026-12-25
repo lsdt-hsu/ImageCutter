@@ -671,82 +671,82 @@ class TestHelpWizard(unittest.TestCase):
         with patch("src.main_window.SettingsManager.load_settings", return_value=settings), \
              patch("src.main_window.SettingsManager.save_settings"):
             win = MainWindow()
-        try:
-            win._has_checked_startup_resolution = True
-            win.show()
-            pm = QPixmap(300, 300)
-            pm.fill(QColor("#224466"))
-            win.image_display.set_pixmap(pm)
-            self.app.processEvents()
+            try:
+                win._has_checked_startup_resolution = True
+                win.show()
+                pm = QPixmap(300, 300)
+                pm.fill(QColor("#224466"))
+                win.image_display.set_pixmap(pm)
+                self.app.processEvents()
 
-            # 「？」按鈕位於設定按鈕右側，並依介面模式切換尺寸與向量繪製狀態
-            tb_layout = win._center_toolbar_layout
-            idx_settings = tb_layout.indexOf(win.btn_settings)
-            idx_help = tb_layout.indexOf(win.btn_help)
-            self.assertGreaterEqual(idx_settings, 0)
-            self.assertEqual(idx_help, idx_settings + 1)
-            self.assertIsInstance(win.btn_help, HelpButton)
-            self.assertEqual(win.btn_help.text(), "")
-            self.assertEqual(win.btn_help.size().width(), 30)
-            self.assertEqual(win.btn_help.size().height(), 30)
-            self.assertEqual(win.btn_help.toolTip(), t("toolbar.help_tooltip"))
+                # 「？」按鈕位於設定按鈕右側，並依介面模式切換尺寸與向量繪製狀態
+                tb_layout = win._center_toolbar_layout
+                idx_settings = tb_layout.indexOf(win.btn_settings)
+                idx_help = tb_layout.indexOf(win.btn_help)
+                self.assertGreaterEqual(idx_settings, 0)
+                self.assertEqual(idx_help, idx_settings + 1)
+                self.assertIsInstance(win.btn_help, HelpButton)
+                self.assertEqual(win.btn_help.text(), "")
+                self.assertEqual(win.btn_help.size().width(), 30)
+                self.assertEqual(win.btn_help.size().height(), 30)
+                self.assertEqual(win.btn_help.toolTip(), t("toolbar.help_tooltip"))
 
-            std_img = win.btn_help.grab().toImage()
-            self.assertGreater(
-                sum(1 for y in range(std_img.height()) for x in range(std_img.width()) if std_img.pixelColor(x, y).alpha() > 0),
-                0,
-            )
+                std_img = win.btn_help.grab().toImage()
+                self.assertGreater(
+                    sum(1 for y in range(std_img.height()) for x in range(std_img.width()) if std_img.pixelColor(x, y).alpha() > 0),
+                    0,
+                )
 
-            win.apply_ui_mode(UI_MODE_COMPACT, adjust_splitter=True)
-            self.assertEqual(win.btn_help.size().width(), 24)
-            self.assertEqual(win.btn_help.size().height(), 24)
-            cmp_img = win.btn_help.grab().toImage()
-            self.assertGreater(
-                sum(1 for y in range(cmp_img.height()) for x in range(cmp_img.width()) if cmp_img.pixelColor(x, y).alpha() > 0),
-                0,
-            )
+                win.apply_ui_mode(UI_MODE_COMPACT, adjust_splitter=True)
+                self.assertEqual(win.btn_help.size().width(), 24)
+                self.assertEqual(win.btn_help.size().height(), 24)
+                cmp_img = win.btn_help.grab().toImage()
+                self.assertGreater(
+                    sum(1 for y in range(cmp_img.height()) for x in range(cmp_img.width()) if cmp_img.pixelColor(x, y).alpha() > 0),
+                    0,
+                )
 
-            win.btn_help.setEnabled(False)
-            dis_img = win.btn_help.grab().toImage()
-            self.assertGreater(
-                sum(1 for y in range(dis_img.height()) for x in range(dis_img.width()) if dis_img.pixelColor(x, y).alpha() > 0),
-                0,
-            )
-            win.btn_help.setEnabled(True)
+                win.btn_help.setEnabled(False)
+                dis_img = win.btn_help.grab().toImage()
+                self.assertGreater(
+                    sum(1 for y in range(dis_img.height()) for x in range(dis_img.width()) if dis_img.pixelColor(x, y).alpha() > 0),
+                    0,
+                )
+                win.btn_help.setEnabled(True)
 
-            # 進入筆刷裁切工具並畫一筆草稿：btn_help 仍可點擊且不清除草稿
-            win.on_radial_action("brush_cutter")
-            brush = win.state.active_cutter
-            brush.on_mouse_press(win._canvas_context, QPointF(40, 40))
-            brush.on_mouse_release(win._canvas_context, QPointF(40, 40))
-            self.assertTrue(win.btn_help.isEnabled())
-            self.assertEqual(len(brush._strokes), 1)
+                # 進入筆刷裁切工具並畫一筆草稿：btn_help 仍可點擊且不清除草稿
+                win.on_radial_action("brush_cutter")
+                brush = win.state.active_cutter
+                brush.on_mouse_press(win._canvas_context, QPointF(40, 40))
+                brush.on_mouse_release(win._canvas_context, QPointF(40, 40))
+                self.assertTrue(win.btn_help.isEnabled())
+                self.assertEqual(len(brush._strokes), 1)
 
-            with patch("src.main_window.HelpWizardDialog.exec", return_value=QDialog.DialogCode.Accepted) as mock_exec:
-                win.btn_help.click()
-                self.assertEqual(mock_exec.call_count, 1)
-                win.shortcut_help.activated.emit()
-                self.assertEqual(mock_exec.call_count, 2)
+                with patch("src.main_window.HelpWizardDialog.exec", return_value=QDialog.DialogCode.Accepted) as mock_exec:
+                    win.btn_help.click()
+                    self.assertEqual(mock_exec.call_count, 1)
+                    win.shortcut_help.activated.emit()
+                    self.assertEqual(mock_exec.call_count, 2)
 
-            self.assertTrue(win.state.is_cutter_mode)
-            self.assertIs(win.state.active_cutter, brush)
-            self.assertEqual(len(brush._strokes), 1)
+                self.assertTrue(win.state.is_cutter_mode)
+                self.assertIs(win.state.active_cutter, brush)
+                self.assertEqual(len(brush._strokes), 1)
 
-            # 中鍵原點平移模式中應停用按鈕；直接呼叫 open_help_dialog 会安全退出平移模式
-            vp_center = QPointF(
-                win.image_scroll_area.viewport().width() // 2,
-                win.image_scroll_area.viewport().height() // 2,
-            )
-            self.assertTrue(win.image_display.enter_middle_pan_mode(vp_center))
-            self.assertFalse(win.btn_help.isEnabled())
-            self.assertFalse(win.shortcut_help.isEnabled())
+                # 中鍵原點平移模式中應停用按鈕；直接呼叫 open_help_dialog 会安全退出平移模式
+                vp_center = QPointF(
+                    win.image_scroll_area.viewport().width() // 2,
+                    win.image_scroll_area.viewport().height() // 2,
+                )
+                self.assertTrue(win.image_display.enter_middle_pan_mode(vp_center))
+                self.assertFalse(win.btn_help.isEnabled())
+                self.assertFalse(win.shortcut_help.isEnabled())
 
-            with patch("src.main_window.HelpWizardDialog.exec", return_value=QDialog.DialogCode.Accepted):
-                win.open_help_dialog()
-            self.assertFalse(win.image_display.is_pan_mode_active)
-            self.assertTrue(win.btn_help.isEnabled())
-        finally:
-            win.close()
+                with patch("src.main_window.HelpWizardDialog.exec", return_value=QDialog.DialogCode.Accepted):
+                    win.open_help_dialog()
+                self.assertFalse(win.image_display.is_pan_mode_active)
+                self.assertTrue(win.btn_help.isEnabled())
+            finally:
+                win.close()
 
 
 if __name__ == "__main__":

@@ -519,74 +519,74 @@ class TestMainWindowMaskColorIntegration(unittest.TestCase):
         with patch("src.main_window.SettingsManager.load_settings", return_value=settings), \
              patch("src.main_window.SettingsManager.save_settings"):
             win = MainWindow()
-        try:
-            win._has_checked_startup_resolution = True
-            win.show()
-            self.app.processEvents()
+            try:
+                win._has_checked_startup_resolution = True
+                win.show()
+                self.app.processEvents()
 
-            # 1. btn_mask_color 緊鄰 btn_settings 左側，btn_help 維持在 btn_settings 右側
-            tb = win._center_toolbar_layout
-            idx_mask = tb.indexOf(win.btn_mask_color)
-            idx_settings = tb.indexOf(win.btn_settings)
-            idx_help = tb.indexOf(win.btn_help)
-            self.assertIsInstance(win.btn_mask_color, MaskColorButton)
-            self.assertEqual(idx_mask + 1, idx_settings)
-            self.assertEqual(idx_help, idx_settings + 1)
-            self.assertEqual(win.btn_mask_color.width(), 30)
+                # 1. btn_mask_color 緊鄰 btn_settings 左側，btn_help 維持在 btn_settings 右側
+                tb = win._center_toolbar_layout
+                idx_mask = tb.indexOf(win.btn_mask_color)
+                idx_settings = tb.indexOf(win.btn_settings)
+                idx_help = tb.indexOf(win.btn_help)
+                self.assertIsInstance(win.btn_mask_color, MaskColorButton)
+                self.assertEqual(idx_mask + 1, idx_settings)
+                self.assertEqual(idx_help, idx_settings + 1)
+                self.assertEqual(win.btn_mask_color.width(), 30)
 
-            win.apply_ui_mode(UI_MODE_COMPACT, adjust_splitter=True)
-            self.assertEqual(win.btn_mask_color.width(), 24)
-            win.apply_ui_mode(UI_MODE_STANDARD, adjust_splitter=True)
+                win.apply_ui_mode(UI_MODE_COMPACT, adjust_splitter=True)
+                self.assertEqual(win.btn_mask_color.width(), 24)
+                win.apply_ui_mode(UI_MODE_STANDARD, adjust_splitter=True)
 
-            # 2. 實際輸出格式判定：JPG -> 不支援透明（強制不透明純色）；PNG -> 保留半透明
-            with tempfile.TemporaryDirectory() as tmpdir:
-                jpg_path = os.path.join(tmpdir, "a.jpg")
-                png_path = os.path.join(tmpdir, "b.png")
-                sample = QImage(20, 20, QImage.Format.Format_ARGB32)
-                sample.fill(QColor(10, 200, 120, 180))
-                sample.save(png_path, "PNG")
-                QImage(20, 20, QImage.Format.Format_RGB32).save(jpg_path, "JPEG", 95)
+                # 2. 實際輸出格式判定：JPG -> 不支援透明（強制不透明純色）；PNG -> 保留半透明
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    jpg_path = os.path.join(tmpdir, "a.jpg")
+                    png_path = os.path.join(tmpdir, "b.png")
+                    sample = QImage(20, 20, QImage.Format.Format_ARGB32)
+                    sample.fill(QColor(10, 200, 120, 180))
+                    sample.save(png_path, "PNG")
+                    QImage(20, 20, QImage.Format.Format_RGB32).save(jpg_path, "JPEG", 95)
 
-                win.source_images = [jpg_path, png_path]
-                win.select_source_image(0, scroll_sidebar=False)
-                self.assertEqual(win._current_target_format_info(), ("JPEG", False))
-                self.assertEqual(win.state.effective_mask_style(), ("#ffff0000", False, MASK_BLEND_REPLACE))
+                    win.source_images = [jpg_path, png_path]
+                    win.select_source_image(0, scroll_sidebar=False)
+                    self.assertEqual(win._current_target_format_info(), ("JPEG", False))
+                    self.assertEqual(win.state.effective_mask_style(), ("#ffff0000", False, MASK_BLEND_REPLACE))
 
-                win.select_source_image(1, scroll_sidebar=False)
-                self.assertEqual(win._current_target_format_info(), ("PNG", True))
-                self.assertEqual(win.state.effective_mask_style(), ("#80ff0000", False, MASK_BLEND_REPLACE))
+                    win.select_source_image(1, scroll_sidebar=False)
+                    self.assertEqual(win._current_target_format_info(), ("PNG", True))
+                    self.assertEqual(win.state.effective_mask_style(), ("#80ff0000", False, MASK_BLEND_REPLACE))
 
-                # 3. 1×1 原圖含 Alpha 精準取樣與吸色模式往返保留對話框草稿
-                c_sampled, _ = win.image_display._sample_color_at_canvas(QPointF(12, 12))
-                self.assertIsNotNone(c_sampled)
-                self.assertLessEqual(abs(c_sampled.alpha() - 180), 2)
-                self.assertLessEqual(abs(c_sampled.green() - 200), 2)
+                    # 3. 1×1 原圖含 Alpha 精準取樣與吸色模式往返保留對話框草稿
+                    c_sampled, _ = win.image_display._sample_color_at_canvas(QPointF(12, 12))
+                    self.assertIsNotNone(c_sampled)
+                    self.assertLessEqual(abs(c_sampled.alpha() - 180), 2)
+                    self.assertLessEqual(abs(c_sampled.green() - 200), 2)
 
-                dlg = MaskColorDialog(
-                    current_color="#80ff0000",
-                    format_supports_alpha=True,
-                    target_format_name="PNG",
-                    parent=win,
-                )
-                dlg.btn_blend_overlay.click()
-                with patch.object(
-                    MaskColorDialog,
-                    "exec",
-                    side_effect=[MaskColorDialog.RESULT_PICK_SCREEN, QDialog.DialogCode.Accepted],
-                ):
-                    win._run_mask_color_dialog(dlg)
-                    # 模擬吸色模式狀態
-                    self.assertTrue(win.state.mode.value == "color_pick")
-                    self.assertFalse(win.btn_mask_color.isEnabled())
-                    # 模擬放開左鍵吸取到半透明青色
-                    win._on_color_picked(QColor(0, 200, 255, 160))
+                    dlg = MaskColorDialog(
+                        current_color="#80ff0000",
+                        format_supports_alpha=True,
+                        target_format_name="PNG",
+                        parent=win,
+                    )
+                    dlg.btn_blend_overlay.click()
+                    with patch.object(
+                        MaskColorDialog,
+                        "exec",
+                        side_effect=[MaskColorDialog.RESULT_PICK_SCREEN, QDialog.DialogCode.Accepted],
+                    ):
+                        win._run_mask_color_dialog(dlg)
+                        # 模擬吸色模式狀態
+                        self.assertTrue(win.state.mode.value == "color_pick")
+                        self.assertFalse(win.btn_mask_color.isEnabled())
+                        # 模擬放開左鍵吸取到半透明青色
+                        win._on_color_picked(QColor(0, 200, 255, 160))
 
-                self.assertTrue(win.state.is_normal)
-                self.assertTrue(win.btn_mask_color.isEnabled())
-                self.assertEqual(win.mask_color, "#a000c8ff")
-                self.assertEqual(win.mask_blend_mode, MASK_BLEND_OVERLAY)
-        finally:
-            win.close()
+                    self.assertTrue(win.state.is_normal)
+                    self.assertTrue(win.btn_mask_color.isEnabled())
+                    self.assertEqual(win.mask_color, "#a000c8ff")
+                    self.assertEqual(win.mask_blend_mode, MASK_BLEND_OVERLAY)
+            finally:
+                win.close()
 
 
 if __name__ == "__main__":
