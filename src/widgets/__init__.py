@@ -16,3 +16,4 @@ from .source_sidebar import SourceSidebar
 from .sidebar_toggle import SidebarToggleButton
 from .help_button import HelpButton
 from .help_wizard import HelpWizardDialog, HelpPageSpec, create_default_help_pages
+from .mask_color_dialog import MaskColorButton, MaskColorDialog, SplitColorSwatchButton

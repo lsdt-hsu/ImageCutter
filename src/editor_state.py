@@ -5,13 +5,19 @@ from PyQt6.QtCore import QPoint
 from PyQt6.QtGui import QColor, QImage, QPainter
 
 from src.constants import (
-    MAX_MASKS,
-    DEFAULT_MASK_COLOR,
+    DEFAULT_MASK_BLEND_MODE,
+    DEFAULT_MASK_COLOR_ARGB,
     DEFAULT_MASK_TRANSPARENT,
+    MAX_MASKS,
 )
 from src.cutters.base import Cutter, MaskItem
 from src.cutters.helpers import normalize_points
 from src.i18n import t
+from src.mask_color import (
+    effective_mask_color_for_format,
+    normalize_blend_mode,
+    qcolor_from_argb_hex,
+)
 
 
 class ToolMode(Enum):
@@ -19,6 +25,7 @@ class ToolMode(Enum):
     NORMAL = 'normal'
     SELECT_BOX = 'select_box'
     CUTTER = 'cutter'
+    COLOR_PICK = 'color_pick'
 
 
 # (mode, phase) -> (標題, 步驟提示, 強調色)
@@ -40,6 +47,8 @@ def get_mode_hint(mode: ToolMode, phase: int) -> Optional[tuple[str, str, str]]:
             return (t("hint.select_box.title"), t("hint.select_box.step0"), "indigo")
         if phase == 1:
             return (t("hint.select_box.title"), t("hint.select_box.step1"), "indigo")
+    if mode == ToolMode.COLOR_PICK:
+        return (t("hint.color_pick.title"), t("hint.color_pick.step"), "sky")
     return MODE_HINT_CONFIG.get((mode, phase))
 
 
@@ -50,6 +59,8 @@ def get_compact_mode_hint(mode: ToolMode, phase: int) -> Optional[tuple[str, str
             return (t("hint.select_box.title_compact"), t("hint.select_box.step0_compact"), "indigo")
         if phase == 1:
             return (t("hint.select_box.title_compact"), t("hint.select_box.step1_compact"), "indigo")
+    if mode == ToolMode.COLOR_PICK:
+        return (t("hint.color_pick.title_compact"), t("hint.color_pick.step_compact"), "sky")
     return COMPACT_MODE_HINT_CONFIG.get((mode, phase))
 
 
@@ -75,9 +86,11 @@ class EditorState:
     baked_mask_count: int = 0
     temp_image_version: int = 0
 
-    # 當前新建遮罩使用的底色設定（變更設定不影響已套用的遮罩）
-    mask_color: QColor = field(default_factory=lambda: QColor(DEFAULT_MASK_COLOR))
+    # 當前新建遮罩使用的底色設定（變更設定不影響已套用的遮罩；保留完整 ARGB）
+    mask_color: QColor = field(default_factory=lambda: qcolor_from_argb_hex(DEFAULT_MASK_COLOR_ARGB))
     mask_transparent: bool = DEFAULT_MASK_TRANSPARENT
+    mask_blend_mode: str = DEFAULT_MASK_BLEND_MODE
+    mask_format_supports_alpha: bool = True
 
     # 一般裁切選取框（黃框）
     crop_topleft: Optional[QPoint] = None
@@ -158,6 +171,13 @@ class EditorState:
         self.phase = 0
         self.hovering_yellow_edge = False
 
+    def enter_color_pick(self):
+        """進入臨時吸色模式（保留既有黃框選取範圍不變）。"""
+        self.active_cutter = None
+        self.mode = ToolMode.COLOR_PICK
+        self.phase = 0
+        self.hovering_yellow_edge = False
+
     def exit_to_normal(self):
         self.mode = ToolMode.NORMAL
         self.phase = 0
@@ -175,13 +195,45 @@ class EditorState:
                 self.crop_topleft, self.crop_bottomright
             )
 
-    def set_mask_style(self, color: QColor | str, transparent: bool):
-        c = QColor(color) if isinstance(color, str) else QColor(color)
-        if not c.isValid():
-            c = QColor(DEFAULT_MASK_COLOR)
-        c.setAlpha(255)
+    def set_mask_style(
+        self,
+        color: QColor | str,
+        transparent: Optional[bool] = None,
+        *,
+        blend_mode: Optional[str] = None,
+        format_supports_alpha: Optional[bool] = None,
+    ):
+        """設定遮罩底色（向下相容舊版 2 參數呼叫：傳入 #rrggbb 且 transparent=True 時視為全透明）。"""
+        if isinstance(color, str):
+            raw = color.strip().lstrip("#")
+            c = qcolor_from_argb_hex(color, default=DEFAULT_MASK_COLOR_ARGB)
+            if len(raw) == 6 and transparent is not None:
+                c.setAlpha(0 if transparent else 255)
+            elif transparent is True and c.alpha() == 255:
+                c.setAlpha(0)
+            elif transparent is False and c.alpha() == 0:
+                c.setAlpha(255)
+        else:
+            c = QColor(color) if color.isValid() else qcolor_from_argb_hex(DEFAULT_MASK_COLOR_ARGB)
+            if transparent is True and c.alpha() == 255:
+                c.setAlpha(0)
+            elif transparent is False and c.alpha() == 0:
+                c.setAlpha(255)
+
         self.mask_color = c
-        self.mask_transparent = bool(transparent)
+        self.mask_transparent = (c.alpha() == 0)
+        if blend_mode is not None:
+            self.mask_blend_mode = normalize_blend_mode(blend_mode)
+        if format_supports_alpha is not None:
+            self.mask_format_supports_alpha = bool(format_supports_alpha)
+
+    def effective_mask_style(self) -> tuple[str, bool, str]:
+        """回傳依當前實際輸出目標格式換算後的 (argb_hex, is_transparent, blend_mode)。"""
+        return effective_mask_color_for_format(
+            self.mask_color.name(QColor.NameFormat.HexArgb).lower(),
+            self.mask_blend_mode,
+            format_supports_transparent=self.mask_format_supports_alpha,
+        )
 
     def set_temp_image(self, image: Optional[QImage]) -> None:
         """設定或重置記憶體中的暫存圖片，並歸零已合併遮罩計數。"""
@@ -217,9 +269,11 @@ class EditorState:
 
     def add_mask(self, mask: MaskItem) -> bool:
         """將遮罩套用目前底色設定並加入已套用清單；達上限時將最舊遮罩合併至暫存圖片。"""
+        eff_hex, eff_trans, eff_blend = self.effective_mask_style()
         styled = mask.with_style(
-            transparent=self.mask_transparent,
-            color=self.mask_color.name(QColor.NameFormat.HexRgb),
+            transparent=eff_trans,
+            color=eff_hex,
+            blend_mode=eff_blend,
         )
         if len(self.applied_masks) >= MAX_MASKS:
             if not self.has_temp_image:

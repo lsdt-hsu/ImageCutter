@@ -1,15 +1,13 @@
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QRadioButton, QButtonGroup, QGroupBox, QFrame, QColorDialog, QCheckBox, QComboBox
+    QRadioButton, QButtonGroup, QGroupBox, QCheckBox, QComboBox
 )
-from PyQt6.QtGui import QColor
 from PyQt6.QtCore import Qt
 
 from src.constants import (
     EXPORT_FORMAT_PNG,
     EXPORT_FORMAT_ORIGINAL,
     DEFAULT_MASK_COLOR,
-    MASK_COLOR_PRESETS,
     UI_MODE_STANDARD,
     UI_MODE_COMPACT,
     DEFAULT_UI_MODE,
@@ -269,13 +267,13 @@ class LowResolutionPromptDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    """「設定」對話框：管理輸出格式（PNG／原格式）、新建遮罩底色、介面模式與語言。"""
+    """「設定」對話框：管理輸出格式（PNG／原格式）、介面模式與語言。"""
 
     def __init__(
         self,
         export_format: str,
-        mask_transparent: bool,
-        mask_color: str,
+        mask_transparent: bool | None = None,
+        mask_color: str | None = None,
         parent=None,
         *,
         ui_mode: str = DEFAULT_UI_MODE,
@@ -285,26 +283,23 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(t("dialog.title.settings"))
         self.setModal(True)
-        self.setMinimumWidth(420)
-        self.setMaximumWidth(560)
+        self.setMinimumWidth(400)
+        self.setMaximumWidth(540)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
         self._export_format = export_format
-        c = QColor(mask_color)
-        self._selected_color = c if c.isValid() else QColor(DEFAULT_MASK_COLOR)
-        self._selected_color.setAlpha(255)
-        self._mask_transparent = bool(mask_transparent) and (export_format == EXPORT_FORMAT_PNG)
+        self._mask_transparent = bool(mask_transparent) if mask_transparent is not None else False
+        self._mask_color = str(mask_color) if mask_color is not None else DEFAULT_MASK_COLOR
         self._ui_mode = ui_mode if ui_mode in (UI_MODE_STANDARD, UI_MODE_COMPACT) else DEFAULT_UI_MODE
         self._suppress_low_res_prompt = bool(suppress_low_res_prompt)
         self._language = normalize_language(language) or get_language()
 
         self._setup_ui()
-        self._sync_ui_state()
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 10, 16, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(10)
 
         # --- 區塊 1：輸出格式 ---
         fmt_group = QGroupBox(t("settings.fmt.group"), self)
@@ -324,84 +319,11 @@ class SettingsDialog(QDialog):
         else:
             self.rb_png.setChecked(True)
 
-        self.rb_png.toggled.connect(self._on_format_changed)
-        self.rb_original.toggled.connect(self._on_format_changed)
-
         fmt_layout.addWidget(self.rb_png)
         fmt_layout.addWidget(self.rb_original)
         layout.addWidget(fmt_group)
 
-        # --- 區塊 2：裁切（遮罩）底色 ---
-        mask_group = QGroupBox(t("settings.mask_bg.group"), self)
-        mask_group.setObjectName("SettingsGroupBox")
-        mask_layout = QVBoxLayout(mask_group)
-        mask_layout.setContentsMargins(12, 10, 12, 8)
-        mask_layout.setSpacing(5)
-
-        self.rb_transparent = QRadioButton(t("settings.mask_bg.transparent_option"), mask_group)
-        self.rb_solid = QRadioButton(t("settings.mask_bg.solid_option"), mask_group)
-        self.mask_btn_group = QButtonGroup(self)
-        self.mask_btn_group.addButton(self.rb_transparent)
-        self.mask_btn_group.addButton(self.rb_solid)
-
-        if self._mask_transparent:
-            self.rb_transparent.setChecked(True)
-        else:
-            self.rb_solid.setChecked(True)
-
-        self.rb_transparent.toggled.connect(self._sync_ui_state)
-        self.rb_solid.toggled.connect(self._sync_ui_state)
-
-        mask_layout.addWidget(self.rb_transparent)
-        mask_layout.addWidget(self.rb_solid)
-
-        # 實色控制列（色塊預覽 + Hex + 常用預設色 + 自訂選色按鈕）
-        self.solid_controls = QFrame(mask_group)
-        self.solid_controls.setObjectName("SolidColorRow")
-        solid_row = QHBoxLayout(self.solid_controls)
-        solid_row.setContentsMargins(22, 2, 0, 2)
-        solid_row.setSpacing(8)
-
-        self.color_preview = QLabel(self.solid_controls)
-        self.color_preview.setFixedSize(24, 24)
-        solid_row.addWidget(self.color_preview)
-
-        self.lbl_color_hex = QLabel("", self.solid_controls)
-        self.lbl_color_hex.setObjectName("SettingsHexLabel")
-        self.lbl_color_hex.setFixedWidth(64)
-        solid_row.addWidget(self.lbl_color_hex)
-
-        # 常用預設色塊
-        for hex_code, tooltip_key in MASK_COLOR_PRESETS:
-            btn_preset = QPushButton("", self.solid_controls)
-            btn_preset.setFixedSize(22, 22)
-            btn_preset.setToolTip(f"{t(tooltip_key)} ({hex_code.upper()})")
-            btn_preset.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_preset.setStyleSheet(
-                f"QPushButton {{ background-color: {hex_code}; border: 1.5px solid #64748b; border-radius: 4px; padding: 0px; }}"
-                f"QPushButton:hover {{ border-color: #818cf8; }}"
-            )
-            btn_preset.clicked.connect(lambda _checked=False, hx=hex_code: self._select_solid_color(hx))
-            solid_row.addWidget(btn_preset)
-
-        solid_row.addStretch()
-
-        self.btn_pick_color = QPushButton(t("settings.mask_bg.pick_color_btn"), self.solid_controls)
-        self.btn_pick_color.setObjectName("SettingsPickColorButton")
-        self.btn_pick_color.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_pick_color.clicked.connect(self._on_pick_color_clicked)
-        solid_row.addWidget(self.btn_pick_color)
-
-        mask_layout.addWidget(self.solid_controls)
-
-        hint_lbl = QLabel(t("settings.mask_bg.hint"), mask_group)
-        hint_lbl.setObjectName("SettingsHintLabel")
-        hint_lbl.setWordWrap(True)
-        mask_layout.addWidget(hint_lbl)
-
-        layout.addWidget(mask_group)
-
-        # --- 區塊 3：介面模式與語言 ---
+        # --- 區塊 2：介面模式與語言 ---
         mode_group = QGroupBox(t("settings.ui_mode.group"), self)
         mode_group.setObjectName("SettingsGroupBox")
         mode_layout = QVBoxLayout(mode_group)
@@ -470,51 +392,13 @@ class SettingsDialog(QDialog):
         btn_layout.addWidget(self.btn_ok)
 
         layout.addLayout(btn_layout)
-        self._update_color_preview()
 
-    def _on_format_changed(self):
-        is_png = self.rb_png.isChecked()
-        if not is_png and self.rb_transparent.isChecked():
-            self.rb_solid.setChecked(True)
-        self._sync_ui_state()
-
-    def _sync_ui_state(self):
-        is_png = self.rb_png.isChecked()
-        self.rb_transparent.setEnabled(is_png)
-        if not is_png:
-            self.rb_transparent.setToolTip(t("settings.mask_bg.png_only_tooltip"))
-        else:
-            self.rb_transparent.setToolTip("")
-
-    def _select_solid_color(self, color: QColor | str):
-        c = QColor(color) if isinstance(color, str) else QColor(color)
-        if not c.isValid():
-            return
-        c.setAlpha(255)
-        self._selected_color = c
-        self.rb_solid.setChecked(True)
-        self._update_color_preview()
-
-    def _on_pick_color_clicked(self):
-        # 不開啟 ShowAlphaChannel，確保僅能選擇不透明實色
-        color = QColorDialog.getColor(
-            self._selected_color, self, t("settings.mask_bg.pick_color_title")
-        )
-        if color.isValid():
-            self._select_solid_color(color)
-
-    def _update_color_preview(self):
-        hex_str = self._selected_color.name(QColor.NameFormat.HexRgb).upper()
-        self.color_preview.setStyleSheet(
-            f"background-color: {hex_str}; border: 1.5px solid #94a3b8; border-radius: 4px;"
-        )
-        self.lbl_color_hex.setText(hex_str)
+    def get_export_format(self) -> str:
+        return EXPORT_FORMAT_PNG if self.rb_png.isChecked() else EXPORT_FORMAT_ORIGINAL
 
     def get_settings(self) -> tuple[str, bool, str]:
-        export_format = EXPORT_FORMAT_PNG if self.rb_png.isChecked() else EXPORT_FORMAT_ORIGINAL
-        mask_transparent = (export_format == EXPORT_FORMAT_PNG) and self.rb_transparent.isChecked()
-        mask_color = self._selected_color.name(QColor.NameFormat.HexRgb)
-        return export_format, mask_transparent, mask_color
+        export_format = self.get_export_format()
+        return export_format, self._mask_transparent, self._mask_color
 
     def get_ui_settings(self) -> tuple[str, bool]:
         ui_mode = UI_MODE_COMPACT if self.rb_ui_compact.isChecked() else UI_MODE_STANDARD

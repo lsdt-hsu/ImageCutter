@@ -8,7 +8,12 @@ from typing import Optional, Protocol, TYPE_CHECKING
 from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QColor, QCursor, QImage, QPainter
 
-from src.constants import CUTTER_CONTROL_CURSOR, DEFAULT_MASK_COLOR
+from src.constants import (
+    CUTTER_CONTROL_CURSOR,
+    DEFAULT_MASK_BLEND_MODE,
+    DEFAULT_MASK_COLOR,
+)
+from src.mask_color import normalize_blend_mode, qcolor_from_argb_hex
 from src.i18n import t
 
 if TYPE_CHECKING:
@@ -21,10 +26,25 @@ class MaskItem(ABC):
 
     transparent: bool = field(default=False, kw_only=True)
     color: str = field(default=DEFAULT_MASK_COLOR, kw_only=True)
+    blend_mode: str = field(default=DEFAULT_MASK_BLEND_MODE, kw_only=True)
 
-    def with_style(self, *, transparent: bool, color: str) -> "MaskItem":
-        """回傳套用指定透明與顏色設定的新影像遮罩 Instance。"""
-        return replace(self, transparent=bool(transparent), color=str(color))
+    def with_style(
+        self,
+        *,
+        transparent: Optional[bool] = None,
+        color: str,
+        blend_mode: Optional[str] = None,
+    ) -> "MaskItem":
+        """回傳套用指定透明、顏色與半透明合成模式的新影像遮罩 Instance。"""
+        is_trans = (
+            (qcolor_from_argb_hex(color).alpha() == 0)
+            if transparent is None
+            else bool(transparent)
+        )
+        eff_blend = (
+            self.blend_mode if blend_mode is None else normalize_blend_mode(blend_mode)
+        )
+        return replace(self, transparent=is_trans, color=str(color), blend_mode=eff_blend)
 
     @abstractmethod
     def draw(

@@ -274,7 +274,12 @@ class OperationHintWidget(QWidget):
         display_right = (compact_right_text or right_text) if self._compact_mode else right_text
 
         self.lbl_badge.setText(display_badge)
-        bg = "#4f46e5" if accent == "indigo" else "#d97706"
+        if accent == "indigo":
+            bg = "#4f46e5"
+        elif accent == "sky":
+            bg = "#0284c7"
+        else:
+            bg = "#d97706"
         if self._compact_mode:
             self.lbl_badge.setStyleSheet(
                 f"background-color: {bg}; color: #ffffff; border-radius: 4px;"

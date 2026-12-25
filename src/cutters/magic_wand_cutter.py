@@ -23,12 +23,19 @@ from PyQt6.QtWidgets import (
 from src.constants import (
     DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
     DEFAULT_MAGIC_WAND_TOLERANCE,
+    DEFAULT_MASK_BLEND_MODE,
     DEFAULT_MASK_COLOR,
     MAGIC_WAND_MAX_TOLERANCE,
     MAGIC_WAND_MIN_TOLERANCE,
+    MASK_BLEND_OVERLAY,
 )
 from src.cutters.base import CanvasContext, Cutter, MaskItem
-from src.cutters.helpers import draw_cross_marker, get_painter_visible_rect
+from src.cutters.helpers import (
+    draw_cross_marker,
+    get_painter_visible_rect,
+    resolve_mask_paint_params,
+)
+from src.mask_color import normalize_blend_mode, qcolor_from_argb_hex
 from src.i18n import t
 
 try:
@@ -702,6 +709,7 @@ class RegionMaskItem(MaskItem):
         *,
         transparent: bool = False,
         color: str = DEFAULT_MASK_COLOR,
+        blend_mode: str = DEFAULT_MASK_BLEND_MODE,
         mask_digest: bytes = b"",
         compressed_strips: Optional[tuple[bytes, ...]] = None,
         strip_rows: int = _REGION_MASK_STRIP_ROWS,
@@ -710,6 +718,7 @@ class RegionMaskItem(MaskItem):
         norm_bbox = (int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3]))
         object.__setattr__(self, "transparent", bool(transparent))
         object.__setattr__(self, "color", str(color))
+        object.__setattr__(self, "blend_mode", normalize_blend_mode(blend_mode))
         object.__setattr__(self, "bbox", norm_bbox)
 
         if compressed_strips is not None:
@@ -738,6 +747,7 @@ class RegionMaskItem(MaskItem):
         *,
         transparent: bool = False,
         color: str = DEFAULT_MASK_COLOR,
+        blend_mode: str = DEFAULT_MASK_BLEND_MODE,
         strip_rows: int = _REGION_MASK_STRIP_ROWS,
     ) -> "RegionMaskItem":
         """直接從 2D uint8 NumPy 遮罩陣列建立分帶壓縮的 RegionMaskItem。"""
@@ -746,15 +756,31 @@ class RegionMaskItem(MaskItem):
             mask_data=mask_arr,
             transparent=transparent,
             color=color,
+            blend_mode=blend_mode,
             strip_rows=strip_rows,
         )
 
-    def with_style(self, *, transparent: bool, color: str) -> "RegionMaskItem":
+    def with_style(
+        self,
+        *,
+        transparent: Optional[bool] = None,
+        color: str,
+        blend_mode: Optional[str] = None,
+    ) -> "RegionMaskItem":
         """以 O(1) 複用既有壓縮分帶回傳套用指定樣式的新 RegionMaskItem。"""
+        is_trans = (
+            (qcolor_from_argb_hex(color).alpha() == 0)
+            if transparent is None
+            else bool(transparent)
+        )
+        eff_blend = (
+            self.blend_mode if blend_mode is None else normalize_blend_mode(blend_mode)
+        )
         return RegionMaskItem(
             bbox=self.bbox,
-            transparent=bool(transparent),
+            transparent=is_trans,
             color=str(color),
+            blend_mode=eff_blend,
             mask_digest=self.mask_digest,
             compressed_strips=self.compressed_strips,
             strip_rows=self.strip_rows,
@@ -775,7 +801,14 @@ class RegionMaskItem(MaskItem):
         return sum(len(s) for s in self.compressed_strips)
 
     def cache_key(self) -> Hashable:
-        return ("region_mask", self.bbox, self.mask_digest, self.transparent, self.color)
+        return (
+            "region_mask",
+            self.bbox,
+            self.mask_digest,
+            self.transparent,
+            self.color,
+            self.blend_mode,
+        )
 
     def draw(
         self,
@@ -857,21 +890,37 @@ class RegionMaskItem(MaskItem):
             src_rect.width(),
             src_rect.height(),
         )
+        c, is_trans, eff_blend = resolve_mask_paint_params(
+            color=mask_color,
+            transparent=is_transparent,
+            blend_mode=self.blend_mode,
+        )
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-        if is_transparent:
+        if is_trans:
             mask_img.setColorTable([qRgba(0, 0, 0, 0), qRgba(0, 0, 0, clamped_alpha)])
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+            painter.drawImage(draw_target, mask_img, local_src_rect)
+        elif c.alpha() == 255 or eff_blend == MASK_BLEND_OVERLAY:
+            eff_a = max(0, min(255, int(round(c.alpha() * clamped_alpha / 255.0))))
+            if eff_a > 0:
+                mask_img.setColorTable(
+                    [qRgba(0, 0, 0, 0), qRgba(c.red(), c.green(), c.blue(), eff_a)]
+                )
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+                painter.drawImage(draw_target, mask_img, local_src_rect)
         else:
-            c = QColor(mask_color) if mask_color is not None else QColor(DEFAULT_MASK_COLOR)
-            if not c.isValid():
-                c = QColor(DEFAULT_MASK_COLOR)
-            mask_img.setColorTable(
-                [qRgba(0, 0, 0, 0), qRgba(c.red(), c.green(), c.blue(), clamped_alpha)]
-            )
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-
-        painter.drawImage(draw_target, mask_img, local_src_rect)
+            # 半透明 replace：Pass 1 依比例挖空原圖，Pass 2 疊加預乘半透明色
+            mask_img.setColorTable([qRgba(0, 0, 0, 0), qRgba(0, 0, 0, clamped_alpha)])
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+            painter.drawImage(draw_target, mask_img, local_src_rect)
+            eff_a = max(0, min(255, int(round(c.alpha() * clamped_alpha / 255.0))))
+            if eff_a > 0:
+                mask_img.setColorTable(
+                    [qRgba(0, 0, 0, 0), qRgba(c.red(), c.green(), c.blue(), eff_a)]
+                )
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                painter.drawImage(draw_target, mask_img, local_src_rect)
         painter.restore()
         del mask_img
         del mono_buf

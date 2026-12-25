@@ -1,13 +1,19 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 
 from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
-from src.constants import DEFAULT_MASK_COLOR
+from src.constants import (
+    DEFAULT_MASK_BLEND_MODE,
+    DEFAULT_MASK_COLOR,
+    MASK_BLEND_OVERLAY,
+    MASK_BLEND_REPLACE,
+)
 from src.i18n import t
+from src.mask_color import normalize_blend_mode, qcolor_from_argb_hex
 
 EDGE_HIT_TOLERANCE = 8.0
 
@@ -38,6 +44,29 @@ def normalize_inclusive_rect(p1: QPoint, p2: QPoint) -> tuple[int, int, int, int
     return left, top, right - left + 1, bottom - top + 1
 
 
+def resolve_mask_paint_params(
+    *,
+    color: QColor | str | None,
+    transparent: bool,
+    blend_mode: str = DEFAULT_MASK_BLEND_MODE,
+) -> tuple[QColor, bool, str]:
+    """
+    統一解析遮罩繪製參數為 (rgba_color, is_fully_transparent, effective_blend_mode)。
+    - transparent=True 或解析後 color.alpha()==0 -> 全透明挖空。
+    - color.alpha()==255 -> 完全不透明實色。
+    - 0 < color.alpha() < 255 -> 依 blend_mode 採 'replace' 或 'overlay'。
+    """
+    if transparent:
+        return QColor(255, 255, 255, 0), True, MASK_BLEND_REPLACE
+    c = qcolor_from_argb_hex(color, default=f"#ff{DEFAULT_MASK_COLOR.lstrip('#')}")
+    if c.alpha() == 0:
+        return c, True, MASK_BLEND_REPLACE
+    if c.alpha() == 255:
+        return c, False, MASK_BLEND_REPLACE
+    mode = normalize_blend_mode(blend_mode)
+    return c, False, mode
+
+
 def configure_mask_painter(
     painter: QPainter,
     *,
@@ -48,7 +77,8 @@ def configure_mask_painter(
     """依影像遮罩是否透明設定 QPainter 的混合模式與筆刷。"""
     painter.setPen(Qt.PenStyle.NoPen)
     clamped_alpha = max(0, min(255, alpha))
-    if transparent:
+    c, is_trans, _ = resolve_mask_paint_params(color=color, transparent=transparent)
+    if is_trans:
         if clamped_alpha >= 255:
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
             painter.setBrush(QColor(0, 0, 0, 0))
@@ -57,11 +87,57 @@ def configure_mask_painter(
             painter.setBrush(QColor(0, 0, 0, clamped_alpha))
     else:
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        c = QColor(color) if color is not None else QColor(DEFAULT_MASK_COLOR)
-        if not c.isValid():
-            c = QColor(DEFAULT_MASK_COLOR)
-        c.setAlpha(clamped_alpha)
-        painter.setBrush(c)
+        eff_a = max(0, min(255, int(round(c.alpha() * clamped_alpha / 255.0))))
+        painter.setBrush(QColor(c.red(), c.green(), c.blue(), eff_a))
+
+
+def paint_mask_shape(
+    painter: QPainter,
+    draw_fn: Callable[[], None],
+    *,
+    alpha: int,
+    color: QColor | str | None,
+    transparent: bool,
+    blend_mode: str = DEFAULT_MASK_BLEND_MODE,
+) -> None:
+    """
+    繪製任意幾何遮罩形狀，精確支援全透明、不透明實色與半透明「取代／疊加」。
+    半透明 replace 採 Pass 1 (DestinationOut) + Pass 2 (Plus) 雙階段合成，確保抗鋸齒精準且不傷及範圍外像素。
+    """
+    clamped_alpha = max(0, min(255, int(alpha)))
+    if clamped_alpha <= 0:
+        return
+    c, is_trans, eff_blend = resolve_mask_paint_params(
+        color=color, transparent=transparent, blend_mode=blend_mode
+    )
+    painter.setPen(Qt.PenStyle.NoPen)
+    if is_trans:
+        if clamped_alpha >= 255:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+            painter.setBrush(QColor(0, 0, 0, 0))
+        else:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+            painter.setBrush(QColor(0, 0, 0, clamped_alpha))
+        draw_fn()
+        return
+
+    if c.alpha() == 255 or eff_blend == MASK_BLEND_OVERLAY:
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        eff_a = max(0, min(255, int(round(c.alpha() * clamped_alpha / 255.0))))
+        if eff_a > 0:
+            painter.setBrush(QColor(c.red(), c.green(), c.blue(), eff_a))
+            draw_fn()
+        return
+
+    # 半透明 replace：清除原圖比例後補入預乘半透明色
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+    painter.setBrush(QColor(0, 0, 0, clamped_alpha))
+    draw_fn()
+    eff_a = max(0, min(255, int(round(c.alpha() * clamped_alpha / 255.0))))
+    if eff_a > 0:
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        painter.setBrush(QColor(c.red(), c.green(), c.blue(), eff_a))
+        draw_fn()
 
 
 def draw_cross_marker(painter: QPainter, cx: int, cy: int) -> None:

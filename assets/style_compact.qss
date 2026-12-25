@@ -35,6 +35,10 @@ QPushButton#btn_help {
     border-radius: 5px;
 }
 
+QPushButton#btn_mask_color {
+    padding: 0px;
+}
+
 #ImageCountLabel,
 #HintTextLabel,
 #HintSepLabel {

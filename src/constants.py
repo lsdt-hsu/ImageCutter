@@ -39,12 +39,36 @@ EXPORT_FORMAT_PNG = "png"
 EXPORT_FORMAT_ORIGINAL = "original"
 VALID_EXPORT_FORMATS = (EXPORT_FORMAT_PNG, EXPORT_FORMAT_ORIGINAL)
 
-# 預設輸出與遮罩底色設定（預設 PNG + 全透明，實色備援為白色）
+# 預設輸出與遮罩底色設定（預設 PNG + 全透明白 #00ffffff）
 DEFAULT_EXPORT_FORMAT = EXPORT_FORMAT_PNG
 DEFAULT_MASK_TRANSPARENT = True
 DEFAULT_MASK_COLOR = "#ffffff"
+DEFAULT_MASK_COLOR_ARGB = "#00ffffff"
 
-# 設定對話框預設常用色塊
+# 半透明遮罩合成模式（僅在 0 < alpha < 255 時生效）
+MASK_BLEND_REPLACE = "replace"
+MASK_BLEND_OVERLAY = "overlay"
+VALID_MASK_BLEND_MODES = (MASK_BLEND_REPLACE, MASK_BLEND_OVERLAY)
+DEFAULT_MASK_BLEND_MODE = MASK_BLEND_REPLACE
+
+# 遮罩色盤配置常數
+MASK_CUSTOM_COLOR_COUNT = 8
+MASK_RECENT_COLOR_COUNT = 8
+DEFAULT_CUSTOM_MASK_COLOR = "#ffffffff"
+MASK_SIMILAR_COLOR_THRESHOLD = 24.0
+MASK_BASIC_TRANSPARENT_COLOR = "#00ffffff"
+
+# Windows 小畫家經典 20 基本純色（2 列 × 10 格，全部不透明）
+MASK_BASIC_PALETTE_20 = (
+    # 第 1 列（深色／主色）
+    "#ff000000", "#ff7f7f7f", "#ff880015", "#ffed1c24", "#ffff7f27",
+    "#fffff200", "#ff22b14c", "#ff00a2e8", "#ff3f48cc", "#ffa349a4",
+    # 第 2 列（淺色對應）
+    "#ffffffff", "#ffc3c3c3", "#ffb97a57", "#ffffaec9", "#ffffc90e",
+    "#ffefe4b0", "#ffb5e61d", "#ff99d9ea", "#ff7092be", "#ffc8bfe7",
+)
+
+# 設定對話框預設常用色塊（保留供舊常數參照）
 MASK_COLOR_PRESETS = (
     ("#ffffff", "color.white"),
     ("#000000", "color.black"),

@@ -16,6 +16,7 @@ from src.utils import natural_sort_key_fn
 from src.cutters.base import MaskItem
 from src.cutters.helpers import normalize_inclusive_rect
 from src.i18n import t
+from src.mask_color import qcolor_from_argb_hex
 
 
 class ExportError(Exception):
@@ -133,9 +134,8 @@ def export_cropped_image(
 
     # 非透明格式（JPEG / BMP）若含有 Alpha 通道，先合成至不透明底色避免透明區變黑
     if qt_format in ("JPEG", "BMP") and cropped_image.hasAlphaChannel():
-        bg = QColor(fallback_bg_color)
-        if not bg.isValid():
-            bg = QColor(DEFAULT_MASK_COLOR)
+        bg = qcolor_from_argb_hex(fallback_bg_color, default=f"#ff{DEFAULT_MASK_COLOR.lstrip('#')}")
+        bg.setAlpha(255)
         rgb_image = QImage(cropped_image.size(), QImage.Format.Format_RGB888)
         rgb_image.fill(bg)
         bg_painter = QPainter(rgb_image)

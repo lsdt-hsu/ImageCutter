@@ -155,7 +155,7 @@ class TestCutterInterface(unittest.TestCase):
         added = state.add_mask(generated)
         self.assertTrue(added)
         self.assertEqual(len(state.applied_masks), 1)
-        self.assertEqual(state.applied_masks[0].color, "#00ff00")
+        self.assertEqual(state.applied_masks[0].color, "#ff00ff00")
 
         img = create_solid_image(40, 40, "#ff0000")
         p = QPainter(img)

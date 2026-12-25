@@ -56,9 +56,9 @@ class TestCutterIntegration(unittest.TestCase):
         # 變更底色設定不影響已套用的影像遮罩
         state.set_mask_style("#445566", True)
         self.assertTrue(state.add_mask(RectMaskItem(rect=(10, 10, 10, 10))))
-        self.assertEqual(state.applied_masks[0].color, "#112233")
+        self.assertEqual(state.applied_masks[0].color, "#ff112233")
         self.assertFalse(state.applied_masks[0].transparent)
-        self.assertEqual(state.applied_masks[1].color, "#445566")
+        self.assertEqual(state.applied_masks[1].color, "#00445566")
         self.assertTrue(state.applied_masks[1].transparent)
 
         # 填滿至 MAX_MASKS 上限
@@ -745,14 +745,14 @@ class TestCutterIntegration(unittest.TestCase):
         self.assertTrue(state.redo_last_mask())
         self.assertEqual(len(state.applied_masks), 1)
         self.assertEqual(len(state.redo_stack), 1)
-        self.assertEqual(state.applied_masks[0].color, "#112233")
+        self.assertEqual(state.applied_masks[0].color, "#ff112233")
         self.assertFalse(state.applied_masks[0].transparent)
 
         # 尚有可 Redo 紀錄時新增新遮罩，應清空 redo_stack（分支編輯語意）
         self.assertTrue(state.add_mask(RectMaskItem(rect=(20, 20, 10, 10))))
         self.assertFalse(state.can_redo)
         self.assertEqual(len(state.redo_stack), 0)
-        self.assertEqual(state.applied_masks[1].color, "#998877")
+        self.assertEqual(state.applied_masks[1].color, "#ff998877")
 
         # Undo 後呼叫 clear_all_masks 與 set_temp_image 皆應清空 redo_stack
         self.assertTrue(state.undo_last_mask())

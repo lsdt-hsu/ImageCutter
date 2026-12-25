@@ -13,6 +13,8 @@ from src.constants import (
     DEFAULT_EXPORT_FORMAT,
     DEFAULT_MASK_TRANSPARENT,
     DEFAULT_MASK_COLOR,
+    DEFAULT_MASK_COLOR_ARGB,
+    DEFAULT_MASK_BLEND_MODE,
     MAGIC_WAND_MIN_TOLERANCE,
     MAGIC_WAND_MAX_TOLERANCE,
     DEFAULT_MAGIC_WAND_TOLERANCE,
@@ -34,6 +36,14 @@ from src.constants import (
     DEFAULT_LANGUAGE,
 )
 from src.i18n import detect_system_language, normalize_language
+from src.mask_color import (
+    normalize_argb_hex,
+    normalize_blend_mode,
+    normalize_custom_colors,
+    normalize_recent_colors,
+    parse_hex_color,
+    qcolor_from_argb_hex,
+)
 
 
 class SettingsManager:
@@ -44,17 +54,33 @@ class SettingsManager:
         return DEFAULT_EXPORT_FORMAT
 
     @staticmethod
-    def _normalize_mask_color(color_str) -> str:
+    def _normalize_mask_color(color_str, legacy_transparent: Optional[bool] = None) -> str:
+        """支援 #aarrggbb；若讀取舊版 7 碼 #rrggbb 則依 legacy_transparent 遷移 Alpha。"""
         if isinstance(color_str, str):
-            c = QColor(color_str)
+            raw = color_str.strip()
+            bare = raw.lstrip("#")
+            if len(bare) == 8:
+                return normalize_argb_hex(raw, default=DEFAULT_MASK_COLOR_ARGB)
+            if len(bare) == 6:
+                parsed = parse_hex_color(raw)
+                if parsed is not None:
+                    if legacy_transparent is True:
+                        parsed.setAlpha(0)
+                    else:
+                        parsed.setAlpha(255)
+                    return parsed.name(QColor.NameFormat.HexArgb).lower()
+            c = QColor(raw)
             if c.isValid():
-                return c.name(QColor.NameFormat.HexRgb)
-        return DEFAULT_MASK_COLOR
+                if legacy_transparent is True:
+                    c.setAlpha(0)
+                return c.name(QColor.NameFormat.HexArgb).lower()
+        if legacy_transparent is False:
+            return normalize_argb_hex(DEFAULT_MASK_COLOR, default="#ffffffff")
+        return DEFAULT_MASK_COLOR_ARGB
 
     @staticmethod
-    def _normalize_mask_transparent(transparent, export_format: str) -> bool:
-        if export_format != EXPORT_FORMAT_PNG:
-            return False
+    def _normalize_mask_transparent(transparent, export_format: str | None = None) -> bool:
+        """相容舊介面：保留透明旗標（不再因輸出格式洗掉使用者的透明色設定）。"""
         return bool(transparent)
 
     @staticmethod
@@ -147,7 +173,10 @@ class SettingsManager:
             "export_folder": "",
             "export_format": DEFAULT_EXPORT_FORMAT,
             "mask_transparent": DEFAULT_MASK_TRANSPARENT,
-            "mask_color": DEFAULT_MASK_COLOR,
+            "mask_color": DEFAULT_MASK_COLOR_ARGB,
+            "mask_blend_mode": DEFAULT_MASK_BLEND_MODE,
+            "mask_custom_colors": normalize_custom_colors([]),
+            "mask_recent_colors": [],
             "magic_wand_tolerance": DEFAULT_MAGIC_WAND_TOLERANCE,
             "magic_wand_consider_alpha": DEFAULT_MAGIC_WAND_CONSIDER_ALPHA,
             "brush_size": DEFAULT_BRUSH_SIZE,
@@ -175,12 +204,30 @@ class SettingsManager:
         defaults["export_format"] = SettingsManager._normalize_export_format(
             defaults.get("export_format")
         )
-        defaults["mask_color"] = SettingsManager._normalize_mask_color(
-            defaults.get("mask_color")
+        legacy_transparent = (
+            raw_data.get("mask_transparent")
+            if isinstance(raw_data, dict) and "mask_transparent" in raw_data
+            else DEFAULT_MASK_TRANSPARENT
         )
-        defaults["mask_transparent"] = SettingsManager._normalize_mask_transparent(
-            defaults.get("mask_transparent"),
-            defaults["export_format"],
+        raw_color = (
+            raw_data.get("mask_color")
+            if isinstance(raw_data, dict) and "mask_color" in raw_data
+            else DEFAULT_MASK_COLOR_ARGB
+        )
+        defaults["mask_color"] = SettingsManager._normalize_mask_color(
+            raw_color, legacy_transparent=bool(legacy_transparent)
+        )
+        defaults["mask_transparent"] = (
+            qcolor_from_argb_hex(defaults["mask_color"]).alpha() == 0
+        )
+        defaults["mask_blend_mode"] = normalize_blend_mode(
+            defaults.get("mask_blend_mode")
+        )
+        defaults["mask_custom_colors"] = normalize_custom_colors(
+            defaults.get("mask_custom_colors")
+        )
+        defaults["mask_recent_colors"] = normalize_recent_colors(
+            defaults.get("mask_recent_colors")
         )
         defaults["magic_wand_tolerance"] = SettingsManager._normalize_magic_wand_tolerance(
             defaults.get("magic_wand_tolerance")

@@ -777,3 +777,148 @@ QDialog#HelpWizardDialog[density="compact"] QPushButton#HelpWizardDotButton {
 QDialog#HelpWizardDialog[density="compact"] QPushButton#HelpWizardDotButton[active="true"] {
     border-radius: 3px;
 }
+
+/* Mask Color Button & Dialog */
+QPushButton#btn_mask_color {
+    background-color: transparent;
+    border: none;
+    padding: 0px;
+}
+
+QDialog#MaskColorDialog {
+    background-color: #0f172a;
+}
+QFrame#MaskColorSection {
+    background-color: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 8px;
+}
+QLabel#MaskColorSectionTitle {
+    font-size: 12px;
+    font-weight: 700;
+    color: #f1f5f9;
+}
+QLabel#MaskColorHintLabel {
+    font-size: 10px;
+    color: #94a3b8;
+}
+QLabel#MaskColorFieldLabel {
+    font-size: 11px;
+    font-weight: 600;
+    color: #cbd5e1;
+}
+QSpinBox#MaskColorSpinBox {
+    background-color: #0f172a;
+    color: #f8fafc;
+    border: 1px solid #475569;
+    border-radius: 4px;
+    padding: 2px 2px 2px 4px;
+    font-size: 11px;
+    font-family: Consolas, monospace;
+}
+QSpinBox#MaskColorSpinBox:focus {
+    border-color: #6366f1;
+}
+QSpinBox#MaskColorSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 15px;
+    margin-top: 1px;
+    margin-right: 1px;
+    border-left: 1px solid #334155;
+    border-bottom: 1px solid #334155;
+    border-top-right-radius: 3px;
+    background-color: #1e293b;
+}
+QSpinBox#MaskColorSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 15px;
+    margin-bottom: 1px;
+    margin-right: 1px;
+    border-left: 1px solid #334155;
+    border-bottom-right-radius: 3px;
+    background-color: #1e293b;
+}
+QSpinBox#MaskColorSpinBox::up-button:hover,
+QSpinBox#MaskColorSpinBox::down-button:hover {
+    background-color: #334155;
+}
+QSpinBox#MaskColorSpinBox::up-button:pressed,
+QSpinBox#MaskColorSpinBox::down-button:pressed {
+    background-color: #475569;
+}
+QSpinBox#MaskColorSpinBox::up-arrow {
+    width: 0px;
+    height: 0px;
+    border-left: 3px solid transparent;
+    border-right: 3px solid transparent;
+    border-bottom: 3px solid #cbd5e1;
+}
+QSpinBox#MaskColorSpinBox::down-arrow {
+    width: 0px;
+    height: 0px;
+    border-left: 3px solid transparent;
+    border-right: 3px solid transparent;
+    border-top: 3px solid #cbd5e1;
+}
+QLineEdit#MaskColorHexEdit {
+    background-color: #0f172a;
+    color: #f8fafc;
+    border: 1px solid #475569;
+    border-radius: 4px;
+    padding: 2px 4px;
+    font-size: 11px;
+    font-family: Consolas, monospace;
+}
+QLineEdit#MaskColorHexEdit:focus {
+    border-color: #6366f1;
+}
+QPushButton#MaskColorActionButton {
+    background-color: #334155;
+    color: #e2e8f0;
+    border: 1px solid #475569;
+    border-radius: 5px;
+    padding: 4px 7px;
+    font-size: 11px;
+}
+QPushButton#MaskColorActionButton:hover {
+    background-color: #475569;
+    border-color: #6366f1;
+}
+QPushButton#MaskColorModeButton {
+    background-color: #0f172a;
+    color: #cbd5e1;
+    border: 1px solid #475569;
+    border-radius: 5px;
+    padding: 3px 6px;
+    font-size: 11px;
+}
+QPushButton#MaskColorModeButton:checked {
+    background-color: #4f46e5;
+    color: #ffffff;
+    border-color: #818cf8;
+}
+QPushButton#MaskColorModeButton:disabled {
+    background-color: #0f172a;
+    color: #64748b;
+    border-color: #334155;
+}
+QFrame#MaskColorNoticeBar {
+    background-color: #172554;
+    border: 1px solid #38bdf8;
+    border-radius: 6px;
+}
+QLabel#MaskColorNoticeLabel {
+    font-size: 11px;
+    color: #e0f2fe;
+}
+QFrame#MaskColorSimilarBar {
+    background-color: #451a03;
+    border: 1px solid #f59e0b;
+    border-radius: 6px;
+}
+QLabel#MaskColorSimilarLabel {
+    font-size: 11px;
+    color: #fef3c7;
+}

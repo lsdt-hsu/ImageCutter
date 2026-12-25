@@ -17,11 +17,11 @@ from src.cutters.base import CanvasContext, Cutter, MaskItem
 from src.cutters.helpers import (
     BoxHandleHelper,
     RegionCutControlWidget,
-    configure_mask_painter,
     draw_cross_marker,
     get_invert_outer_rect,
     normalize_inclusive_rect,
     normalize_points,
+    paint_mask_shape,
 )
 from src.i18n import t
 
@@ -34,7 +34,7 @@ class RectMaskItem(MaskItem):
     invert: bool = False
 
     def cache_key(self) -> Hashable:
-        return ('rect_mask', self.rect, self.invert, self.transparent, self.color)
+        return ('rect_mask', self.rect, self.invert, self.transparent, self.color, self.blend_mode)
 
     def draw(
         self,
@@ -59,20 +59,29 @@ class RectMaskItem(MaskItem):
         mask_color = self.color if color is None else color
 
         painter.save()
-        configure_mask_painter(
-            painter,
-            alpha=alpha,
-            color=mask_color,
-            transparent=is_transparent,
-        )
         if self.invert:
             path = QPainterPath()
             path.setFillRule(Qt.FillRule.OddEvenFill)
             path.addRect(get_invert_outer_rect(painter))
             path.addRect(QRectF(r_left, r_top, r_w, r_h))
-            painter.drawPath(path)
+            paint_mask_shape(
+                painter,
+                lambda: painter.drawPath(path),
+                alpha=alpha,
+                color=mask_color,
+                transparent=is_transparent,
+                blend_mode=self.blend_mode,
+            )
         else:
-            painter.drawRect(QRectF(r_left, r_top, r_w, r_h))
+            rect_f = QRectF(r_left, r_top, r_w, r_h)
+            paint_mask_shape(
+                painter,
+                lambda: painter.drawRect(rect_f),
+                alpha=alpha,
+                color=mask_color,
+                transparent=is_transparent,
+                blend_mode=self.blend_mode,
+            )
         painter.restore()
 
 

@@ -10,7 +10,11 @@ from PyQt6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from src.cutters.base import CanvasContext, Cutter, MaskItem
-from src.cutters.helpers import configure_mask_painter, draw_cross_marker, get_painter_visible_rect
+from src.cutters.helpers import (
+    draw_cross_marker,
+    get_painter_visible_rect,
+    paint_mask_shape,
+)
 from src.i18n import t
 from src.utils import get_line_abc, get_line_intersections
 
@@ -129,7 +133,7 @@ class OneCutMaskItem(MaskItem):
     side: float
 
     def cache_key(self) -> Hashable:
-        return ('one_cut', self.line, self.side, self.transparent, self.color)
+        return ('one_cut', self.line, self.side, self.transparent, self.color, self.blend_mode)
 
     def draw(
         self,
@@ -166,14 +170,16 @@ class OneCutMaskItem(MaskItem):
             if d_center < -half_diag_img:
                 return
             if d_center > half_diag_img:
+                fill_rect = vis.adjusted(-2.0, -2.0, 2.0, 2.0)
                 painter.save()
-                configure_mask_painter(
+                paint_mask_shape(
                     painter,
+                    lambda: painter.drawRect(fill_rect),
                     alpha=alpha,
                     color=mask_color,
                     transparent=is_transparent,
+                    blend_mode=self.blend_mode,
                 )
-                painter.drawRect(vis.adjusted(-2.0, -2.0, 2.0, 2.0))
                 painter.restore()
                 return
             ref_x = cx_img - d_center * nx
@@ -205,13 +211,14 @@ class OneCutMaskItem(MaskItem):
         poly = QPolygonF([p1, p2, p3, p4])
 
         painter.save()
-        configure_mask_painter(
+        paint_mask_shape(
             painter,
+            lambda: painter.drawPolygon(poly),
             alpha=alpha,
             color=mask_color,
             transparent=is_transparent,
+            blend_mode=self.blend_mode,
         )
-        painter.drawPolygon(poly)
         painter.restore()
 
 

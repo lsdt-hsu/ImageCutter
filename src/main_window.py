@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QSplitter, QFrame, QMessageBox, QDialog
 )
-from PyQt6.QtGui import QImage, QPixmap, QKeySequence, QIcon, QShortcut, QImageReader, QCursor
+from PyQt6.QtGui import QColor, QImage, QPixmap, QKeySequence, QIcon, QShortcut, QImageReader, QCursor
 from PyQt6.QtCore import Qt, QEvent, QSize, QPoint, QPointF, QRect, QTimer, QDateTime
 
 from src.constants import (
@@ -18,6 +18,8 @@ from src.constants import (
     CUTTER_CONTROL_PANEL,
     VALID_CUTTER_CONTROL_MODES,
     DEFAULT_CUTTER_CONTROL_MODE,
+    DEFAULT_MASK_BLEND_MODE,
+    DEFAULT_MASK_COLOR_ARGB,
     UI_MODE_STANDARD,
     UI_MODE_COMPACT,
     DEFAULT_UI_MODE,
@@ -37,7 +39,21 @@ from src.i18n import (
 )
 from src.utils import natural_sort_key_fn
 from src.settings_manager import SettingsManager
-from src.exporter import ExportError, _apply_masks_to_image, export_cropped_image
+from src.exporter import (
+    ExportError,
+    _apply_masks_to_image,
+    export_cropped_image,
+    resolve_export_target,
+)
+from src.mask_color import (
+    format_argb_display,
+    format_supports_alpha,
+    normalize_argb_hex,
+    normalize_blend_mode,
+    normalize_custom_colors,
+    normalize_recent_colors,
+    qcolor_from_argb_hex,
+)
 from src.editor_state import (
     EditorState,
     ToolMode,
@@ -55,7 +71,8 @@ from src.dialogs import (
 )
 from src.widgets import (
     ImageDisplayLabel, ImageScrollArea, ExportSidebar, SourceSidebar,
-    RadialMenuWidget, OperationHintWidget, SidebarToggleButton, HelpButton, HelpWizardDialog
+    RadialMenuWidget, OperationHintWidget, SidebarToggleButton, HelpButton, HelpWizardDialog,
+    MaskColorButton, MaskColorDialog,
 )
 
 
@@ -226,10 +243,23 @@ class MainWindow(QMainWindow):
         self.export_folder = self.settings["export_folder"]
         self.selected_file_path = None     # Currently active displayed source image path
 
-        # 輸出格式與新建遮罩底色設定
+        # 輸出格式與新建遮罩底色設定（支援完整 #aarrggbb 與半透明合成模式，並相容舊版 7 碼設定遷移）
         self.export_format = self.settings["export_format"]
-        self.mask_transparent = self.settings["mask_transparent"]
-        self.mask_color = self.settings["mask_color"]
+        self.mask_color = SettingsManager._normalize_mask_color(
+            self.settings.get("mask_color", DEFAULT_MASK_COLOR_ARGB),
+            legacy_transparent=bool(self.settings.get("mask_transparent", True)),
+        )
+        self.mask_transparent = (qcolor_from_argb_hex(self.mask_color).alpha() == 0)
+        self.mask_blend_mode = normalize_blend_mode(
+            self.settings.get("mask_blend_mode", DEFAULT_MASK_BLEND_MODE)
+        )
+        self.mask_custom_colors = normalize_custom_colors(
+            self.settings.get("mask_custom_colors", [])
+        )
+        self.mask_recent_colors = normalize_recent_colors(
+            self.settings.get("mask_recent_colors", [])
+        )
+        self._pending_mask_color_dialog: Optional[MaskColorDialog] = None
         self.magic_wand_tolerance = self.settings.get(
             "magic_wand_tolerance", DEFAULT_MAGIC_WAND_TOLERANCE
         )
@@ -299,11 +329,11 @@ class MainWindow(QMainWindow):
                     on_control_mode_changed=self._on_cutter_control_mode_changed,
                 )
         self.state = EditorState()
-        self.state.set_mask_style(self.mask_color, self.mask_transparent)
         self.last_esc_time = 0
         self._swallow_mouse_release_buttons: set[Qt.MouseButton] = set()
 
         self.setup_ui()
+        self._sync_mask_style_to_state()
         self.apply_ui_mode(self.ui_mode, adjust_splitter=False)
         self.main_splitter.setSizes(self.settings["splitter_sizes"])
         self._clamp_window_geometry_to_screen()
@@ -392,6 +422,12 @@ class MainWindow(QMainWindow):
         self.btn_crop_export.hide()
         self._center_toolbar_layout.addWidget(self.btn_crop_export)
 
+        # 獨立「遮罩色」入口按鈕（置於設定按鈕左側，保留 help 按鈕位於 settings 右側）
+        self.btn_mask_color = MaskColorButton(self.mask_color)
+        self.btn_mask_color.clicked.connect(self.open_mask_color_dialog)
+        self._update_mask_color_button_tooltip()
+        self._center_toolbar_layout.addWidget(self.btn_mask_color)
+
         # 設定按鈕（點擊開啟設定對話框）
         self.btn_settings = QPushButton(f"⚙ {t('toolbar.settings')}")
         self.btn_settings.setObjectName("btn_settings")
@@ -423,6 +459,7 @@ class MainWindow(QMainWindow):
         self.image_display.back_or_cancel_requested.connect(self.handle_back_or_cancel)
         self.image_display.radial_menu_requested.connect(self.show_radial_menu)
         self.image_display.remove_selection_requested.connect(self.confirm_remove_selection)
+        self.image_display.color_picked.connect(self._on_color_picked)
 
         # Custom scroll area for panning and zooming (also manages floating action button)
         self.image_scroll_area = ImageScrollArea(self.image_display)
@@ -577,6 +614,7 @@ class MainWindow(QMainWindow):
         self._center_widget.setMinimumWidth(self._center_min_width())
         self.btn_toggle_source_sidebar.set_compact_mode(is_compact)
         self.btn_toggle_export_sidebar.set_compact_mode(is_compact)
+        self.btn_mask_color.set_compact_mode(is_compact)
         self.btn_help.set_compact_mode(is_compact)
         self.op_hint.set_compact_mode(is_compact)
         self.source_sidebar.set_compact_mode(is_compact)
@@ -588,6 +626,7 @@ class MainWindow(QMainWindow):
         self.update_sidebar_max_widths()
         self.update_operation_hint()
         self.update_cutter_control_mode_button()
+        self._update_mask_color_button_tooltip()
         self._update_settings_button_tooltip()
 
         if adjust_splitter:
@@ -629,6 +668,7 @@ class MainWindow(QMainWindow):
             t("toolbar.export_compact") if is_compact else t("toolbar.export")
         )
         self.btn_settings.setText("⚙" if is_compact else f"⚙ {t('toolbar.settings')}")
+        self._update_mask_color_button_tooltip()
         self._update_settings_button_tooltip()
         self.btn_help.setToolTip(t("toolbar.help_tooltip"))
         self._update_sidebar_toggle_tooltips()
@@ -777,6 +817,7 @@ class MainWindow(QMainWindow):
         self.source_sidebar.set_interaction_enabled(enabled)
         self.export_sidebar.set_export_button_enabled(enabled)
         self.btn_crop_export.setEnabled(enabled)
+        self.btn_mask_color.setEnabled(enabled)
         self.btn_settings.setEnabled(enabled)
         self.shortcut_left.setEnabled(enabled)
         self.shortcut_right.setEnabled(enabled)
@@ -817,16 +858,41 @@ class MainWindow(QMainWindow):
     def _on_magnetic_lasso_settings_changed(self, sensitivity: int) -> None:
         self.magnetic_lasso_sensitivity = int(sensitivity)
 
+    def _current_target_format_info(self) -> tuple[str, bool]:
+        """依目前載入圖片與輸出格式選項計算實際儲存格式與是否支援透明。"""
+        if self.selected_file_path:
+            _, qt_fmt, _ = resolve_export_target(self.selected_file_path, self.export_format)
+            return qt_fmt.upper(), format_supports_alpha(qt_fmt)
+        if self.export_format == EXPORT_FORMAT_PNG:
+            return "PNG", True
+        return "PNG", True
+
+    def _sync_mask_style_to_state(self) -> None:
+        _qt_fmt, supports_alpha = self._current_target_format_info()
+        self.mask_color = normalize_argb_hex(self.mask_color)
+        self.mask_transparent = (qcolor_from_argb_hex(self.mask_color).alpha() == 0)
+        self.state.set_mask_style(
+            self.mask_color,
+            self.mask_transparent,
+            blend_mode=self.mask_blend_mode,
+            format_supports_alpha=supports_alpha,
+        )
+        if hasattr(self, "btn_mask_color"):
+            self.btn_mask_color.set_color(self.mask_color)
+            self._update_mask_color_button_tooltip()
+
+    def _update_mask_color_button_tooltip(self) -> None:
+        if not hasattr(self, "btn_mask_color"):
+            return
+        self.btn_mask_color.setToolTip(
+            t("toolbar.mask_color_tooltip", color=format_argb_display(self.mask_color))
+        )
+
     def _update_settings_button_tooltip(self):
         fmt_label = (
             t("settings.fmt.png_short")
             if self.export_format == EXPORT_FORMAT_PNG
             else t("settings.fmt.original_short")
-        )
-        color_label = (
-            t("settings.mask_bg.transparent_short")
-            if self.mask_transparent
-            else self.mask_color.upper()
         )
         mode_label = (
             t("settings.ui_mode.compact_short")
@@ -834,14 +900,86 @@ class MainWindow(QMainWindow):
             else t("settings.ui_mode.standard_short")
         )
         self.btn_settings.setToolTip(
-            t("toolbar.settings_tooltip", fmt=fmt_label, color=color_label, mode=mode_label)
+            t("toolbar.settings_tooltip", fmt=fmt_label, mode=mode_label)
         )
+
+    def _dispose_pending_mask_color_dialog(self) -> None:
+        dlg = self._pending_mask_color_dialog
+        self._pending_mask_color_dialog = None
+        if dlg is not None:
+            dlg.setParent(None)
+            dlg.deleteLater()
+
+    def open_mask_color_dialog(self) -> None:
+        if not self.state.is_normal:
+            return
+        if self.image_display.is_pan_mode_active:
+            self.image_display.exit_middle_pan_mode(suppress_wheel_debounce=False)
+        self._dispose_pending_mask_color_dialog()
+        qt_fmt, supports_alpha = self._current_target_format_info()
+        dialog = MaskColorDialog(
+            current_color=self.mask_color,
+            blend_mode=self.mask_blend_mode,
+            custom_colors=self.mask_custom_colors,
+            recent_colors=self.mask_recent_colors,
+            format_supports_alpha=supports_alpha,
+            target_format_name=qt_fmt,
+            parent=self,
+        )
+        self._run_mask_color_dialog(dialog)
+
+    def _run_mask_color_dialog(self, dialog: MaskColorDialog) -> None:
+        qt_fmt, supports_alpha = self._current_target_format_info()
+        dialog.set_format_info(
+            format_supports_alpha=supports_alpha,
+            target_format_name=qt_fmt,
+        )
+        res = dialog.exec()
+        if res == MaskColorDialog.RESULT_PICK_SCREEN:
+            self._pending_mask_color_dialog = dialog
+            dialog.hide()
+            self._enter_color_pick_mode()
+            return
+
+        if res == QDialog.DialogCode.Accepted:
+            (
+                self.mask_color,
+                self.mask_blend_mode,
+                self.mask_custom_colors,
+                self.mask_recent_colors,
+            ) = dialog.get_result()
+            self._sync_mask_style_to_state()
+            self._persist_settings()
+            self.image_display.update()
+
+        self._pending_mask_color_dialog = None
+        if hasattr(dialog, "deleteLater"):
+            dialog.deleteLater()
+
+    def _enter_color_pick_mode(self) -> None:
+        self.state.enter_color_pick()
+        self._sync_ui_for_mode_change(enabled=False)
+        self.image_display.restore_default_cursor()
+
+    def _resume_mask_color_dialog(self, picked_color: Optional[QColor] = None) -> None:
+        self.image_display.hide_color_pick_loupe()
+        dlg = self._pending_mask_color_dialog
+        self._pending_mask_color_dialog = None
+        self.exit_to_normal_mode()
+        if dlg is not None and not self._is_closed:
+            if picked_color is not None and picked_color.isValid():
+                dlg.apply_picked_color(picked_color)
+            self._run_mask_color_dialog(dlg)
+        elif dlg is not None:
+            dlg.deleteLater()
+
+    def _on_color_picked(self, color: QColor) -> None:
+        if self.state.mode == ToolMode.COLOR_PICK:
+            self._resume_mask_color_dialog(color)
 
     def open_settings_dialog(self):
         dialog = SettingsDialog(
             export_format=self.export_format,
-            mask_transparent=self.mask_transparent,
-            mask_color=self.mask_color,
             parent=self,
             ui_mode=self.ui_mode,
             suppress_low_res_prompt=self.suppress_low_res_prompt,
@@ -851,7 +989,7 @@ class MainWindow(QMainWindow):
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 accepted = True
-                self.export_format, self.mask_transparent, self.mask_color = dialog.get_settings()
+                self.export_format = dialog.get_export_format()
                 new_ui_mode, new_suppress = dialog.get_ui_settings()
                 new_language = dialog.get_language()
         finally:
@@ -860,7 +998,7 @@ class MainWindow(QMainWindow):
 
         if accepted:
             self.suppress_low_res_prompt = new_suppress
-            self.state.set_mask_style(self.mask_color, self.mask_transparent)
+            self._sync_mask_style_to_state()
             if new_language != self.language:
                 self.apply_language(new_language)
             if new_ui_mode != self.ui_mode:
@@ -1004,6 +1142,10 @@ class MainWindow(QMainWindow):
 
     def handle_back_or_cancel(self):
         """所有作業模式統一的右鍵／Esc「上一步／退出」行為。"""
+        if self.state.mode == ToolMode.COLOR_PICK:
+            self._resume_mask_color_dialog(None)
+            return
+
         if self.state.mode == ToolMode.SELECT_BOX:
             if self.state.phase == 1:
                 self.state.crop_topleft = None
@@ -1109,6 +1251,7 @@ class MainWindow(QMainWindow):
             self.state.set_temp_image(None)
             self.image_display.set_pixmap(None, sync_temp_image=False)
             self.source_sidebar.select_image(None, scroll_into_view=False)
+            self._sync_mask_style_to_state()
             if show_empty_warning:
                 QMessageBox.information(
                     self, t("dialog.title.info"), t("msg.no_supported_images")
@@ -1173,6 +1316,7 @@ class MainWindow(QMainWindow):
                 pixmap = QPixmap.fromImage(source_image)
 
             self.image_display.set_pixmap(pixmap, sync_temp_image=False)
+            self._sync_mask_style_to_state()
             self.source_sidebar.select_image(
                 self.selected_file_path,
                 scroll_into_view=scroll_sidebar
@@ -1333,6 +1477,9 @@ class MainWindow(QMainWindow):
             "export_format": self.export_format,
             "mask_transparent": self.mask_transparent,
             "mask_color": self.mask_color,
+            "mask_blend_mode": self.mask_blend_mode,
+            "mask_custom_colors": list(self.mask_custom_colors),
+            "mask_recent_colors": list(self.mask_recent_colors),
             "magic_wand_tolerance": self.magic_wand_tolerance,
             "magic_wand_consider_alpha": self.magic_wand_consider_alpha,
             "brush_size": self.brush_size,
@@ -1349,6 +1496,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._is_closed = True
+        self.image_display.hide_color_pick_loupe(destroy=True)
+        self._dispose_pending_mask_color_dialog()
         app_inst = QApplication.instance()
         if app_inst is not None:
             app_inst.removeEventFilter(self)

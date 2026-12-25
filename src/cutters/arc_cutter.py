@@ -29,9 +29,9 @@ from src.constants import (
 from src.cutters.base import CanvasContext, Cutter, MaskItem
 from src.cutters.helpers import (
     EDGE_HIT_TOLERANCE,
-    configure_mask_painter,
     draw_cross_marker,
     get_invert_outer_rect,
+    paint_mask_shape,
 )
 from src.i18n import t
 
@@ -243,6 +243,7 @@ class ArcMaskItem(MaskItem):
             self.invert,
             self.transparent,
             self.color,
+            self.blend_mode,
         )
 
     def draw(
@@ -278,20 +279,28 @@ class ArcMaskItem(MaskItem):
         mask_color = self.color if color is None else color
 
         painter.save()
-        configure_mask_painter(
-            painter,
-            alpha=alpha,
-            color=mask_color,
-            transparent=is_transparent,
-        )
         if self.invert:
             outer = QPainterPath()
             outer.setFillRule(Qt.FillRule.OddEvenFill)
             outer.addRect(get_invert_outer_rect(painter))
             outer.addPath(shape_path)
-            painter.drawPath(outer)
+            paint_mask_shape(
+                painter,
+                lambda: painter.drawPath(outer),
+                alpha=alpha,
+                color=mask_color,
+                transparent=is_transparent,
+                blend_mode=self.blend_mode,
+            )
         else:
-            painter.drawPath(shape_path)
+            paint_mask_shape(
+                painter,
+                lambda: painter.drawPath(shape_path),
+                alpha=alpha,
+                color=mask_color,
+                transparent=is_transparent,
+                blend_mode=self.blend_mode,
+            )
         painter.restore()
 
 

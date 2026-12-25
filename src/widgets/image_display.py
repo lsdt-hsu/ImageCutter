@@ -15,6 +15,7 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QCursor,
+    QGuiApplication,
     QImage,
     QPainter,
     QPainterPath,
@@ -44,6 +45,7 @@ from src.constants import (
     CHECKERBOARD_TILE_SIZE,
     CHECKERBOARD_COLOR_LIGHT,
     CHECKERBOARD_COLOR_DARK,
+    MASK_BLEND_REPLACE,
     RIGHT_PAN_DRAG_THRESHOLD,
     PAN_ORIGIN_DEADZONE_RADIUS,
     PAN_ORIGIN_TIER_THRESHOLDS,
@@ -70,7 +72,136 @@ from src.cutters.helpers import (
     normalize_points,
 )
 from src.i18n import t
+from src.mask_color import format_argb_display, qcolor_from_argb_hex
 from src.widgets.canvas_cache import CanvasTileCache
+from src.widgets.mask_color_dialog import draw_split_alpha_swatch
+
+
+class _ColorPickLoupePopup(QWidget):
+    """螢幕／畫布吸色模式跟隨游標的 5×5 像素放大鏡與 ARGB 色碼氣泡。"""
+
+    GRID_SIZE = 5
+    CELL_PX = 10
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.ToolTip
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowTransparentForInput
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._grid_img: Optional[QImage] = None
+        self._center_color = QColor(255, 255, 255, 255)
+        self._from_screen = False
+        self.setFixedSize(166, 66)
+
+    def update_sample(
+        self,
+        global_pos: QPoint,
+        center_color: QColor,
+        grid_img: Optional[QImage],
+        *,
+        from_screen: bool,
+    ) -> None:
+        self._center_color = QColor(center_color)
+        self._grid_img = grid_img
+        self._from_screen = bool(from_screen)
+
+        # 避免氣泡遮擋目標像素或超出螢幕邊界
+        target_x = global_pos.x() + 18
+        target_y = global_pos.y() + 18
+        screen = QGuiApplication.screenAt(global_pos) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            if target_x + self.width() > avail.right() + 1:
+                target_x = global_pos.x() - self.width() - 18
+            if target_y + self.height() > avail.bottom() + 1:
+                target_y = global_pos.y() - self.height() - 18
+        self.move(target_x, target_y)
+        if not self.isVisible():
+            self.show()
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        card = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        painter.setPen(QPen(QColor("#475569"), 1.3))
+        painter.setBrush(QColor(15, 23, 42, 238))
+        painter.drawRoundedRect(card, 7.0, 7.0)
+
+        # 左側 5×5 像素放大格（中心 1×1 加高亮框）
+        gx, gy = 7.0, 8.0
+        grid_px = float(self.GRID_SIZE * self.CELL_PX)
+        grid_rect = QRectF(gx, gy, grid_px, grid_px)
+        painter.save()
+        clip = QPainterPath()
+        clip.addRoundedRect(grid_rect, 4.0, 4.0)
+        painter.setClipPath(clip)
+        painter.fillRect(grid_rect, QColor("#e2e8f0"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#cbd5e1"))
+        tile = 5.0
+        for r in range(int(math.ceil(grid_px / tile)) + 1):
+            for c in range(int(math.ceil(grid_px / tile)) + 1):
+                if (r + c) % 2 == 0:
+                    painter.drawRect(QRectF(gx + c * tile, gy + r * tile, tile, tile))
+
+        if self._grid_img is not None and not self._grid_img.isNull():
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            painter.drawImage(grid_rect, self._grid_img)
+        else:
+            painter.fillRect(grid_rect, self._center_color)
+        painter.restore()
+
+        painter.setPen(QPen(QColor("#64748b"), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(grid_rect, 4.0, 4.0)
+
+        # 中心 1×1 目標框
+        mid_x = gx + 2 * self.CELL_PX
+        mid_y = gy + 2 * self.CELL_PX
+        painter.setPen(QPen(QColor("#0f172a"), 2.4))
+        painter.drawRect(QRectF(mid_x, mid_y, float(self.CELL_PX), float(self.CELL_PX)))
+        painter.setPen(QPen(QColor("#f8fafc"), 1.1))
+        painter.drawRect(QRectF(mid_x, mid_y, float(self.CELL_PX), float(self.CELL_PX)))
+
+        # 右側斜切色塊 + #AARRGGBB + 不透明度百分比
+        draw_split_alpha_swatch(
+            painter,
+            QRectF(65.0, 9.0, 26.0, 22.0),
+            self._center_color,
+            split_alpha=True,
+            corner_radius=3.5,
+            tile=4.0,
+        )
+        painter.setPen(QPen(QColor("#94a3b8"), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(65.0, 9.0, 26.0, 22.0), 3.5, 3.5)
+
+        font = painter.font()
+        font.setPixelSize(11)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("#f8fafc"))
+        pct = int(round(self._center_color.alpha() * 100.0 / 255.0))
+        painter.drawText(
+            QRectF(96.0, 8.0, 62.0, 24.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            f"A {pct}%",
+        )
+        font.setBold(False)
+        painter.setFont(font)
+        painter.setPen(QColor("#cbd5e1"))
+        painter.drawText(
+            QRectF(65.0, 35.0, 94.0, 22.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            format_argb_display(self._center_color),
+        )
+        painter.end()
 
 
 # Custom widget to hold and resize the main image dynamically
@@ -86,6 +217,7 @@ class ImageDisplayLabel(QLabel):
     back_or_cancel_requested = pyqtSignal()
     radial_menu_requested = pyqtSignal(QPoint)
     remove_selection_requested = pyqtSignal()
+    color_picked = pyqtSignal(QColor)
 
     def __init__(self, editor_state: EditorState = None, parent=None):
         super().__init__(parent)
@@ -118,6 +250,8 @@ class ImageDisplayLabel(QLabel):
         self._resizing_crop_handle: Optional[str] = None
         self._cutter_drag_active = False
         self._is_hovering_yellow_edge = False
+        self._color_pick_dragging = False
+        self._color_pick_loupe: Optional[_ColorPickLoupePopup] = None
 
         # 右鍵拖曳平移（>= 8px 拖曳平移，< 8px 執行原右鍵點擊）
         self._right_press_global_pos: Optional[QPoint] = None
@@ -858,6 +992,104 @@ class ImageDisplayLabel(QLabel):
             dst_pos = QPointF(dest_offset.x() + inter.x(), dest_offset.y() + inter.y())
             painter.drawImage(dst_pos, tile, src_sub)
 
+    def hide_color_pick_loupe(self, *, destroy: bool = False) -> None:
+        self._color_pick_dragging = False
+        if self._color_pick_loupe is not None:
+            self._color_pick_loupe.hide()
+            if destroy:
+                loupe = self._color_pick_loupe
+                self._color_pick_loupe = None
+                loupe.close()
+                loupe.deleteLater()
+
+    def _ensure_color_pick_loupe(self) -> _ColorPickLoupePopup:
+        if self._color_pick_loupe is None:
+            self._color_pick_loupe = _ColorPickLoupePopup()
+        return self._color_pick_loupe
+
+    def _sample_color_at_canvas(self, local_pos: QPointF) -> tuple[Optional[QColor], Optional[QImage]]:
+        """於畫布原圖範圍內精準取樣 1×1 合成像素（非預乘 ARGB，含完整 Alpha）與 5×5 鄰域。"""
+        if not self.original_pixmap or self.original_pixmap.isNull() or self._display_width <= 0:
+            return None, None
+        img_bounds = QRect(8, 8, self._display_width, self._display_height)
+        if not img_bounds.contains(local_pos.toPoint()):
+            return None, None
+        img_pt = self._widget_to_image_point(local_pos)
+        iw, ih = self.original_pixmap.width(), self.original_pixmap.height()
+        px = max(0, min(iw - 1, img_pt.x()))
+        py = max(0, min(ih - 1, img_pt.y()))
+        ctx = self.canvas_context
+        if ctx is None:
+            return None, None
+
+        half = _ColorPickLoupePopup.GRID_SIZE // 2
+        patch = ctx.sample_composited_region(
+            QRect(px - half, py - half, _ColorPickLoupePopup.GRID_SIZE, _ColorPickLoupePopup.GRID_SIZE)
+        )
+        grid_img = QImage(
+            _ColorPickLoupePopup.GRID_SIZE,
+            _ColorPickLoupePopup.GRID_SIZE,
+            QImage.Format.Format_ARGB32,
+        )
+        grid_img.fill(QColor(0, 0, 0, 0))
+        if patch is not None and not patch.isNull():
+            argb_patch = patch.convertToFormat(QImage.Format.Format_ARGB32)
+            req_x0, req_y0 = px - half, py - half
+            src_x0 = max(0, req_x0)
+            src_y0 = max(0, req_y0)
+            dst_x0 = src_x0 - req_x0
+            dst_y0 = src_y0 - req_y0
+            gp = QPainter(grid_img)
+            gp.drawImage(dst_x0, dst_y0, argb_patch)
+            gp.end()
+            center_color = grid_img.pixelColor(half, half)
+            return center_color, grid_img
+
+        single = ctx.sample_composited_region(QRect(px, py, 1, 1))
+        if single is None or single.isNull():
+            return None, None
+        argb_single = single.convertToFormat(QImage.Format.Format_ARGB32)
+        c = argb_single.pixelColor(0, 0)
+        grid_img.fill(c)
+        return c, grid_img
+
+    @staticmethod
+    def _sample_color_at_screen(global_pos: QPoint) -> tuple[QColor, Optional[QImage]]:
+        """透過螢幕截圖取樣游標所在像素 RGB（alpha=255）與 5×5 鄰域。"""
+        screen = QGuiApplication.screenAt(global_pos) or QGuiApplication.primaryScreen()
+        if screen is None:
+            return QColor(255, 255, 255, 255), None
+        geo = screen.geometry()
+        half = _ColorPickLoupePopup.GRID_SIZE // 2
+        lx = global_pos.x() - geo.x()
+        ly = global_pos.y() - geo.y()
+        pm = screen.grabWindow(
+            0,
+            lx - half,
+            ly - half,
+            _ColorPickLoupePopup.GRID_SIZE,
+            _ColorPickLoupePopup.GRID_SIZE,
+        )
+        if pm.isNull():
+            return QColor(255, 255, 255, 255), None
+        img = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        c = img.pixelColor(min(half, img.width() - 1), min(half, img.height() - 1))
+        c.setAlpha(255)
+        return c, img
+
+    def _update_color_pick_preview(self, local_pos: QPointF, global_pos: QPoint) -> QColor:
+        c, grid = self._sample_color_at_canvas(local_pos)
+        if c is not None:
+            self._ensure_color_pick_loupe().update_sample(
+                global_pos, c, grid, from_screen=False
+            )
+            return c
+        sc, sgrid = self._sample_color_at_screen(global_pos)
+        self._ensure_color_pick_loupe().update_sample(
+            global_pos, sc, sgrid, from_screen=True
+        )
+        return sc
+
     def _paint_transparent_preview(
         self,
         painter: QPainter,
@@ -865,8 +1097,10 @@ class ImageDisplayLabel(QLabel):
         scale: float,
         preview_mask: MaskItem,
         preview_alpha: int,
+        *,
+        use_mask_transparent: bool = True,
     ) -> None:
-        """以有界暫存區塊合成透明預覽遮罩，避免高倍率縮放下配置整張圖層。"""
+        """以有界暫存區塊合成透明／半透明取代預覽遮罩，避免高倍率縮放下配置整張圖層且不擦除棋盤格。"""
         chunk_step = max(1, int(CANVAS_PREVIEW_SCRATCH_TILE_SIZE))
         x0, y0 = display_region.left(), display_region.top()
         x1, y1 = x0 + display_region.width(), y0 + display_region.height()
@@ -895,7 +1129,7 @@ class ImageDisplayLabel(QLabel):
                         alpha=preview_alpha,
                         scale=scale,
                         margin_offset=0.0,
-                        transparent=True,
+                        transparent=use_mask_transparent,
                     )
                 finally:
                     sp.end()
@@ -977,13 +1211,31 @@ class ImageDisplayLabel(QLabel):
                 # 根據裁切器生成遮罩（預覽）
                 preview_mask, preview_alpha = cutter.get_preview_mask(ctx)
 
-            if preview_mask is not None and self.state.mask_transparent:
+            if preview_mask is not None:
+                eff_hex, eff_trans, eff_blend = self.state.effective_mask_style()
+                styled_preview = preview_mask.with_style(
+                    transparent=eff_trans,
+                    color=eff_hex,
+                    blend_mode=eff_blend,
+                )
+                eff_qcolor = qcolor_from_argb_hex(eff_hex)
+                needs_scratch = eff_trans or (
+                    0 < eff_qcolor.alpha() < 255 and eff_blend == MASK_BLEND_REPLACE
+                )
+            else:
+                styled_preview = None
+                eff_trans = False
+                eff_hex = ""
+                needs_scratch = False
+
+            if styled_preview is not None and needs_scratch:
                 self._paint_transparent_preview(
                     painter,
                     display_region,
                     scale,
-                    preview_mask,
+                    styled_preview,
                     preview_alpha,
+                    use_mask_transparent=eff_trans,
                 )
             else:
                 self._paint_composited_tiles(
@@ -992,13 +1244,13 @@ class ImageDisplayLabel(QLabel):
                     scale,
                     dest_offset=QPointF(8.0, 8.0),
                 )
-                if preview_mask is not None:
-                    preview_mask.draw(
+                if styled_preview is not None:
+                    styled_preview.draw(
                         painter,
                         alpha=preview_alpha,
                         scale=scale,
                         margin_offset=8.0,
-                        color=self.state.mask_color,
+                        color=eff_hex,
                         transparent=False,
                     )
 
@@ -1282,6 +1534,49 @@ class ImageDisplayLabel(QLabel):
             super().wheelEvent(event)
 
     def mousePressEvent(self, event):
+        if self.state.mode == ToolMode.COLOR_PICK:
+            if event.button() == Qt.MouseButton.MiddleButton and self.original_pixmap and not self.original_pixmap.isNull():
+                if self._middle_pan_active:
+                    self.exit_middle_pan_mode(suppress_wheel_debounce=True)
+                else:
+                    scroll_area = self._get_scroll_area()
+                    if scroll_area is not None:
+                        vp_pos = scroll_area.viewport().mapFromGlobal(
+                            event.globalPosition().toPoint()
+                        )
+                        self.enter_middle_pan_mode(QPointF(vp_pos))
+                event.accept()
+                return
+            if self._middle_pan_active and event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+                if event.button() == Qt.MouseButton.LeftButton:
+                    self._ignore_next_left_release = True
+                self.exit_middle_pan_mode(suppress_wheel_debounce=False)
+                event.accept()
+                return
+            if event.button() == Qt.MouseButton.RightButton:
+                if self._space_dragging_pan:
+                    event.accept()
+                    return
+                self._right_press_global_pos = event.globalPosition().toPoint()
+                self._right_press_local_pos = event.position()
+                self._last_right_pan_global_pos = self._right_press_global_pos
+                self._right_dragging_pan = False
+                event.accept()
+                return
+            if event.button() == Qt.MouseButton.LeftButton:
+                if self._space_pan_held and self.original_pixmap and not self.original_pixmap.isNull():
+                    self._space_dragging_pan = True
+                    self._last_space_pan_global_pos = event.globalPosition().toPoint()
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    event.accept()
+                    return
+                self._color_pick_dragging = True
+                self._update_color_pick_preview(event.position(), event.globalPosition().toPoint())
+                event.accept()
+                return
+            event.accept()
+            return
+
         if not self.original_pixmap or self.original_pixmap.isNull():
             super().mousePressEvent(event)
             return
@@ -1362,6 +1657,52 @@ class ImageDisplayLabel(QLabel):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self.state.mode == ToolMode.COLOR_PICK:
+            if self._middle_pan_active:
+                scroll_area = self._get_scroll_area()
+                if scroll_area is not None and self._pan_origin_viewport_pos is not None:
+                    vp_cur = scroll_area.viewport().mapFromGlobal(
+                        event.globalPosition().toPoint()
+                    )
+                    self._update_middle_pan_cursor(
+                        vp_cur.x() - self._pan_origin_viewport_pos.x(),
+                        vp_cur.y() - self._pan_origin_viewport_pos.y(),
+                    )
+                event.accept()
+                return
+            if self._space_dragging_pan:
+                current_global = event.globalPosition().toPoint()
+                if self._last_space_pan_global_pos is not None:
+                    self._pan_by(current_global - self._last_space_pan_global_pos)
+                    self.overlay_layout_changed.emit()
+                self._last_space_pan_global_pos = current_global
+                event.accept()
+                return
+            if self._right_press_global_pos is not None and self.original_pixmap and not self.original_pixmap.isNull():
+                current_global = event.globalPosition().toPoint()
+                if not self._right_dragging_pan:
+                    dx = current_global.x() - self._right_press_global_pos.x()
+                    dy = current_global.y() - self._right_press_global_pos.y()
+                    if math.hypot(dx, dy) >= RIGHT_PAN_DRAG_THRESHOLD:
+                        self._right_dragging_pan = True
+                        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                        self._last_right_pan_global_pos = current_global
+                        self._pan_by(current_global - self._right_press_global_pos)
+                        self.overlay_layout_changed.emit()
+                else:
+                    self._pan_by(current_global - self._last_right_pan_global_pos)
+                    self._last_right_pan_global_pos = current_global
+                    self.overlay_layout_changed.emit()
+                event.accept()
+                return
+            if self._space_pan_held:
+                event.accept()
+                return
+            self._update_color_pick_preview(event.position(), event.globalPosition().toPoint())
+            self.setCursor(self._get_crosshair_cursor())
+            event.accept()
+            return
+
         if not self.original_pixmap or self.original_pixmap.isNull():
             super().mouseMoveEvent(event)
             return
@@ -1489,15 +1830,19 @@ class ImageDisplayLabel(QLabel):
                 self.sync_crop_march_state()
                 self.update()
 
-                if not was_pan and self.original_pixmap and not self.original_pixmap.isNull():
-                    if self.state.is_normal:
-                        handle = self._hit_test_crop_box(press_local)
-                        if handle:
-                            self.remove_selection_requested.emit()
-                        else:
-                            self.radial_menu_requested.emit(press_global)
-                    else:
+                if not was_pan:
+                    if self.state.mode == ToolMode.COLOR_PICK:
+                        self.hide_color_pick_loupe()
                         self.back_or_cancel_requested.emit()
+                    elif self.original_pixmap and not self.original_pixmap.isNull():
+                        if self.state.is_normal:
+                            handle = self._hit_test_crop_box(press_local)
+                            if handle:
+                                self.remove_selection_requested.emit()
+                            else:
+                                self.radial_menu_requested.emit(press_global)
+                        else:
+                            self.back_or_cancel_requested.emit()
                 event.accept()
                 return
 
@@ -1505,6 +1850,16 @@ class ImageDisplayLabel(QLabel):
             if self._ignore_next_left_release:
                 self._ignore_next_left_release = False
                 self.restore_default_cursor()
+                event.accept()
+                return
+
+            if self._color_pick_dragging and self.state.mode == ToolMode.COLOR_PICK:
+                self._color_pick_dragging = False
+                picked = self._update_color_pick_preview(
+                    event.position(), event.globalPosition().toPoint()
+                )
+                self.hide_color_pick_loupe()
+                self.color_picked.emit(picked)
                 event.accept()
                 return
 
@@ -1559,6 +1914,8 @@ class ImageDisplayLabel(QLabel):
         self.mousePressEvent(event)
 
     def leaveEvent(self, event):
+        if self.state.mode == ToolMode.COLOR_PICK and not self._color_pick_dragging:
+            self.hide_color_pick_loupe()
         if self._is_hovering_yellow_edge:
             self._is_hovering_yellow_edge = False
             self.hovering_yellow_edge_changed.emit(False)
@@ -1569,6 +1926,7 @@ class ImageDisplayLabel(QLabel):
         super().leaveEvent(event)
 
     def hideEvent(self, event):
+        self.hide_color_pick_loupe()
         self._stop_crop_march_timers(reset_offset=False)
         super().hideEvent(event)
 

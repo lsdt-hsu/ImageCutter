@@ -34,10 +34,11 @@ from src.constants import (
     DEFAULT_BRUSH_SHAPE,
     DEFAULT_BRUSH_SIZE,
     DEFAULT_MASK_COLOR,
+    MASK_BLEND_OVERLAY,
     VALID_BRUSH_SHAPES,
 )
 from src.cutters.base import CanvasContext, Cutter, MaskItem
-from src.cutters.helpers import get_painter_visible_rect
+from src.cutters.helpers import get_painter_visible_rect, resolve_mask_paint_params
 from src.i18n import t
 
 
@@ -151,7 +152,14 @@ class BrushMaskItem(MaskItem):
     image_size: tuple[int, int] = (0, 0)
 
     def cache_key(self) -> Hashable:
-        return ("brush_mask", self.strokes, self.image_size, self.transparent, self.color)
+        return (
+            "brush_mask",
+            self.strokes,
+            self.image_size,
+            self.transparent,
+            self.color,
+            self.blend_mode,
+        )
 
     def _compute_bounds(self) -> Optional[tuple[float, float, float, float]]:
         has_positive = False
@@ -228,11 +236,13 @@ class BrushMaskItem(MaskItem):
 
         is_transparent = self.transparent if transparent is None else bool(transparent)
         mask_color = self.color if color is None else color
-        c = QColor(mask_color) if mask_color is not None else QColor(DEFAULT_MASK_COLOR)
-        if not c.isValid():
-            c = QColor(DEFAULT_MASK_COLOR)
-        c.setAlpha(255)
-        draw_color = QColor(0, 0, 0, 255) if is_transparent else c
+        c_rgba, is_trans, eff_blend = resolve_mask_paint_params(
+            color=mask_color,
+            transparent=is_transparent,
+            blend_mode=self.blend_mode,
+        )
+        c = QColor(c_rgba.red(), c_rgba.green(), c_rgba.blue(), 255)
+        draw_color = QColor(0, 0, 0, 255) if is_trans else c
 
         stroke_entries: list[
             tuple[BrushStroke, str, float, float, float, float, float, float]
@@ -258,11 +268,14 @@ class BrushMaskItem(MaskItem):
 
         tile_step = max(1, int(BRUSH_MASK_TILE_SIZE))
         painter.save()
-        if is_transparent:
+        if is_trans:
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
-        else:
+            painter.setOpacity(clamped_alpha / 255.0)
+        elif c_rgba.alpha() == 255 or eff_blend == MASK_BLEND_OVERLAY:
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        painter.setOpacity(clamped_alpha / 255.0)
+            painter.setOpacity((c_rgba.alpha() / 255.0) * (clamped_alpha / 255.0))
+        else:
+            painter.setOpacity(clamped_alpha / 255.0)
 
         try:
             for ty0 in range(ly0, ly1, tile_step):
@@ -358,7 +371,18 @@ class BrushMaskItem(MaskItem):
                     finally:
                         lp.end()
 
-                    painter.drawImage(QPointF(margin_offset + tx0, margin_offset + ty0), layer)
+                    dest_pt = QPointF(margin_offset + tx0, margin_offset + ty0)
+                    if not is_trans and 0 < c_rgba.alpha() < 255 and eff_blend != MASK_BLEND_OVERLAY:
+                        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+                        painter.setOpacity(clamped_alpha / 255.0)
+                        painter.drawImage(dest_pt, layer)
+                        plus_op = (c_rgba.alpha() / 255.0) * (clamped_alpha / 255.0)
+                        if plus_op > 0.0:
+                            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                            painter.setOpacity(plus_op)
+                            painter.drawImage(dest_pt, layer)
+                    else:
+                        painter.drawImage(dest_pt, layer)
         finally:
             painter.restore()
 

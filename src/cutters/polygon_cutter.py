@@ -18,8 +18,8 @@ from src.cutters.base import CanvasContext, Cutter, MaskItem
 from src.cutters.helpers import (
     EDGE_HIT_TOLERANCE,
     RegionCutControlWidget,
-    configure_mask_painter,
     get_invert_outer_rect,
+    paint_mask_shape,
 )
 from src.i18n import t
 
@@ -32,7 +32,7 @@ class PolygonMaskItem(MaskItem):
     invert: bool = False
 
     def cache_key(self) -> Hashable:
-        return ('polygon_mask', self.points, self.invert, self.transparent, self.color)
+        return ('polygon_mask', self.points, self.invert, self.transparent, self.color, self.blend_mode)
 
     def draw(
         self,
@@ -56,21 +56,29 @@ class PolygonMaskItem(MaskItem):
         mask_color = self.color if color is None else color
 
         painter.save()
-        configure_mask_painter(
-            painter,
-            alpha=alpha,
-            color=mask_color,
-            transparent=is_transparent,
-        )
         if self.invert:
             path = QPainterPath()
             path.setFillRule(Qt.FillRule.OddEvenFill)
             path.addRect(get_invert_outer_rect(painter))
             path.addPolygon(poly)
             path.closeSubpath()
-            painter.drawPath(path)
+            paint_mask_shape(
+                painter,
+                lambda: painter.drawPath(path),
+                alpha=alpha,
+                color=mask_color,
+                transparent=is_transparent,
+                blend_mode=self.blend_mode,
+            )
         else:
-            painter.drawPolygon(poly, Qt.FillRule.OddEvenFill)
+            paint_mask_shape(
+                painter,
+                lambda: painter.drawPolygon(poly, Qt.FillRule.OddEvenFill),
+                alpha=alpha,
+                color=mask_color,
+                transparent=is_transparent,
+                blend_mode=self.blend_mode,
+            )
         painter.restore()
 
 
