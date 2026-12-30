@@ -91,9 +91,11 @@
 python main.py
 ```
 
-程式啟動時會檢查目前環境是否已安裝必要套件（`PyQt6`）與選用加速套件（`numpy`、`opencv-python`）：
-- 若有缺少，會跳出檢查視窗讓你直接一鍵安裝或複製手動指令。
-- `numpy` 與 `opencv-python` 用來加速「近似色裁切」計算；若未安裝，程式仍可啟動，近似色裁切會自動改用純 Python 執行。
+程式啟動時會檢查目前環境是否已安裝必要套件（`PyQt6`）與選用套件（`numpy`、`opencv-python-headless`，預設以避免與 PyQt6 衝突並縮小安裝體積，亦完整相容 `opencv-python`）：
+- **只裝不改**：程式內一鍵安裝僅會處理「尚未安裝」的套件（並可選擇 `opencv-python-headless` 或 `opencv-python`）；若安裝預檢發現可能連帶更動既有套件，會跳出二次確認。
+- **不自動覆寫既有套件**：凡已安裝但版本超出支援範圍的套件，為避免影響電腦上其他 Python 程式，不會自動升級或降級，改提供「建立獨立 `.venv`」與手動調整指令，並允許選擇嘗試啟動。
+- `numpy` 與 `opencv-python-headless`（或 `opencv-python`）用於加速「近似色裁切」與啟用「磁性套索裁切」；若未安裝，程式仍可啟動，近似色裁切會自動降級為純 Python 執行。
+- 可於「⚙ 設定」中點擊「重設提醒」，重新啟用被忽略的啟動環境檢查提示。
 
 #### 手動安裝套件後啟動
 
@@ -209,9 +211,11 @@ Click `⚙ 設定` (Settings) on the top-right toolbar to configure:
 python main.py
 ```
 
-On startup, the app checks whether required (`PyQt6`) and optional acceleration packages (`numpy`, `opencv-python`) are installed:
-- If anything is missing, a setup window pops up so you can install with one click or copy the manual command.
-- `numpy` and `opencv-python` speed up the Magic Wand (`近似色裁切`) calculations; if not installed, the app still runs and automatically falls back to pure Python.
+On startup, the app checks whether required (`PyQt6`) and optional packages (`numpy`, `opencv-python-headless` by default to avoid PyQt6 conflicts and reduce install size, also fully compatible with `opencv-python`) are installed:
+- **Install-only policy**: One-click install only installs *missing* packages (with a choice between `opencv-python-headless` and `opencv-python`). A dry-run precheck asks for confirmation if installing would alter any existing package.
+- **Never overwrite existing versions**: Incompatible installed packages are never automatically upgraded or downgraded, to avoid breaking other Python apps. Instead, the dialog offers isolated `.venv` setup commands, exact manual update commands, and an option to try launching anyway.
+- `numpy` and `opencv-python-headless` (or `opencv-python`) speed up Magic Wand (`近似色裁切`) and enable Magnetic Lasso; if absent, Magic Wand automatically falls back to pure Python.
+- You can reset suppressed startup reminders anytime from **Settings** (`⚙ 設定`).
 
 #### Manual Installation
 

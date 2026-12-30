@@ -1,4 +1,4 @@
 PyQt6>=6.4.0
-# [optional] 近似色區域裁切加速相依（若未安裝將自動降級使用純 Python Fallback）
-numpy>=1.24.0
-opencv-python>=4.8.0
+# [optional] 近似色區域裁切加速與磁性套索裁切相依（預設使用 opencv-python-headless 以避免與 PyQt6 衝突並縮小體積，亦完全相容 opencv-python；若未安裝近似色將自動降級為純 Python，磁性套索將停用）
+numpy>=1.21.2,<3
+opencv-python-headless>=4.8.0,<6

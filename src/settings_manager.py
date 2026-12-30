@@ -33,6 +33,8 @@ from src.constants import (
     DEFAULT_UI_MODE,
     DEFAULT_SUPPRESS_LOW_RES_PROMPT,
     DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT,
+    DEFAULT_SUPPRESS_OPENCV_VERSION_PROMPT,
+    DEFAULT_SUPPRESSED_VERSION_WARNINGS,
     DEFAULT_LANGUAGE,
 )
 from src.i18n import detect_system_language, normalize_language
@@ -141,6 +143,25 @@ class SettingsManager:
         return DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT
 
     @staticmethod
+    def _normalize_suppress_opencv_version_prompt(val) -> bool:
+        if isinstance(val, bool):
+            return val
+        return DEFAULT_SUPPRESS_OPENCV_VERSION_PROMPT
+
+    @staticmethod
+    def _normalize_suppressed_version_warnings(val) -> dict[str, str]:
+        if not isinstance(val, dict):
+            return {}
+        normalized: dict[str, str] = {}
+        for k, v in val.items():
+            if isinstance(k, str) and isinstance(v, str):
+                nk = k.strip().lower()
+                nv = v.strip()
+                if nk and nv:
+                    normalized[nk] = nv
+        return normalized
+
+    @staticmethod
     def _normalize_language(val) -> Optional[str]:
         return normalize_language(val)
 
@@ -186,6 +207,8 @@ class SettingsManager:
             "ui_mode": DEFAULT_UI_MODE,
             "suppress_low_res_prompt": DEFAULT_SUPPRESS_LOW_RES_PROMPT,
             "suppress_optional_dep_prompt": DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT,
+            "suppress_opencv_version_prompt": DEFAULT_SUPPRESS_OPENCV_VERSION_PROMPT,
+            "suppressed_version_warnings": dict(DEFAULT_SUPPRESSED_VERSION_WARNINGS),
             "language": DEFAULT_LANGUAGE,
         }
         raw_data = None
@@ -258,6 +281,16 @@ class SettingsManager:
         defaults["suppress_optional_dep_prompt"] = (
             SettingsManager._normalize_suppress_optional_dep_prompt(
                 defaults.get("suppress_optional_dep_prompt")
+            )
+        )
+        defaults["suppress_opencv_version_prompt"] = (
+            SettingsManager._normalize_suppress_opencv_version_prompt(
+                defaults.get("suppress_opencv_version_prompt")
+            )
+        )
+        defaults["suppressed_version_warnings"] = (
+            SettingsManager._normalize_suppressed_version_warnings(
+                defaults.get("suppressed_version_warnings")
             )
         )
         saved_lang = SettingsManager._normalize_language(

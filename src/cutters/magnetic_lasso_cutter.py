@@ -302,6 +302,19 @@ def compute_precision_roi(
     return roi, work_w, work_h
 
 
+def _extract_cv_contour_xy_pairs(raw_contour) -> Optional["np.ndarray"]:
+    """將 OpenCV 4.x (N, 1, 2) / 5.x (N, 2) 等點列統一正規化為 (N, 2)。"""
+    if raw_contour is None or np is None:
+        return None
+    try:
+        arr = np.asarray(raw_contour)
+    except Exception:
+        return None
+    if arr.ndim == 0 or arr.size == 0 or arr.shape[-1] != 2 or (arr.size % 2) != 0:
+        return None
+    return arr.reshape((-1, 2))
+
+
 def simplify_contour_points(
     points: Sequence[tuple[int, int]],
     *,
@@ -318,10 +331,21 @@ def simplify_contour_points(
         return tuple(dedup)
 
     arr = np.asarray(dedup, dtype=np.float32).reshape((-1, 1, 2))
-    approx = cv2.approxPolyDP(arr, float(epsilon), False)
+    try:
+        approx = cv2.approxPolyDP(arr, float(epsilon), False)
+    except Exception:
+        try:
+            approx = cv2.approxPolyDP(arr.reshape((-1, 2)), float(epsilon), False)
+        except Exception:
+            return tuple(dedup)
+
+    xy_pairs = _extract_cv_contour_xy_pairs(approx)
+    if xy_pairs is None:
+        return tuple(dedup)
+
     simplified: list[tuple[int, int]] = []
-    for pt_wrap in approx:
-        pt = (int(round(float(pt_wrap[0][0]))), int(round(float(pt_wrap[0][1]))))
+    for x_val, y_val in xy_pairs.tolist():
+        pt = (int(round(float(x_val))), int(round(float(y_val))))
         if not simplified or simplified[-1] != pt:
             simplified.append(pt)
 
@@ -405,7 +429,7 @@ class _MagneticScissorsEngine:
         canny_low, canny_high, grad_limit = sensitivity_to_scissors_params(self._sensitivity)
         tool.setEdgeFeatureCannyParameters(canny_low, canny_high)
         tool.setGradientMagnitudeMaxLimit(float(grad_limit))
-        tool.applyImage(work_bgr)
+        tool.applyImage(np.ascontiguousarray(work_bgr))
         return tool
 
     def _build_normal_tool(self) -> None:
@@ -586,13 +610,14 @@ class _MagneticScissorsEngine:
         except Exception:
             return (seed_orig, target_orig)
 
-        if contour is None or len(contour) == 0:
+        xy_pairs = _extract_cv_contour_xy_pairs(contour)
+        if xy_pairs is None:
             return (seed_orig, target_orig)
 
         pts: list[tuple[int, int]] = []
-        for row in contour:
-            wx = int(row[0][0])
-            wy = int(row[0][1])
+        for wx_val, wy_val in xy_pairs.tolist():
+            wx = int(wx_val)
+            wy = int(wy_val)
             op = self._work_to_orig(
                 wx, wy, roi.x(), roi.y(), roi.width(), roi.height(), work_w, work_h
             )

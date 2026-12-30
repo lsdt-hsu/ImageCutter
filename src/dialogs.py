@@ -279,6 +279,7 @@ class SettingsDialog(QDialog):
         ui_mode: str = DEFAULT_UI_MODE,
         suppress_low_res_prompt: bool = DEFAULT_SUPPRESS_LOW_RES_PROMPT,
         language: str | None = None,
+        has_suppressed_dep_prompts: bool = False,
     ):
         super().__init__(parent)
         self.setWindowTitle(t("dialog.title.settings"))
@@ -293,13 +294,15 @@ class SettingsDialog(QDialog):
         self._ui_mode = ui_mode if ui_mode in (UI_MODE_STANDARD, UI_MODE_COMPACT) else DEFAULT_UI_MODE
         self._suppress_low_res_prompt = bool(suppress_low_res_prompt)
         self._language = normalize_language(language) or get_language()
+        self._has_suppressed_dep_prompts = bool(has_suppressed_dep_prompts)
+        self._reset_dep_prompts = False
 
         self._setup_ui()
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setSpacing(8)
 
         # --- 區塊 1：輸出格式 ---
         fmt_group = QGroupBox(t("settings.fmt.group"), self)
@@ -371,6 +374,29 @@ class SettingsDialog(QDialog):
         lang_row.addWidget(self.combo_language, 1)
         mode_layout.addLayout(lang_row)
 
+        dep_row = QHBoxLayout()
+        dep_row.setSpacing(10)
+        lbl_dep = QLabel(t("settings.bootstrap.label"), mode_group)
+        lbl_dep.setStyleSheet("font-size: 12px; color: #cbd5e1;")
+        dep_row.addWidget(lbl_dep, 1)
+
+        self.btn_reset_dep_prompts = QPushButton(
+            t("settings.bootstrap.reset_btn")
+            if self._has_suppressed_dep_prompts
+            else t("settings.bootstrap.reset_none"),
+            mode_group,
+        )
+        self.btn_reset_dep_prompts.setObjectName("SettingsResetDepPromptsBtn")
+        self.btn_reset_dep_prompts.setToolTip(t("settings.bootstrap.reset_tooltip"))
+        self.btn_reset_dep_prompts.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset_dep_prompts.setEnabled(self._has_suppressed_dep_prompts)
+        self.btn_reset_dep_prompts.setStyleSheet(
+            "font-size: 12px; padding: 3px 10px; background-color: #334155; border: 1px solid #475569;"
+        )
+        self.btn_reset_dep_prompts.clicked.connect(self._on_reset_dep_prompts_clicked)
+        dep_row.addWidget(self.btn_reset_dep_prompts)
+        mode_layout.addLayout(dep_row)
+
         layout.addWidget(mode_group)
 
         # --- 底部按鈕列 ---
@@ -404,6 +430,14 @@ class SettingsDialog(QDialog):
         ui_mode = UI_MODE_COMPACT if self.rb_ui_compact.isChecked() else UI_MODE_STANDARD
         suppress_prompt = not self.chk_low_res_prompt.isChecked()
         return ui_mode, suppress_prompt
+
+    def _on_reset_dep_prompts_clicked(self) -> None:
+        self._reset_dep_prompts = True
+        self.btn_reset_dep_prompts.setText(t("settings.bootstrap.reset_pending"))
+        self.btn_reset_dep_prompts.setEnabled(False)
+
+    def should_reset_dep_prompts(self) -> bool:
+        return self._reset_dep_prompts
 
     def get_language(self) -> str:
         data = self.combo_language.currentData()

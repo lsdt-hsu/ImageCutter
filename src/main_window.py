@@ -25,6 +25,8 @@ from src.constants import (
     DEFAULT_UI_MODE,
     DEFAULT_SUPPRESS_LOW_RES_PROMPT,
     DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT,
+    DEFAULT_SUPPRESS_OPENCV_VERSION_PROMPT,
+    DEFAULT_SUPPRESSED_VERSION_WARNINGS,
     LOW_RES_PROMPT_WIDTH_THRESHOLD,
     LOW_RES_PROMPT_HEIGHT_THRESHOLD,
     SUPPORTED_LANGUAGES,
@@ -286,6 +288,17 @@ class MainWindow(QMainWindow):
             self.settings.get(
                 "suppress_optional_dep_prompt", DEFAULT_SUPPRESS_OPTIONAL_DEP_PROMPT
             )
+        )
+        self.suppress_opencv_version_prompt = bool(
+            self.settings.get(
+                "suppress_opencv_version_prompt", DEFAULT_SUPPRESS_OPENCV_VERSION_PROMPT
+            )
+        )
+        raw_suppressed_ver = self.settings.get(
+            "suppressed_version_warnings", DEFAULT_SUPPRESSED_VERSION_WARNINGS
+        )
+        self.suppressed_version_warnings = (
+            dict(raw_suppressed_ver) if isinstance(raw_suppressed_ver, dict) else {}
         )
         self._has_checked_startup_resolution = False
         self._is_closed = False
@@ -978,26 +991,38 @@ class MainWindow(QMainWindow):
             self._resume_mask_color_dialog(color)
 
     def open_settings_dialog(self):
+        has_suppressed_dep = bool(
+            self.suppress_optional_dep_prompt
+            or self.suppressed_version_warnings
+            or self.suppress_opencv_version_prompt
+        )
         dialog = SettingsDialog(
             export_format=self.export_format,
             parent=self,
             ui_mode=self.ui_mode,
             suppress_low_res_prompt=self.suppress_low_res_prompt,
             language=self.language,
+            has_suppressed_dep_prompts=has_suppressed_dep,
         )
         accepted = False
+        reset_dep_prompts = False
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 accepted = True
                 self.export_format = dialog.get_export_format()
                 new_ui_mode, new_suppress = dialog.get_ui_settings()
                 new_language = dialog.get_language()
+                reset_dep_prompts = dialog.should_reset_dep_prompts()
         finally:
             if hasattr(dialog, "deleteLater"):
                 dialog.deleteLater()
 
         if accepted:
             self.suppress_low_res_prompt = new_suppress
+            if reset_dep_prompts:
+                self.suppress_optional_dep_prompt = False
+                self.suppress_opencv_version_prompt = False
+                self.suppressed_version_warnings = {}
             self._sync_mask_style_to_state()
             if new_language != self.language:
                 self.apply_language(new_language)
@@ -1489,6 +1514,8 @@ class MainWindow(QMainWindow):
             "ui_mode": self.ui_mode,
             "suppress_low_res_prompt": self.suppress_low_res_prompt,
             "suppress_optional_dep_prompt": self.suppress_optional_dep_prompt,
+            "suppress_opencv_version_prompt": self.suppress_opencv_version_prompt,
+            "suppressed_version_warnings": dict(self.suppressed_version_warnings),
             "language": self.language,
         }
         self.settings = settings

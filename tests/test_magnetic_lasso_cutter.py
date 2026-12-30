@@ -31,6 +31,7 @@ from src.cutters.magnetic_lasso_cutter import (
     SEGMENT_MODE_PRECISION,
     SEGMENT_MODE_STRAIGHT,
     _MagneticScissorsEngine,
+    _extract_cv_contour_xy_pairs,
     compute_normal_work_size,
     compute_precision_roi,
     prepare_bgr_for_scissors,
@@ -245,6 +246,104 @@ class TestMagneticLassoAlgorithms(unittest.TestCase):
         eng_standalone.clear()
         self.assertIsNone(eng_standalone._fallback_source_image)
 
+    @unittest.skipUnless(HAS_MAGNETIC_LASSO_DEPS, "OpenCV IntelligentScissorsMB unavailable")
+    def test_extract_cv_contour_xy_pairs_handles_opencv4_and_opencv5_shapes(self):
+        expected = np.array([[10, 20], [30, 40], [50, 60]], dtype=np.int32)
+        for sample in (
+            expected.reshape((-1, 1, 2)),  # OpenCV 4.x (N, 1, 2)
+            expected,                      # OpenCV 5.x (N, 2)
+            expected.reshape((1, -1, 2)),  # (1, N, 2)
+        ):
+            got = _extract_cv_contour_xy_pairs(sample)
+            self.assertIsNotNone(got)
+            self.assertEqual(got.shape, (3, 2))
+            self.assertTrue(np.array_equal(got, expected))
+
+        for single in (
+            np.array([10, 20], dtype=np.int32),
+            np.array([[10, 20]], dtype=np.int32),
+        ):
+            got_single = _extract_cv_contour_xy_pairs(single)
+            self.assertIsNotNone(got_single)
+            self.assertEqual(got_single.shape, (1, 2))
+            self.assertTrue(np.array_equal(got_single, np.array([[10, 20]], dtype=np.int32)))
+
+        for invalid in (
+            None,
+            np.empty((0,), dtype=np.int32),
+            np.empty((0, 2), dtype=np.int32),
+            np.empty((0, 1, 2), dtype=np.int32),
+            np.array(1),
+            np.zeros((3, 3), dtype=np.int32),
+        ):
+            self.assertIsNone(_extract_cv_contour_xy_pairs(invalid))
+
+    @unittest.skipUnless(HAS_MAGNETIC_LASSO_DEPS, "OpenCV IntelligentScissorsMB unavailable")
+    def test_simplify_contour_points_handles_opencv5_2d_output_and_errors(self):
+        raw_pts = [(10, 10), (10, 20), (10, 30), (10, 40)]
+
+        # OpenCV 5.x 2D (N, 2) float32 輸出
+        with patch(
+            "src.cutters.magnetic_lasso_cutter.cv2.approxPolyDP",
+            return_value=np.array([[10.0, 10.0], [10.0, 40.0]], dtype=np.float32),
+        ):
+            self.assertEqual(simplify_contour_points(raw_pts, epsilon=0.75), ((10, 10), (10, 40)))
+
+        # 回傳空陣列 (0, 2) -> 安全降級回傳原始去重點列
+        with patch(
+            "src.cutters.magnetic_lasso_cutter.cv2.approxPolyDP",
+            return_value=np.empty((0, 2), dtype=np.float32),
+        ):
+            self.assertEqual(simplify_contour_points(raw_pts, epsilon=0.75), tuple(raw_pts))
+
+        # approxPolyDP 拋出例外（含重試也失敗）-> 安全降級回傳原始去重點列
+        with patch(
+            "src.cutters.magnetic_lasso_cutter.cv2.approxPolyDP",
+            side_effect=RuntimeError("boom"),
+        ) as mock_approx:
+            self.assertEqual(simplify_contour_points(raw_pts, epsilon=0.75), tuple(raw_pts))
+            self.assertEqual(mock_approx.call_count, 2)
+
+    @unittest.skipUnless(HAS_MAGNETIC_LASSO_DEPS, "OpenCV IntelligentScissorsMB unavailable")
+    def test_engine_get_contour_handles_opencv5_2d_output(self):
+        box_img = _create_box_image(120, 120)
+        eng = _MagneticScissorsEngine(50)
+        self.assertTrue(eng.load_image(box_img))
+
+        class _FakeTool2D:
+            def __init__(self, output):
+                self._output = output
+
+            def buildMap(self, pt):
+                return None
+
+            def getContour(self, pt):
+                return self._output
+
+        # 一般模式：2D (N, 2) int32
+        eng._normal_tool = _FakeTool2D(
+            np.array([[10, 20], [30, 20], [50, 20]], dtype=np.int32)
+        )
+        self.assertTrue(eng.build_normal_map((10, 20)))
+        self.assertEqual(eng.get_normal_contour((50, 20)), ((10, 20), (30, 20), (50, 20)))
+
+        # 一般模式：空 (0, 2) -> 退回 (seed, target)
+        eng._normal_tool = _FakeTool2D(np.empty((0, 2), dtype=np.int32))
+        self.assertEqual(eng.get_normal_contour((50, 20)), ((10, 20), (50, 20)))
+
+        # 精確 ROI 模式：2D (N, 2) int32 並正確映射原圖座標
+        eng._prec_roi = QRect(20, 15, 60, 60)
+        eng._prec_work_w = 60
+        eng._prec_work_h = 60
+        eng._prec_tool = _FakeTool2D(
+            np.array([[5, 5], [20, 5], [35, 5]], dtype=np.int32)
+        )
+        self.assertTrue(eng.build_precision_map((25, 20)))
+        self.assertEqual(
+            eng.get_precision_contour((55, 20)),
+            ((25, 20), (40, 20), (55, 20)),
+        )
+
 
 @unittest.skipUnless(HAS_MAGNETIC_LASSO_DEPS, "OpenCV IntelligentScissorsMB unavailable")
 class TestMagneticLassoCutterStateMachine(unittest.TestCase):
@@ -396,6 +495,60 @@ class TestMagneticLassoCutterStateMachine(unittest.TestCase):
         cutter.exit(ctx)
         self.assertIsNone(ctx.min_zoom_scale_override)
         self.assertFalse(ctx.transient_message_visible)
+
+    def test_cutter_flow_with_opencv5_2d_contour_and_approx_outputs(self):
+        cutter = MagneticLassoCutter()
+        ctx = FakeCanvasContext(160, 160)
+        ctx.set_sample_image(_create_box_image(160, 160))
+        cutter.enter(ctx)
+
+        class _FakeTool2D:
+            def __init__(self):
+                self._anchor = (0, 0)
+
+            def buildMap(self, pt):
+                self._anchor = (int(pt[0]), int(pt[1]))
+
+            def getContour(self, pt):
+                ax, ay = self._anchor
+                tx, ty = int(pt[0]), int(pt[1])
+                mx, my = (ax + tx) // 2, (ay + ty) // 2
+                return np.array([[ax, ay], [mx, my], [tx, ty]], dtype=np.int32)
+
+        def _fake_approx_2d(curve, epsilon, closed):
+            pts = np.asarray(curve, dtype=np.float32).reshape((-1, 2))
+            if len(pts) <= 2:
+                return pts
+            return np.array([pts[0], pts[-1]], dtype=np.float32)
+
+        cutter._engine._normal_tool = _FakeTool2D()
+        with patch(
+            "src.cutters.magnetic_lasso_cutter.cv2.approxPolyDP",
+            side_effect=_fake_approx_2d,
+        ):
+            cutter.on_left_click(ctx, ctx.image_to_widget(QPoint(30, 30)), QPoint(30, 30))
+            self.assertEqual(cutter.phase, 1)
+
+            ctx.set_hover_image_pos(QPoint(129, 30))
+            cutter.on_mouse_move(ctx, ctx.image_to_widget(QPoint(129, 30)), QPoint(129, 30))
+            self.assertEqual(cutter._preview_points, ((30, 30), (129, 30)))
+
+            cutter.on_left_click(ctx, ctx.image_to_widget(QPoint(129, 30)), QPoint(129, 30))
+            cutter.on_left_click(ctx, ctx.image_to_widget(QPoint(80, 129)), QPoint(80, 129))
+            self.assertEqual(len(cutter.segments), 2)
+
+            start_w = ctx.image_to_widget(QPoint(30, 30))
+            cutter.on_mouse_move(ctx, start_w, QPoint(30, 30))
+            self.assertTrue(cutter._hovering_start)
+            cutter.on_left_click(ctx, start_w, QPoint(30, 30))
+            self.assertEqual(cutter.phase, 2)
+
+            self.assertTrue(cutter.apply_cut(ctx))
+            self.assertEqual(len(ctx.committed_masks), 1)
+            mask = ctx.committed_masks[0]
+            self.assertIsInstance(mask, PolygonMaskItem)
+            self.assertGreaterEqual(len(mask.points), 3)
+        cutter.exit(ctx)
 
 
 class TestMagneticLassoIntegrationAndFallback(unittest.TestCase):
